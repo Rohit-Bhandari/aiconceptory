@@ -26,13 +26,13 @@ At the end of this step:
 
 ## Why
 
-- You want it built and published now, from scratch to expert, in order.
-- Hiring managers will read the repo and the site, so both must look careful and clean.
+- The course should be built and published now, from scratch to expert, in order.
+- Hiring managers are likely to read the repo and the site, so both must look careful and clean.
 - Doing the shell first means content sessions later only write content.
 
 ## Goals
 
-- Easy to follow: always clear where you are, what's next, and what you've finished.
+- Easy to follow: always clear where the learner is, what is next, and what is finished.
 - Pleasant to read for a long time: calm colours, short lines, good spacing.
 - Interactive where it helps learning, not as decoration.
 - Free to run: nothing that needs a paid plan.
@@ -40,9 +40,9 @@ At the end of this step:
 ## Not in this step
 
 - Writing lesson content (next steps, module by module, starting at Module 0).
-- Accounts and login (Stage 2 in your plan).
+- Accounts and login (Stage 2 of the original plan).
 - Practice mode with spaced repetition (Stage 3).
-- Videos themselves (I write scripts and animation code later; you render and upload).
+- Videos themselves (scripts and animation code are written later; the owner renders and uploads them).
 
 ## Things that would make it a failure even if it works
 
@@ -60,10 +60,10 @@ At the end of this step:
 ## Approaches considered
 
 1. **Fumadocs on Next.js (chosen).** Free, open-source docs framework. Gives the same
-   layout as Dave's site (tabs, sidebar, search, dark mode) and lets us add our own
+   layout as Dave Ebbelaar's Python for AI site (tabs, sidebar, search, dark mode) and lets us add our own
    components: progress tracking, interview-question cards, interactive demos.
    Deploys to Vercel for free.
-2. **Mintlify (what Dave uses).** Fastest to start, but it's a hosted product: limited
+2. **Mintlify (what that site uses).** Fastest to start, but it's a hosted product: limited
    custom components, no progress tracking, and the site lives on their platform.
 3. **Nextra.** Also free and similar, but fewer built-in pieces for search and page
    layout than Fumadocs, so more to build ourselves.
@@ -73,7 +73,7 @@ At the end of this step:
 - **Tabs across the top (9):** Foundations · Classical ML · Deep Learning · LLMs · RAG ·
   Agents · Production · Frontier · Interview Prep.
 - **Sidebar on the left:** the tab's modules as headings, lessons under them. Each lesson
-  shows a small tick when you've finished it, a 🔥 if it's often asked in interviews,
+  shows a small tick when the learner has finished it, a 🔥 if it's often asked in interviews,
   and is greyed out if not written yet.
 - **"On this page" list on the right** for longer lessons.
 - **Search** (Ctrl K) across all lessons. Built in, free, runs without a server.
@@ -82,12 +82,12 @@ At the end of this step:
 ## Pages
 
 1. **Home page.** Opens with a small live demo: a ball rolling down a "loss landscape"
-   (gradient descent, the idea under most of ML). You drag a slider for the learning
-   rate and watch it settle, overshoot or bounce. One line of text explains what you're
-   seeing. Below it: the course route (Part 1 → Part 8, since it really is a sequence),
+   (gradient descent, the idea under most of ML). A slider sets the learning
+   rate, and the ball settles, overshoots or bounces. One line of text explains what is
+   happening. Below it: the course route (Part 1 → Part 8, since it really is a sequence),
    what a lesson looks like, a "continue where you left off" card for returning
    visitors, a short FAQ, and a footer with the GitHub link.
-2. **Course map.** All parts and modules on one page with your progress for each.
+2. **Course map.** All parts and modules on one page with the learner's progress for each.
 3. **Lesson pages** (199). Same template for all, so learners always know where things are:
    1. Header: module, title, reading time, difficulty, 🔥 if interview-hot
    2. The explanation
@@ -95,22 +95,22 @@ At the end of this step:
    4. Diagram
    5. Code (with an "Open in Colab" button)
    6. Common mistakes
-   7. Interview questions: the question shows first, you click to see the answer;
+   7. Interview questions: the question shows first, a click shows the answer;
       each one is marked must-know, often asked, or senior-level
    8. "Mark as done" and "Next lesson"
 4. **About page.** What the course is, who it's for, how the interview questions are
    researched, and credits for any embedded videos.
 
-## Progress (Stage 1 from your plan)
+## Progress (Stage 1 of the original plan)
 
 - "Mark as done" saves to the visitor's own browser. No login, no database.
 - The sidebar ticks, the course map, and the home page "continue" card read from it.
 - Saved as one record per lesson: `lesson_id, status, completed_at, quiz_score`, as in
-  your plan, so moving to accounts later is simple.
+  the original plan, so moving to accounts later is simple.
 
 ## Look and feel
 
-Taken from the two 21st.dev designs you liked (Stridewell and Tessel): warm paper
+Taken from the two 21st.dev designs chosen as references (Stridewell and Tessel): warm paper
 background, a warm dark mode instead of pure black, one strong orange-red colour used
 sparingly, sage green, clean sans-serif type, and real product UI shown on the home page.
 
@@ -121,8 +121,8 @@ Made specific to this course:
 - Sage green has one meaning: done (ticks, progress rings).
 - No decorative capital-letter labels above every heading; numbers only where things
   really are in order (parts and modules).
-- Only one animated moment: the home page demo. Everything else moves only when you
-  click it.
+- Only one animated moment: the home page demo. Everything else moves only when the reader
+  clicks it.
 
 Colours
 

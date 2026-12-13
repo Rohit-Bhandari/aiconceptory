@@ -1,28 +1,50 @@
-# Fumadocs
+# GyanStack: guide for agents and contributors
 
-This site is built with [Fumadocs](https://fumadocs.dev) on Next.js. The APIs and conventions of Fumadocs may differ from your training data, so check its docs for the task at hand:
+GyanStack is a free ML and AI engineering course site (27 modules, 199 lessons) built with Next.js and Fumadocs. Tagline: "From zero to AI engineer."
+
+## How the curriculum works
+
+- `scripts/curriculum.ts` is the plan: tabs, modules and lessons, each with an id, number, slug, title, description, minutes, difficulty and topics.
+- `npm run seed` writes a stub `.mdx` for each lesson under `content/learn/<tab>/<module>/` plus `meta.json` files. Seeding never overwrites a lesson file that already exists, so it is safe to re-run.
+- A stub has `status: planned` in its frontmatter and renders a "planned" page listing its topics. When a lesson is written, change `status` to `published`.
+
+## Lesson template
+
+A published lesson contains, in order: the header (rendered from frontmatter), the explanation (plain words first, maths second), a `<VideoEmbed id="..." title="..." credit="..." />` (loads only on click), a `<Mermaid chart={`...`} />` diagram, code with `<OpenInColab notebook="notebooks/<module>/<name>.ipynb" />`, a "Common mistakes" list, an "Interview questions" section with `<InterviewQA lesson="<lesson-id>" />`. Mark as done and the next-lesson link are added by the page.
+
+## Interview Q&A files
+
+`content/qa/<lesson-id>.json`, validated by `lib/qa-schema.ts`:
+
+- `lesson`: the lesson id. `researched` (optional): `YYYY-MM-DD`, shown only when present.
+- `questions[]`: `id`, `tier` (`must`, `often` or `senior`), `question`, `tests`, `answer`, and optional `followUps[]`, `mistakes[]`, `sources[]` (URLs), `reported[]`.
+- Every `reported` entry is `{ company, year, source }` and needs a source link. Do not list a company or year without one.
+- Questions must be researched fresh for each topic, not copied from a question bank.
+
+## Progress
+
+Stored in the visitor's browser only: `localStorage` key `gyanstack:progress:v1` (one record per lesson: `lesson_id`, `status`, `completed_at`, `quiz_score`). Code is in `lib/progress.ts`.
+
+## Commands
+
+- `npm run dev`: dev server on port 3000.
+- `npm run build`: production build (the site is fully static; there is no middleware).
+- `npm test`: Vitest.
+- `npm run seed`: create missing lesson stubs.
+
+## Style rules
+
+Light and dark colours come from `app/global.css`. Orange-red means action or "often asked in interviews" only; sage means done only. Sentence case headings, no all-caps labels. Free tools only. No personal email or secrets in the repo. Code is MIT; lesson text is CC BY-NC-SA 4.0.
+
+## Fumadocs
+
+APIs may differ from your memory, so check the docs for the task at hand:
 
 - Writing pages: https://fumadocs.dev/docs/next/markdown.md
 - Organizing pages and folders: https://fumadocs.dev/docs/next/page-conventions.md
 - Customizing the UI: https://fumadocs.dev/docs/next/guides/customize-ui.md
-- Changing the theme and colors: https://fumadocs.dev/docs/ui/theme.md
-- Upgrading Fumadocs: https://fumadocs.dev/docs/next/upgrade.md
-- Other tasks: https://fumadocs.dev/llms.txt lists every docs page.
+- Theme and colors: https://fumadocs.dev/docs/ui/theme.md
+- Upgrading: https://fumadocs.dev/docs/next/upgrade.md
+- Every docs page: https://fumadocs.dev/llms.txt
 
-<!-- BEGIN:nextjs-agent-rules -->
-
-## This is NOT the Next.js you know
-
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
-
-This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
-
-<!-- END:nextjs-agent-rules -->
-
-<!-- BEGIN:nextjs-agent-upgrade -->
-
-## Next.js upgrade reminders
-
-Upgrade reminders emitted by this project's installed Next.js CLI during `next dev` or `next build` are part of the `experimental.agentUpgrade` workflow. Follow these reminders' instructions while respecting user instructions declining upgrades.
-
-<!-- END:nextjs-agent-upgrade -->
+This is a recent Next.js with breaking changes. Read the relevant guide in `node_modules/next/dist/docs/` before writing Next.js code.

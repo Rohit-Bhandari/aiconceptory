@@ -1,9 +1,34 @@
 # GyanStack
 
-From zero to AI engineer.
+**From zero to AI engineer.**
 
 A structured journey to understand, build and master artificial intelligence.
-GyanStack is a free course site built with Fumadocs and Next.js.
+
+Live site: coming soon
+
+## What it is
+
+GyanStack is a free course site covering machine learning and AI engineering. It is planned as 27 modules and 199 lessons, from Python and maths through classical ML, deep learning, LLMs, RAG, agents and production, to interview preparation. The site shell is built first; the lessons are written module by module, and each unwritten lesson shows what it will cover.
+
+## Features
+
+- A fixed lesson template: explanation, a short video you load by clicking, a diagram, runnable code with an Open in Colab button, common mistakes, interview questions, and Mark as done.
+- Interview questions with the answer hidden until you click, grouped by how often they come up, with sources and reported companies where known.
+- Progress saved in your browser. No account and no server.
+- A course map and a home page with a "continue where you left off" card.
+- Search that runs in the browser from a prebuilt index.
+- Light and dark mode.
+
+## Stack
+
+Next.js, Fumadocs, Tailwind CSS, TypeScript and Vitest. The site is fully static.
+
+## How it works
+
+- `scripts/curriculum.ts` lists every tab, module and lesson. `npm run seed` turns it into planned lesson stubs under `content/learn/`. Seeding never overwrites a lesson file that already exists.
+- When a lesson is written, its frontmatter `status` changes from `planned` to `published`.
+- Interview questions for a lesson live in `content/qa/<lesson-id>.json`.
+- Progress is stored in `localStorage` under `gyanstack:progress:v1`.
 
 ## Run locally
 
@@ -12,9 +37,20 @@ npm install
 npm run dev
 ```
 
-Then open http://localhost:3000. Run `npm test` for the tests and `npm run build` for a production build.
+Then open http://localhost:3000. Other commands:
+
+```bash
+npm test          # unit and component tests
+npm run build     # production build
+npm run seed      # create missing lesson stubs from the curriculum
+```
 
 ## Licences
 
-- Code: MIT (see `LICENSE`)
-- Lesson text: CC BY-NC-SA 4.0 (see `LICENSE-CONTENT.md`)
+- Code: MIT, see `LICENSE`.
+- Lesson text: CC BY-NC-SA 4.0, see `LICENSE-CONTENT.md`.
+
+## Credits
+
+- The gradient descent video in the sample lesson is by 3Blue1Brown, embedded from YouTube.
+- Inspired by Dave Ebbelaar's Python for AI: https://python.datalumina.com
