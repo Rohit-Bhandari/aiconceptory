@@ -14,7 +14,7 @@
 
 - Name `GyanStack`; tagline `From zero to AI engineer.`; description `A structured journey to understand, build and master artificial intelligence.`
 - Free only: no paid services, no video files in the repo, YouTube embeds via `youtube-nocookie.com`, loaded on click.
-- Colours (light / dark): paper `#F7F4EE`/`#1B1916`, ink `#24211C`/`#ECE6DA`, muted `#8B8478`/`#8E877B`, orange-red `#E04A1E`/`#FF6B3D`, sage `#5F7F4F`/`#8DAE7A`, lines `#E6E0D4`/`#2C2925`.
+- Colours (light / dark): paper `#F7F4EE`/`#1B1916`, ink `#24211C`/`#ECE6DA`, muted `#756E62`/`#8E877B`, orange-red `#C93F14`/`#FF6B3D`, sage `#527045`/`#8DAE7A` (light values darkened for WCAG AA), lines `#E6E0D4`/`#2C2925`.
 - Orange-red means action or interview-hot only; sage means done only.
 - Fonts: Instrument Sans (all text), JetBrains Mono (code only). Body line length ≤ ~75ch.
 - No all-caps eyebrow labels; numbers only on parts, modules and lessons.

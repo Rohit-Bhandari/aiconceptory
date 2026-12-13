@@ -130,10 +130,13 @@ Colours
 |---|---|---|
 | Paper (background) | `#F7F4EE` | `#1B1916` |
 | Ink (text) | `#24211C` | `#ECE6DA` |
-| Muted text and greyed lessons | `#8B8478` | `#8E877B` |
-| Orange-red (action, interview-hot) | `#E04A1E` | `#FF6B3D` |
-| Sage (done) | `#5F7F4F` | `#8DAE7A` |
+| Muted text and greyed lessons | `#756E62` | `#8E877B` |
+| Orange-red (action, interview-hot) | `#C93F14` | `#FF6B3D` |
+| Sage (done) | `#527045` | `#8DAE7A` |
 | Grid lines and borders | `#E6E0D4` | `#2C2925` |
+
+Light-mode muted, orange-red and sage were darkened slightly from the first draft
+(`#8B8478`, `#E04A1E`, `#5F7F4F`) so text meets WCAG AA contrast (4.5:1) on paper.
 
 Fonts (free, Google Fonts): **Instrument Sans** for all text, **JetBrains Mono** for code
 only. Body text line length kept under about 75 characters.
