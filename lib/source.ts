@@ -2,6 +2,7 @@ import { llms, loader } from 'fumadocs-core/source';
 import { docsRoute } from './shared';
 import { defineDocs } from 'fumadocs-mdx/macro';
 import { metaSchema, pageSchema } from 'fumadocs-core/source/schema';
+import { applyMdxPreset } from 'fumadocs-mdx/config';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 
@@ -9,11 +10,12 @@ const docs = defineDocs({
   dir: 'content/learn',
   docs: {
     schema: pageSchema,
-    mdxOptions: {
-      remarkPlugins: [remarkMath],
-      // Array form: the macro entry point does not pass defaults; rehype-katex goes first
-      rehypePlugins: [rehypeKatex],
-    },
+    // Collection-level mdxOptions replace the Fumadocs defaults, so re-apply the preset
+    // (shiki, gfm, heading ids, TOC) and add math. rehype-katex goes first in the rehype chain.
+    mdxOptions: applyMdxPreset({
+      remarkPlugins: (v) => [remarkMath, ...v],
+      rehypePlugins: (v) => [rehypeKatex, ...v],
+    }),
   },
   meta: {
     schema: metaSchema,
