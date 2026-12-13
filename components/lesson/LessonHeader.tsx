@@ -8,8 +8,8 @@ type Props = {
 
 export function LessonHeader({ number, minutes, difficulty, hot, lab }: Props) {
   return (
-    <ul className="m-0 mb-4 flex list-none flex-wrap items-center gap-x-4 gap-y-1 p-0 text-sm text-fd-muted-foreground">
-      <li>Lesson {number}</li>
+    <ul className="m-0 mb-5 mt-3 flex list-none flex-wrap items-center gap-x-4 gap-y-1 p-0 text-sm text-fd-muted-foreground">
+      {/^\d/.test(number) ? <li>Lesson {number}</li> : null}
       <li>{minutes} min</li>
       <li className="capitalize">{difficulty}</li>
       {hot ? (

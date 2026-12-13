@@ -133,3 +133,18 @@ describe('stubs match the data', () => {
     check(path.join(__dirname, '..', 'content/learn'));
   });
 });
+
+describe('root meta.json', () => {
+  const order = curriculum.map((t) => t.slug);
+  it('lists the tabs in course order when seeded', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'seed-'));
+    seed(dir);
+    expect(JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8')).pages).toEqual(order);
+    expect(JSON.parse(readFileSync(path.join(dir, 'meta.json'), 'utf8')).title).toBe('Learn');
+  });
+  it('is committed in content/learn in course order', () => {
+    const file = path.join(__dirname, '..', 'content/learn/meta.json');
+    expect(existsSync(file)).toBe(true);
+    expect(JSON.parse(readFileSync(file, 'utf8')).pages).toEqual(order);
+  });
+});

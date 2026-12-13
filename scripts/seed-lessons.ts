@@ -29,6 +29,8 @@ function frontmatter(l: Lesson): string {
 
 /** Writes meta.json files (always) and lesson stubs (only when missing). */
 export function seed(outDir: string = DEFAULT_OUT): void {
+  // Without `pages`, Fumadocs lists the tabs alphabetically; `title` names the search breadcrumb root.
+  writeJson(path.join(outDir, 'meta.json'), { title: 'Learn', pages: curriculum.map((t) => t.slug) });
   for (const tab of curriculum) {
     const tabDir = path.join(outDir, tab.slug);
     const modulePages = tab.modules.map((m) => m.slug);

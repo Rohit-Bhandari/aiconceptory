@@ -17,7 +17,7 @@ export const qaSchema = z.object({
       reported: z
         .array(z.object({ company: z.string(), year: z.number().int(), source: z.url() }))
         .default([]),
-      sources: z.array(z.string()).default([]),
+      sources: z.array(z.url()).default([]),
     }),
   ),
 });

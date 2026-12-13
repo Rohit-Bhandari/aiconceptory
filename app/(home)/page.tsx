@@ -87,7 +87,7 @@ export default function HomePage() {
       </section>
 
       <section aria-labelledby="lesson-heading" className="grid gap-10 border-t border-fd-border py-20 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-14">
-        <div>
+        <div className="min-w-0">
           <h2 id="lesson-heading" className="m-0 text-3xl font-semibold tracking-tight">
             What a lesson looks like
           </h2>
@@ -103,7 +103,7 @@ export default function HomePage() {
             ))}
           </ul>
         </div>
-        <div className="max-w-xl lg:justify-self-end">
+        <div className="min-w-0 max-w-xl lg:justify-self-end">
           <LessonPreview />
         </div>
       </section>

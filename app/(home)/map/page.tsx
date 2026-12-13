@@ -63,7 +63,6 @@ export default function MapPage() {
               <ul className="m-0 list-none divide-y divide-fd-border p-0">
                 {tab.modules.map((mod) => {
                   const ids = mod.lessons.map((l) => l.id);
-                  const hot = mod.lessons.some((l) => l.hot);
                   return (
                     <li key={mod.slug} className="flex items-center justify-between gap-4 py-3 first:pt-0">
                       <div className="min-w-0">
@@ -73,12 +72,6 @@ export default function MapPage() {
                         >
                           <span className="tabular-nums">{mod.number}.</span> {mod.title}
                         </Link>
-                        {hot ? (
-                          <span className="ml-2 text-sm">
-                            <span aria-hidden="true">🔥</span>
-                            <span className="sr-only">Has interview-hot lessons</span>
-                          </span>
-                        ) : null}
                         <p className="m-0 mt-0.5 text-sm text-fd-muted-foreground">
                           {plural(ids.length, 'lesson')} · {writtenIn(ids)} of {ids.length} written
                         </p>

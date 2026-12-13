@@ -52,11 +52,13 @@ function Item({ q }: { q: QAQuestion }) {
           >
             {TIER_LABEL[q.tier]}
           </span>
+          <span className="sr-only">: </span>
           <span>{q.question}</span>
         </button>
       </h3>
-      {open ? (
-        <div id={panelId} className="space-y-3 border-t border-fd-border px-4 py-3 text-sm">
+      <div id={panelId} hidden={!open} className="space-y-3 border-t border-fd-border px-4 py-3 text-sm">
+        {open ? (
+          <>
           <p className="text-fd-muted-foreground">Tests: {q.tests}</p>
           <p>{q.answer}</p>
           {q.followUps.length > 0 ? (
@@ -105,19 +107,18 @@ function Item({ q }: { q: QAQuestion }) {
               ))}
             </p>
           ) : null}
-        </div>
-      ) : null}
+          </>
+        ) : null}
+      </div>
     </li>
   );
 }
 
 export function QAReveal({ data }: { data: QAData }) {
   return (
-    <section aria-labelledby="interview-questions" className="not-prose my-8 max-w-3xl">
-      <h2 id="interview-questions" className="text-xl font-semibold">
-        Interview questions
-      </h2>
-      <p className="mb-4 mt-1 text-sm text-fd-muted-foreground">
+    <div className="not-prose my-6 max-w-3xl">
+      {/* The lesson's own "## Interview questions" heading sits above this, so it adds none. */}
+      <p className="mb-4 mt-0 text-sm text-fd-muted-foreground">
         Q&amp;A last researched {formatDate(data.researched)}. Try answering before you open each one.
       </p>
       <ul className="m-0 list-none space-y-3 p-0">
@@ -125,6 +126,6 @@ export function QAReveal({ data }: { data: QAData }) {
           <Item key={q.id} q={q} />
         ))}
       </ul>
-    </section>
+    </div>
   );
 }
