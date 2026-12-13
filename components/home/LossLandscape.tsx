@@ -15,22 +15,23 @@ const sy = (y: number) => (Y1 - y) * SCALE;
 const STEPS = 100;
 const MS_PER_STEP = 28;
 
-// Log-scale slider: 0..1000 maps to 0.001..1.2, snapped to two significant figures.
-const LR_MIN = 0.001;
-const LR_MAX = 1.2;
-const SLIDER_MAX = 1000;
-const LOG_MIN = Math.log10(LR_MIN);
-const LOG_SPAN = Math.log10(LR_MAX) - LOG_MIN;
-const snap = (lr: number) => Number(lr.toPrecision(2));
-const fromSlider = (v: number) => snap(10 ** (LOG_MIN + (v / SLIDER_MAX) * LOG_SPAN));
-const toSlider = (lr: number) => Math.round(((Math.log10(lr) - LOG_MIN) / LOG_SPAN) * SLIDER_MAX);
-const formatLr = (lr: number) => String(snap(lr));
+// The slider is an index into these learning rates: roughly even on a log scale, every value
+// distinct, so each arrow-key press changes the rate. Extra stops near 1, where the ball goes
+// from zigzagging into the valley to bouncing for ever to escaping.
+const MANTISSAS = [1, 1.5, 2, 3, 4, 5, 7];
+export const LEARNING_RATES: readonly number[] = [
+  ...[0.001, 0.01].flatMap((decade) => MANTISSAS.map((m) => Number((m * decade).toPrecision(2)))),
+  0.1, 0.12, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 1, 1.05, 1.1, 1.2,
+];
+const DEFAULT_INDEX = LEARNING_RATES.indexOf(0.1);
+const formatLr = (lr: number) => String(lr);
 
 // Loss levels for the contour rings: evenly spaced in loss, so rings crowd where the slope is steep.
 const LEVELS = [0.12, ...Array.from({ length: 24 }, (_, i) => 0.55 * (i + 1))];
 
-const CAPTIONS: Record<RunKind | 'idle', string> = {
+const CAPTIONS: Record<RunKind | 'idle' | 'running', string> = {
   idle: 'Press play or move the slider to let the ball roll downhill.',
+  running: 'Rolling…',
   settling: 'Settling into the valley: each step is a sensible size.',
   overshooting: 'Overshooting: the steps are too big, so the ball jumps across the valley instead of into it.',
   slow: 'Too slow: the steps are tiny, so after 100 of them the ball has barely moved.',
@@ -65,7 +66,8 @@ type Phase = 'idle' | 'running' | 'done';
 export function LossLandscape() {
   const sliderId = useId();
   const captionId = useId();
-  const [lr, setLr] = useState(0.1);
+  const [index, setIndex] = useState(DEFAULT_INDEX);
+  const lr = LEARNING_RATES[index];
   const [phase, setPhase] = useState<Phase>('idle');
   const [t, setT] = useState(0);
   const [runId, setRunId] = useState(0);
@@ -104,6 +106,8 @@ export function LossLandscape() {
   }
 
   function reset() {
+    // Stays focusable when idle (aria-disabled, not disabled) so keyboard focus is never dropped.
+    if (phase === 'idle') return;
     setT(0);
     setPhase('idle');
   }
@@ -146,7 +150,7 @@ export function LossLandscape() {
             <line x1={cx - 7} y1={cy} x2={cx + 7} y2={cy} />
             <line x1={cx} y1={cy - 7} x2={cx} y2={cy + 7} />
           </g>
-          <text x={cx + 12} y={cy + 24} className="fill-fd-foreground text-[17px]">
+          <text x={cx + 12} y={cy + 24} className="fill-fd-foreground text-[24px] sm:text-[17px]">
             lowest loss
           </text>
 
@@ -159,7 +163,7 @@ export function LossLandscape() {
             strokeDasharray="3 3"
             className="stroke-fd-muted-foreground"
           />
-          <text x={sx(START.x) - 18} y={sy(START.y) - 18} className="fill-fd-muted-foreground text-[17px]">
+          <text x={sx(START.x) - 18} y={sy(START.y) - 18} className="fill-fd-muted-foreground text-[24px] sm:text-[17px]">
             start
           </text>
 
@@ -183,73 +187,72 @@ export function LossLandscape() {
         </svg>
       </div>
 
-      <div className="mt-4 flex flex-col gap-4">
-        <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
-          <div className="min-w-[14rem] flex-1">
-            <div className="flex items-baseline justify-between gap-3">
-              <label htmlFor={sliderId} className="text-sm font-medium">
-                Learning rate
-              </label>
-              <output htmlFor={sliderId} className="font-mono text-sm tabular-nums">
-                {formatLr(lr)}
-              </output>
-            </div>
-            <input
-              id={sliderId}
-              type="range"
-              min={0}
-              max={SLIDER_MAX}
-              step={1}
-              value={toSlider(lr)}
-              aria-valuetext={formatLr(lr)}
-              aria-describedby={captionId}
-              onChange={(e) => {
-                const next = fromSlider(Number(e.currentTarget.value));
-                setLr(next);
-                start(next);
-              }}
-              className="mt-2 block w-full accent-fd-primary focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-fd-ring"
-            />
-            <div className="mt-1 flex justify-between text-xs text-fd-muted-foreground" aria-hidden="true">
-              <span>0.001, tiny steps</span>
-              <span>1.2, huge steps</span>
-            </div>
+      <div className="mt-4 flex flex-wrap items-end gap-x-6 gap-y-3">
+        <div className="min-w-[14rem] flex-1">
+          <div className="flex items-baseline justify-between gap-3">
+            <label htmlFor={sliderId} className="text-sm font-medium">
+              Learning rate
+            </label>
+            <output htmlFor={sliderId} className="font-mono text-sm tabular-nums">
+              {formatLr(lr)}
+            </output>
           </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => start(lr)}
-              className="inline-flex items-center gap-2 rounded-md border border-fd-foreground/80 px-3.5 py-2 text-sm font-medium hover:bg-fd-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fd-ring"
-            >
-              <svg viewBox="0 0 12 12" className="size-3" aria-hidden="true">
-                <path d="M2.5 1.5v9l8-4.5z" fill="currentColor" />
-              </svg>
-              {phase === 'idle' ? 'Play' : 'Play again'}
-            </button>
-            <button
-              type="button"
-              onClick={reset}
-              disabled={phase === 'idle'}
-              className="rounded-md px-3 py-2 text-sm text-fd-muted-foreground hover:text-fd-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fd-ring disabled:opacity-50 disabled:hover:text-fd-muted-foreground"
-            >
-              Reset
-            </button>
+          <input
+            id={sliderId}
+            type="range"
+            min={0}
+            max={LEARNING_RATES.length - 1}
+            step={1}
+            value={index}
+            aria-valuetext={formatLr(lr)}
+            aria-describedby={captionId}
+            onChange={(e) => {
+              const next = Number(e.currentTarget.value);
+              if (next === index || !(next in LEARNING_RATES)) return;
+              setIndex(next);
+              start(LEARNING_RATES[next]);
+            }}
+            className="mt-2 block w-full accent-fd-primary focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-fd-ring"
+          />
+          <div className="mt-1 flex justify-between text-xs text-fd-muted-foreground" aria-hidden="true">
+            <span>{formatLr(LEARNING_RATES[0])}, tiny steps</span>
+            <span>{formatLr(LEARNING_RATES[LEARNING_RATES.length - 1])}, huge steps</span>
           </div>
         </div>
-
-        <figcaption>
-          <p id={captionId} aria-live="polite" className="m-0 min-h-[3em] max-w-[60ch] text-base">
-            {phase === 'idle' ? CAPTIONS.idle : CAPTIONS[kind]}
-          </p>
-          <p className="m-0 mt-1 text-sm tabular-nums text-fd-muted-foreground">
-            {phase === 'idle'
-              ? `Step 0 · loss ${loss(START).toFixed(2)}`
-              : escaped
-                ? `Step ${whole} · loss ${loss(ball).toFixed(1)} and climbing, so the ball left the map`
-                : `Step ${whole} of ${last} · loss ${loss(ball).toFixed(loss(ball) < 0.01 ? 4 : 2)}`}
-          </p>
-        </figcaption>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => start(lr)}
+            className="inline-flex items-center gap-2 rounded-md border border-fd-foreground/80 px-3.5 py-2 text-sm font-medium hover:bg-fd-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fd-ring"
+          >
+            <svg viewBox="0 0 12 12" className="size-3" aria-hidden="true">
+              <path d="M2.5 1.5v9l8-4.5z" fill="currentColor" />
+            </svg>
+            {phase === 'idle' ? 'Play' : 'Play again'}
+          </button>
+          <button
+            type="button"
+            onClick={reset}
+            aria-disabled={phase === 'idle'}
+            className="rounded-md px-3 py-2 text-sm text-fd-muted-foreground hover:text-fd-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fd-ring aria-disabled:cursor-default aria-disabled:opacity-60 aria-disabled:hover:text-fd-muted-foreground"
+          >
+            Reset
+          </button>
+        </div>
       </div>
+
+      <figcaption className="mt-4">
+        <p id={captionId} aria-live="polite" className="m-0 min-h-[3em] max-w-[60ch] text-base">
+          {phase === 'done' ? CAPTIONS[kind] : CAPTIONS[phase]}
+        </p>
+        <p className="m-0 mt-1 text-sm tabular-nums text-fd-muted-foreground">
+          {phase === 'idle'
+            ? `Step 0 · loss ${loss(START).toFixed(2)}`
+            : escaped
+              ? `Step ${whole} · loss ${loss(ball).toFixed(1)} and climbing, so the ball left the map`
+              : `Step ${whole} of ${last} · loss ${loss(ball).toFixed(loss(ball) < 0.01 ? 4 : 2)}`}
+        </p>
+      </figcaption>
     </figure>
   );
 }

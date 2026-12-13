@@ -10,7 +10,10 @@ type Props = {
   lessonIds: string[];
 };
 
-/** Rendered only in the browser, and only for a visitor who has opened a lesson before. */
+/**
+ * Two short lines under the hero buttons, rendered only in the browser and only when the visitor
+ * last opened a page we know. The page reserves the space, so its arrival moves nothing.
+ */
 export function ContinueCard({ titles, lessonIds }: Props) {
   const [url, setUrl] = useState<string | null>(null);
   const progress = useProgress();
@@ -19,32 +22,28 @@ export function ContinueCard({ titles, lessonIds }: Props) {
     setUrl(getLastVisited());
   }, []);
 
-  if (!url) return null;
-  const label = titles[url] ?? 'your last lesson';
+  // An unknown URL (a renamed or removed lesson) could 404, so show nothing rather than link to it.
+  const label = url ? titles[url] : undefined;
+  if (!url || !label) return null;
   const done = countDone(progress, lessonIds);
 
   return (
-    <section aria-labelledby="continue-heading" className="border-t border-fd-border py-8">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h2 id="continue-heading" className="m-0 text-xl font-semibold tracking-tight">
-            Continue where you left off
-          </h2>
-          {done > 0 ? (
-            <p className="m-0 mt-1 text-done">
-              {done} of {lessonIds.length} lessons done
-            </p>
-          ) : (
-            <p className="m-0 mt-1 text-fd-muted-foreground">Your last lesson is one click away.</p>
-          )}
-        </div>
-        <Link
-          href={url}
-          className="inline-flex shrink-0 items-center self-start rounded-md border border-fd-foreground/80 px-4 py-2 font-medium hover:bg-fd-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fd-ring sm:self-auto"
-        >
-          {label}
-        </Link>
-      </div>
-    </section>
+    <div className="text-sm leading-5">
+      <p className="m-0 overflow-hidden text-ellipsis whitespace-nowrap text-fd-muted-foreground">
+        Continue where you left off
+        {done > 0 ? (
+          <span className="text-done">
+            {' '}
+            · {done} of {lessonIds.length} lessons done
+          </span>
+        ) : null}
+      </p>
+      <Link
+        href={url}
+        className="mt-0.5 block truncate rounded-sm text-base font-medium leading-6 underline decoration-fd-muted-foreground/60 underline-offset-4 hover:decoration-fd-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fd-ring"
+      >
+        {label}
+      </Link>
+    </div>
   );
 }

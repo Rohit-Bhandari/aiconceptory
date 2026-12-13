@@ -40,7 +40,7 @@ export default function HomePage() {
         <div>
           <Wordmark />
           <h1 className="m-0 mt-8 text-[clamp(2.5rem,7.5vw,5.25rem)] font-semibold leading-[0.95] tracking-[-0.035em]">
-            <span className="text-fd-muted-foreground">From zero</span>
+            <span className="text-fd-muted-foreground">From zero</span>{' '}
             <br />
             to AI engineer.
           </h1>
@@ -50,7 +50,7 @@ export default function HomePage() {
           <div className="mt-9 flex flex-wrap items-center gap-x-7 gap-y-4">
             <Link
               href={START_HERE_URL}
-              className="inline-flex items-center rounded-md bg-fd-primary px-5 py-2.5 text-[1.1875rem] font-bold text-fd-primary-foreground hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fd-ring"
+              className="inline-flex items-center rounded-md bg-fd-primary px-5 py-2.5 text-base font-semibold text-fd-primary-foreground hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fd-ring"
             >
               Start learning
             </Link>
@@ -60,6 +60,10 @@ export default function HomePage() {
             >
               See the course map
             </Link>
+          </div>
+          {/* Fixed height for the two-line continue note, so its arrival after hydration moves nothing. */}
+          <div className="mt-8 h-[2.875rem] max-w-[46ch]">
+            <ContinueCard titles={pageTitles()} lessonIds={allLessonIds} />
           </div>
         </div>
         <LossLandscape />
@@ -103,8 +107,6 @@ export default function HomePage() {
           <LessonPreview />
         </div>
       </section>
-
-      <ContinueCard titles={pageTitles()} lessonIds={allLessonIds} />
 
       <section aria-labelledby="faq-heading" className="grid gap-10 border-t border-fd-border py-20 lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)] lg:gap-14">
         <h2 id="faq-heading" className="m-0 text-3xl font-semibold tracking-tight">

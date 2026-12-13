@@ -26,7 +26,7 @@ export function Mermaid({ chart }: { chart: string }) {
               }
             : {
                 background: '#f7f4ee', primaryColor: '#efebe2', primaryTextColor: '#24211c',
-                primaryBorderColor: '#8b8478', lineColor: '#8b8478', textColor: '#24211c',
+                primaryBorderColor: '#756e62', lineColor: '#756e62', textColor: '#24211c',
               },
         });
         const out = await mermaid.render(`mermaid-${id}`, chart);
