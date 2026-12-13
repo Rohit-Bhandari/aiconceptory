@@ -349,11 +349,11 @@ export const curriculum: Tab[] = [
       ]),
       mod(23, 'ml-genai-system-design', 'ML & GenAI system design', true, 'advanced', [
         { group: 'Running the interview' },
-        ['framework-time-plan', 'The framework and time plan', 'hi', 'Run a system-design interview with a repeatable framework and a 45-minute plan.', ['Requirements to monitoring framework', 'A 45-minute time plan', 'What interviewers score', 'Practice structure']],
-        ['requirements-estimates', 'Requirements and estimates', 'hi', 'Clarify requirements and make back-of-envelope estimates.', ['Business goal, users, scale', 'Latency budget and constraints', 'Requests per second, storage, cost', 'Worked estimate']],
-        ['metrics', 'Business, online and offline metrics', 'hi', 'Connect business goals to online and offline metrics.', ['Business goal to online metric', 'Offline metrics', 'Why offline and online disagree', 'Guardrail metrics']],
-        ['data-and-labels', 'Data and labels', 'i', 'Plan data and labels, including delayed and biased ones.', ['Explicit vs implicit labels', 'Delayed labels and negative sampling', 'Labelling strategy', 'Bias in logged data']],
-        ['modelling-progression', 'Modelling progression and common mistakes', 'i', 'Justify each step from heuristic baseline to deep model, and avoid common mistakes.', ['Heuristic to simple to deep', 'Justifying each step', 'Jumping straight to the model', 'Ignoring data and monitoring']],
+        ['framework-time-plan', 'The framework and time plan', 'h', 'Run a system-design interview with a repeatable framework and a 45-minute plan.', ['Requirements to monitoring framework', 'A 45-minute time plan', 'What interviewers score', 'Practice structure']],
+        ['requirements-estimates', 'Requirements and estimates', 'h', 'Clarify requirements and make back-of-envelope estimates.', ['Business goal, users, scale', 'Latency budget and constraints', 'Requests per second, storage, cost', 'Worked estimate']],
+        ['metrics', 'Business, online and offline metrics', 'h', 'Connect business goals to online and offline metrics.', ['Business goal to online metric', 'Offline metrics', 'Why offline and online disagree', 'Guardrail metrics']],
+        ['data-and-labels', 'Data and labels', '', 'Plan data and labels, including delayed and biased ones.', ['Explicit vs implicit labels', 'Delayed labels and negative sampling', 'Labelling strategy', 'Bias in logged data']],
+        ['modelling-progression', 'Modelling progression and common mistakes', '', 'Justify each step from heuristic baseline to deep model, and avoid common mistakes.', ['Heuristic to simple to deep', 'Justifying each step', 'Jumping straight to the model', 'Ignoring data and monitoring']],
         { group: 'Building blocks' },
         ['multi-stage-funnels', 'Multi-stage funnels', 'h', 'Explain candidate generation, ranking and re-ranking.', ['Candidate generation', 'Ranking', 'Re-ranking', 'Latency across stages']],
         ['embeddings-ann-at-scale', 'Embeddings and ANN at scale', '', 'Serve embedding retrieval at scale.', ['ANN indexes at scale', 'Caching and precomputation', 'Index updates', 'Cost']],
@@ -394,7 +394,7 @@ export const curriculum: Tab[] = [
         ['real-time-voice-agents', 'Real-time voice agents', 'a', 'Design a real-time voice agent with low latency.', ['Streaming pipelines', 'Turn-taking and interruptions', 'Latency budgets', 'LiveKit and Pipecat']],
       ]),
       mod(25, 'physical-ai', 'Physical AI', false, 'advanced', [
-        ['robotics-basics', 'Robotics basics for ML engineers', 'i', 'Learn the robotics terms and concepts an ML engineer needs.', ['Perception', 'Control', 'Action spaces', 'Typical robot stack']],
+        ['robotics-basics', 'Robotics basics for ML engineers', '', 'Learn the robotics terms and concepts an ML engineer needs.', ['Perception', 'Control', 'Action spaces', 'Typical robot stack']],
         ['imitation-learning-rl', 'Imitation learning and RL for robots', '', 'Compare imitation learning and reinforcement learning for robots.', ['Behaviour cloning', 'RL for control', 'Data collection', 'Strengths and weaknesses']],
         ['vla-models', 'Vision-Language-Action models', '', 'Explain VLA models like RT-2, OpenVLA and pi0.', ['What a VLA does', 'RT-2 and OpenVLA', 'pi0-style models', 'Open problems']],
         ['world-models-sim-to-real', 'World models and sim-to-real', '', 'Explain world models and how simulation transfers to reality.', ['World models', 'Simulation', 'Sim-to-real gap', 'Domain randomisation']],
@@ -409,7 +409,7 @@ export const curriculum: Tab[] = [
     icon: 'Briefcase',
     modules: [
       mod(26, 'interview-playbook', 'Interview playbook', true, 'intermediate', [
-        ['ml-coding-round', 'ML coding round', 'lh', 'Implement attention, k-means, logistic regression, backprop and a tokenizer from scratch.', ['Attention from scratch', 'k-means and logistic regression', 'Backprop', 'A tokenizer']],
+        ['ml-coding-round', 'ML coding round', 'l', 'Implement attention, k-means, logistic regression, backprop and a tokenizer from scratch.', ['Attention from scratch', 'k-means and logistic regression', 'Backprop', 'A tokenizer']],
         ['paper-discussions', 'Paper discussions', '', 'Read and present a paper in 10 minutes.', ['Reading a paper fast', 'A 10-minute structure', 'Handling questions', 'Practice papers']],
         ['project-deep-dives', 'Project deep-dives', '', 'Tell the story of a system you shipped.', ['Problem and metric', 'Trade-offs', 'Result', 'Likely follow-ups']],
         ['system-design-mocks', 'System design mocks', 'ac', 'Practise ten timed mock system-design prompts.', ['Timed prompts', 'How to self-score', 'Common gaps', 'Review checklist']],

@@ -64,3 +64,72 @@ describe('seed', () => {
     expect(JSON.parse(readFileSync(meta, 'utf8')).root).toBe(true);
   });
 });
+
+// ---- Fix round 1: compare the data with the spec appendix and the stubs ----
+const spec = readFileSync(path.join(__dirname, '..', 'docs/design/2026-12-13-site-shell.md'), 'utf8');
+const appendix = spec.slice(spec.indexOf('## Appendix: lesson list'));
+const expected = [...appendix.matchAll(/^(\d+\.\d+) (.+?)(?: ·)?$/gm)].map((m) => {
+  const marks = m[2];
+  return {
+    number: m[1],
+    title: marks.replace(/[🔥🛠️\uFE0F]/gu, '').trim(),
+    hot: marks.includes('🔥'),
+    lab: marks.includes('🛠'),
+  };
+});
+
+describe('curriculum matches the spec appendix', () => {
+  it('parses 199 lessons from the appendix', () => {
+    expect(expected).toHaveLength(199);
+  });
+  it('has the same number, title, hot and lab for every lesson', () => {
+    const actual = lessons.map(({ l }) => ({ number: l.number, title: l.title, hot: !!l.hot, lab: !!l.lab }));
+    expect(actual).toEqual(expected);
+  });
+  it('has sensible minutes', () => {
+    for (const { l } of lessons) {
+      expect(l.minutes, l.id).toBeGreaterThanOrEqual(10);
+      expect(l.minutes, l.id).toBeLessThanOrEqual(30);
+      if (l.lab) expect(l.minutes, l.id).toBeGreaterThanOrEqual(20);
+    }
+  });
+  it('follows the difficulty rules', () => {
+    for (const { m, l } of lessons) {
+      if (m.number <= 3) expect(l.difficulty, l.id).toBe(l.number === '3.5' ? 'intermediate' : 'beginner');
+      if (m.number >= 4 && m.number <= 11 && l.difficulty !== 'advanced') expect(l.difficulty, l.id).toBe('intermediate');
+      if (m.number === 23 || m.number === 25) expect(l.difficulty, l.id).toBe('advanced');
+    }
+  });
+});
+
+function fm(file: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of readFileSync(file, 'utf8').split('---')[1].split('\n')) {
+    const i = line.indexOf(': ');
+    if (i > 0) out[line.slice(0, i)] = line.slice(i + 2);
+  }
+  return out;
+}
+
+describe('stubs match the data', () => {
+  const check = (root: string) => {
+    for (const tab of curriculum)
+      for (const m of tab.modules)
+        for (const l of m.lessons) {
+          const f = fm(path.join(root, tab.slug, m.slug, `${l.slug}.mdx`));
+          expect(f.id, l.id).toBe(JSON.stringify(l.id));
+          expect(f.hot, l.id).toBe(String(!!l.hot));
+          expect(f.lab, l.id).toBe(String(!!l.lab));
+          expect(f.difficulty, l.id).toBe(l.difficulty);
+          expect(f.minutes, l.id).toBe(String(l.minutes));
+        }
+  };
+  it('freshly seeded stubs match', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'seed-'));
+    seed(dir);
+    check(dir);
+  });
+  it('committed stubs in content/learn match', () => {
+    check(path.join(__dirname, '..', 'content/learn'));
+  });
+});
