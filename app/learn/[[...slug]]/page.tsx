@@ -12,6 +12,10 @@ import { getMDXComponents } from '@/components/mdx';
 import type { Metadata } from 'next';
 import { createRelativeLink } from 'fumadocs-ui/mdx';
 import { getPageImageUrl, gitConfig } from '@/lib/shared';
+import { LessonHeader } from '@/components/lesson/LessonHeader';
+import { PlannedLesson } from '@/components/lesson/PlannedLesson';
+import { MarkDone } from '@/components/lesson/MarkDone';
+import { TrackVisit } from '@/components/lesson/TrackVisit';
 
 export default async function Page(props: PageProps<'/learn/[[...slug]]'>) {
   const params = await props.params;
@@ -19,10 +23,12 @@ export default async function Page(props: PageProps<'/learn/[[...slug]]'>) {
   if (!page) notFound();
 
   const { body: MDX, toc } = await page.data.load();
+  const published = page.data.status === 'published';
   const markdownUrl = `${page.url}.md`;
 
   return (
     <DocsPage toc={toc} full={page.data.full}>
+      <TrackVisit url={page.url} />
       <DocsTitle>{page.data.title}</DocsTitle>
       <DocsDescription className="mb-0">{page.data.description}</DocsDescription>
       <div className="flex flex-row gap-2 items-center border-b pb-6">
@@ -32,14 +38,30 @@ export default async function Page(props: PageProps<'/learn/[[...slug]]'>) {
           githubUrl={`https://github.com/${gitConfig.user}/${gitConfig.repo}/blob/${gitConfig.branch}/content/learn/${encodeURI(page.path)}`}
         />
       </div>
-      <DocsBody>
-        <MDX
-          components={getMDXComponents({
-            // this allows you to link to other pages with relative file paths
-            a: createRelativeLink(source, page),
-          })}
-        />
-      </DocsBody>
+      <LessonHeader
+        number={page.data.number}
+        minutes={page.data.minutes}
+        difficulty={page.data.difficulty}
+        hot={page.data.hot}
+        lab={page.data.lab}
+      />
+      {published ? (
+        <>
+          <DocsBody>
+            <MDX
+              components={getMDXComponents({
+                // this allows you to link to other pages with relative file paths
+                a: createRelativeLink(source, page),
+              })}
+            />
+          </DocsBody>
+          <div className="mt-8">
+            <MarkDone id={page.data.id} />
+          </div>
+        </>
+      ) : (
+        <PlannedLesson topics={page.data.topics} number={page.data.number} />
+      )}
     </DocsPage>
   );
 }
