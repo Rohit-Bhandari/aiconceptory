@@ -41,18 +41,22 @@ function parse(raw: string | null): Record<string, ProgressRecord> {
     return EMPTY;
   }
   if (typeof data !== 'object' || data === null || Array.isArray(data)) return EMPTY;
-  const out: Record<string, ProgressRecord> = {};
+  const entries: [string, ProgressRecord][] = [];
   for (const [key, value] of Object.entries(data)) {
     if (isRecord(value) && value.lesson_id === key) {
-      out[key] = {
-        lesson_id: value.lesson_id,
-        status: 'done',
-        completed_at: value.completed_at,
-        quiz_score: value.quiz_score,
-      };
+      entries.push([
+        key,
+        {
+          lesson_id: value.lesson_id,
+          status: 'done',
+          completed_at: value.completed_at,
+          quiz_score: value.quiz_score,
+        },
+      ]);
     }
   }
-  return out;
+  // fromEntries defines own properties, so a "__proto__" key cannot set the prototype.
+  return Object.fromEntries(entries);
 }
 
 // Cache so repeated reads return the same object until the stored string changes.

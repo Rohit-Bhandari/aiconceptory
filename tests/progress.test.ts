@@ -89,22 +89,43 @@ describe('progress store', () => {
     try {
       expect(() => markDone('x')).not.toThrow();
       expect(() => setLastVisited('/learn/a')).not.toThrow();
+      expect(readProgress()).toEqual({});
+      expect(isDone('x')).toBe(false);
     } finally {
       Storage.prototype.setItem = orig;
     }
   });
 
-  it('useProgress updates after markDone and keeps a stable snapshot', () => {
+  it('useProgress updates after markDone', () => {
     const { result } = renderHook(() => useProgress());
     expect(result.current).toEqual({});
-    const first = result.current;
     act(() => markDone('0-numpy'));
     expect(result.current['0-numpy'].status).toBe('done');
-    const second = result.current;
+  });
+
+  it('useProgress picks up cross-tab changes via the storage event', () => {
+    const { result } = renderHook(() => useProgress());
+    const before = result.current;
+    const rec = { lesson_id: 'b', status: 'done', completed_at: '2026-01-01T00:00:00.000Z', quiz_score: null };
     act(() => {
-      window.dispatchEvent(new Event('storage'));
+      localStorage.setItem(KEY, JSON.stringify({ b: rec }));
+      window.dispatchEvent(new StorageEvent('storage', { key: KEY }));
     });
-    expect(result.current).toBe(second);
-    expect(first).not.toBe(second);
+    expect(result.current).not.toBe(before);
+    expect(result.current.b.status).toBe('done');
+    const after = result.current;
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: KEY }));
+    });
+    expect(result.current).toBe(after);
+  });
+
+  it('a __proto__ key in stored data does not touch the prototype', () => {
+    const rec = '{"lesson_id":"__proto__","status":"done","completed_at":"x","quiz_score":null}';
+    localStorage.setItem(KEY, `{"__proto__":${rec}}`);
+    const p = readProgress();
+    expect(Object.getPrototypeOf(p)).toBe(Object.prototype);
+    expect(isDone('__proto__')).toBe(true);
+    expect(countDone(p, ['__proto__'])).toBe(1);
   });
 });
