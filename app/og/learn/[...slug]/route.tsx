@@ -14,12 +14,13 @@ export async function GET(_req: Request, { params }: RouteContext<'/og/learn/[..
     title: page.data.title,
     description: page.data.description,
     site: appName,
+    primaryColor: '#FF6B3D',
+    primaryTextColor: '#FF6B3D',
   });
 }
 
 export function generateStaticParams() {
   return source.getPages().map((page) => ({
-    lang: page.locale,
     slug: getPageImageUrl(page).segments,
   }));
 }

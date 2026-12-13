@@ -1,4 +1,5 @@
-import { RootProvider } from 'fumadocs-ui/provider/next';
+import type { Metadata } from 'next';
+import { Provider } from '@/components/search/Provider';
 import './global.css';
 import 'katex/dist/katex.min.css';
 import { Instrument_Sans, JetBrains_Mono } from 'next/font/google';
@@ -16,9 +17,25 @@ const jetbrainsMono = JetBrains_Mono({
   display: 'swap',
 });
 
-export const metadata = {
-  title: { default: appName, template: `%s | ${appName}` },
-  description: 'A structured journey to understand, build and master artificial intelligence.',
+const description = 'A structured journey to understand, build and master artificial intelligence.';
+const tagline = 'From zero to AI engineer.';
+
+// Set NEXT_PUBLIC_SITE_URL once the site has a public address.
+export const metadata: Metadata = {
+  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000'),
+  title: { default: `${appName}: ${tagline}`, template: `%s | ${appName}` },
+  description,
+  openGraph: {
+    type: 'website',
+    siteName: appName,
+    title: `${appName}: ${tagline}`,
+    description,
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: `${appName}: ${tagline}`,
+    description,
+  },
 };
 
 export default function Layout({ children }: LayoutProps<'/'>) {
@@ -29,7 +46,7 @@ export default function Layout({ children }: LayoutProps<'/'>) {
       suppressHydrationWarning
     >
       <body className="flex flex-col min-h-screen">
-        <RootProvider>{children}</RootProvider>
+        <Provider>{children}</Provider>
       </body>
     </html>
   );
