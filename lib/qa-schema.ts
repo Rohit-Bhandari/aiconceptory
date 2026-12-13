@@ -4,7 +4,7 @@ export const qaTier = z.enum(['must', 'often', 'senior']);
 
 export const qaSchema = z.object({
   lesson: z.string(),
-  researched: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD'),
+  researched: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'use YYYY-MM-DD').optional(),
   questions: z.array(
     z.object({
       id: z.string(),

@@ -27,8 +27,8 @@ export default function AboutPage() {
 
         <h2 className={h2}>What it is</h2>
         <p className={p}>
-          GyanStack is a free course in machine learning and AI engineering. Its tagline is &ldquo;From zero to AI
-          engineer.&rdquo; In one line: A structured journey to understand, build and master artificial intelligence.
+          GyanStack is a free course in machine learning and AI engineering: a structured journey to understand,
+          build and master artificial intelligence. Its tagline is &ldquo;From zero to AI engineer.&rdquo;
         </p>
         <p className={p}>
           There is no account and no paywall. Your progress is saved in your own browser, so nothing about you is

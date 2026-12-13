@@ -36,6 +36,7 @@ export function VideoEmbed({ id, title, start, end, credit }: Props) {
               src={`https://i.ytimg.com/vi/${id}/hqdefault.jpg`}
               alt=""
               loading="lazy"
+              referrerPolicy="no-referrer"
               className="absolute inset-0 h-full w-full object-cover"
             />
             <button

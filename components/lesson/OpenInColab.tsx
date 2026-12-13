@@ -1,5 +1,7 @@
+import { gitConfig } from '@/lib/shared';
+
 export function OpenInColab({ notebook }: { notebook: string }) {
-  const href = `https://colab.research.google.com/github/Rohit-Bhandari/gyanstack/blob/main/${notebook}`;
+  const href = `https://colab.research.google.com/github/${gitConfig.user}/${gitConfig.repo}/blob/${gitConfig.branch}/${notebook}`;
   return (
     <p className="my-4">
       <a

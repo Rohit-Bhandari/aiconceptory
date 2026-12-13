@@ -119,7 +119,7 @@ export function QAReveal({ data }: { data: QAData }) {
     <div className="not-prose my-6 max-w-3xl">
       {/* The lesson's own "## Interview questions" heading sits above this, so it adds none. */}
       <p className="mb-4 mt-0 text-sm text-fd-muted-foreground">
-        Q&amp;A last researched {formatDate(data.researched)}. Try answering before you open each one.
+        {data.researched ? `Q&A last researched ${formatDate(data.researched)}. ` : ''}Try answering before you open each one.
       </p>
       <ul className="m-0 list-none space-y-3 p-0">
         {data.questions.map((q) => (

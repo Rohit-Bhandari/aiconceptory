@@ -7,6 +7,7 @@ export function Mermaid({ chart }: { chart: string }) {
   const id = useId().replace(/:/g, '');
   const { resolvedTheme } = useTheme();
   const [svg, setSvg] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -30,9 +31,15 @@ export function Mermaid({ chart }: { chart: string }) {
               },
         });
         const out = await mermaid.render(`mermaid-${id}`, chart);
-        if (!cancelled) setSvg(out.svg);
+        if (!cancelled) {
+          setSvg(out.svg);
+          setFailed(false);
+        }
       } catch {
-        if (!cancelled) setSvg(null);
+        if (!cancelled) {
+          setSvg(null);
+          setFailed(true);
+        }
       }
     })();
     return () => {
@@ -50,9 +57,21 @@ export function Mermaid({ chart }: { chart: string }) {
       />
     );
   }
+  if (failed) {
+    // Rendering failed, so keep the diagram source readable.
+    return (
+      <pre className="my-6 max-w-full overflow-x-auto rounded-lg border border-fd-border bg-fd-muted p-4 text-sm">
+        {chart}
+      </pre>
+    );
+  }
+  // While loading, reserve space so the page does not jump when the SVG arrives.
   return (
-    <pre className="my-6 max-w-full overflow-x-auto rounded-lg border border-fd-border bg-fd-muted p-4 text-sm">
-      {chart}
-    </pre>
+    <div
+      role="img"
+      aria-label="Diagram, loading"
+      aria-busy="true"
+      className="not-prose my-6 min-h-40 max-w-full rounded-lg border border-fd-border bg-fd-muted"
+    />
   );
 }

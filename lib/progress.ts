@@ -122,7 +122,7 @@ export function markDone(id: string): void {
 
 export function markNotDone(id: string): void {
   if (!storage()) return;
-  const { [id]: _removed, ...rest } = readProgress();
+  const rest = Object.fromEntries(Object.entries(readProgress()).filter(([key]) => key !== id));
   write(rest);
 }
 
