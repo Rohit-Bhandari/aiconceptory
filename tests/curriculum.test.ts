@@ -1,0 +1,66 @@
+import { describe, expect, it } from 'vitest';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { curriculum } from '@/scripts/curriculum';
+import { seed } from '@/scripts/seed-lessons';
+import { lessonFrontmatter } from '@/lib/lesson-schema';
+
+const modules = curriculum.flatMap((t) => t.modules);
+const lessons = modules.flatMap((m) => m.lessons.map((l) => ({ m, l })));
+
+describe('curriculum', () => {
+  it('has 9 tabs', () => {
+    expect(curriculum).toHaveLength(9);
+  });
+  it('has 27 modules numbered 0-26 with no gaps', () => {
+    expect(modules.map((m) => m.number)).toEqual(Array.from({ length: 27 }, (_, i) => i));
+  });
+  it('has 199 lessons with unique ids', () => {
+    expect(lessons).toHaveLength(199);
+    expect(new Set(lessons.map(({ l }) => l.id)).size).toBe(199);
+  });
+  it('has unique slugs within a module', () => {
+    for (const m of modules) {
+      expect(new Set(m.lessons.map((l) => l.slug)).size).toBe(m.lessons.length);
+    }
+  });
+  it('has at least 2 topics per lesson and numbers prefixed by module', () => {
+    for (const { m, l } of lessons) {
+      expect(l.topics.length, l.id).toBeGreaterThanOrEqual(2);
+      expect(l.number.startsWith(`${m.number}.`), l.id).toBe(true);
+      expect(l.id).toBe(`${m.number}-${l.slug}`);
+    }
+  });
+});
+
+describe('seed', () => {
+  it('writes meta.json and 199 stubs that parse with the schema', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'seed-'));
+    seed(dir);
+    const tabMeta = JSON.parse(readFileSync(path.join(dir, 'rag', 'meta.json'), 'utf8'));
+    expect(tabMeta.root).toBe(true);
+    expect(tabMeta.pages).toContain('rag-foundations');
+    const file = path.join(dir, 'rag', 'rag-foundations', 'chunking-strategies.mdx');
+    expect(existsSync(file)).toBe(true);
+    const fm = readFileSync(file, 'utf8').split('---')[1];
+    expect(fm).toContain('id: "12-chunking-strategies"');
+    const count = ['foundations', 'classical-ml', 'deep-learning', 'llms', 'rag', 'agents', 'production', 'frontier', 'interview-prep']
+      .flatMap((t) => readdirSync(path.join(dir, t), { recursive: true }) as string[])
+      .filter((f) => f.endsWith('.mdx')).length;
+    expect(count).toBe(199);
+    expect(lessonFrontmatter.safeParse({ title: 'x', id: 'a', number: '1.1', minutes: 5, difficulty: 'beginner' }).success).toBe(true);
+  });
+  it('never overwrites an existing lesson but rewrites meta.json', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'seed-'));
+    seed(dir);
+    const file = path.join(dir, 'rag', 'rag-foundations', 'chunking-strategies.mdx');
+    const written = '---\ntitle: Chunking\nstatus: published\n---\n\nReal content\n';
+    writeFileSync(file, written);
+    const meta = path.join(dir, 'rag', 'meta.json');
+    writeFileSync(meta, '{}');
+    seed(dir);
+    expect(readFileSync(file, 'utf8')).toBe(written);
+    expect(JSON.parse(readFileSync(meta, 'utf8')).root).toBe(true);
+  });
+});

@@ -5,6 +5,11 @@ const withMDX = createMDX();
 /** @type {import('next').NextConfig} */
 const config = {
   reactStrictMode: true,
+  async redirects() {
+    return [
+      { source: '/learn', destination: '/learn/foundations/start-here', permanent: false },
+    ];
+  },
   async rewrites() {
     return [
       {
