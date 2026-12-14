@@ -3,10 +3,147 @@ title: "Calculus for backprop: gradients, chain rule, Jacobians"
 description: "Apply the chain rule by hand to a small network, the core of backpropagation."
 id: "1-calculus-backprop"
 number: "1.3"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 13
+minutes: 30
 difficulty: beginner
 topics: ["Derivatives and gradients as slopes","The chain rule step by step","Jacobians for vector-valued functions","A worked backprop example on a tiny graph"]
 ---
+
+Training a neural network means asking one question millions of times: if I nudge this weight a little, does the loss go up or down, and by how much? The answer is a derivative. **Backpropagation** is the method that computes the derivative of the loss with respect to every weight at once, and it is nothing more than the chain rule applied carefully. In lesson 0.4 you let PyTorch do it. This lesson shows the calculus underneath, so you can do it by hand and check it. By the end you will be able to:
+
+- read a derivative as a slope and estimate one with finite differences,
+- explain what a gradient is and why gradient descent steps against it,
+- apply the chain rule through a chain of operations, including branches,
+- explain Jacobians, and why backprop never has to build them,
+- backpropagate through a small network by hand, and check the result,
+- explain why gradients vanish or explode in deep networks.
+
+## Derivatives are slopes
+
+The derivative $f'(x)$ is the slope of $f$ at $x$: how much $f$ changes per unit change in $x$, for a very small change. In symbols,
+
+$$
+f'(x) = \lim_{h \to 0} \frac{f(x + h) - f(x)}{h}, \qquad \text{so} \qquad \Delta f \approx f'(x)\,\Delta x
+$$
+
+The second form is the one to remember: near $x$, a small nudge $\Delta x$ changes $f$ by about $f'(x)$ times as much. A few derivatives cover most of deep learning:
+
+| Function | Derivative | Where it appears |
+|---|---|---|
+| $x^2$ | $2x$ | squared error |
+| $e^x$, $\ln x$ | $e^x$, $1/x$ | softmax, cross-entropy |
+| sigmoid $\sigma(x) = 1/(1 + e^{-x})$ | $\sigma(x)(1 - \sigma(x))$, at most 0.25 | binary outputs, gates in LSTMs |
+| $\tanh x$ | $1 - \tanh^2 x$ | older hidden layers, RNNs |
+| ReLU $\max(0, x)$ | 1 if $x > 0$, 0 if $x < 0$ | most hidden layers |
+
+ReLU has a corner at 0 where no single slope exists. Frameworks just pick a value there; PyTorch uses 0.
+
+A computer can also *estimate* a derivative by evaluating $f$ at two nearby points. The **central difference** $(f(x+h) - f(x-h)) / 2h$ is far more accurate than the one-sided version, because its error shrinks with $h^2$ instead of $h$. Try both below, and look at the sigmoid's slope near 0.
+
+<SlopeExplorer />
+
+Estimates like these are too slow for training, since each one needs extra passes through the network, but they are the standard way to **check** a hand-written gradient. Do not push $h$ too small, though: below about $10^{-5}$ in 64-bit floats, rounding errors take over and the estimate gets worse again. The notebook shows this.
+
+## Gradients: slopes in many directions
+
+A loss depends on many weights. The **partial derivative** $\partial L / \partial w_i$ is the slope when you change only $w_i$ and hold the rest still. Stack all of them and you get the **gradient**:
+
+$$
+\nabla L = \left( \frac{\partial L}{\partial w_1}, \frac{\partial L}{\partial w_2}, \dots, \frac{\partial L}{\partial w_n} \right)
+$$
+
+The gradient points in the direction in which $L$ increases fastest, and its length says how steep that is. **Gradient descent** therefore steps the opposite way, $w \leftarrow w - \eta \nabla L$, where $\eta$ is the learning rate. In a network with a billion weights, the gradient has a billion entries, one per weight, and it has to be recomputed at every training step. Lesson 1.7 covers the optimisation side; here the question is how to compute the gradient at all.
+
+## The chain rule
+
+A network is a long chain of simple operations. The chain rule says how slopes combine along a chain. If $y = g(u)$ and $u = h(x)$, then
+
+$$
+\frac{dy}{dx} = \frac{dy}{du} \cdot \frac{du}{dx}
+$$
+
+Read it as nudges: nudging $x$ moves $u$ by $\frac{du}{dx}$ times as much, and that moves $y$ by $\frac{dy}{du}$ times *that*. For $y = \sin(x^2)$, with $u = x^2$: $\frac{dy}{dx} = \cos(x^2) \cdot 2x$.
+
+Two extensions do the rest of the work:
+
+- **Longer chains multiply.** For $L = f_4(f_3(f_2(f_1(x))))$, the derivative is the product of four local derivatives, one per step.
+- **Branches add.** If $x$ feeds into two places that both affect $L$, the total effect is the sum of the effect through each path. This is why autograd *adds* gradients (`+=`) when a tensor is used twice, which you implemented in lesson 0.4.
+
+3Blue1Brown builds the chain rule from three number lines and a nudge, the clearest picture of why the local slopes multiply.
+
+<VideoEmbed id="YG15m2VwSjA" title="Visualizing the chain rule and product rule | Chapter 4, Essence of calculus" credit="3Blue1Brown" start={522} end={876} />
+
+## Jacobians: slopes for vectors
+
+Layers take vectors in and give vectors out. For a function from $n$ inputs to $m$ outputs, the **Jacobian** is the $m \times n$ table of all partial derivatives: entry $(i, j)$ is $\partial y_i / \partial x_j$, and row $i$ is the gradient of output $i$. Two cases cover most networks:
+
+- A linear layer $y = Wx$ has Jacobian $W$ itself.
+- An element-wise function such as $\tanh$ or ReLU has a **diagonal** Jacobian, since each output depends only on its own input.
+
+For vectors, the chain rule says Jacobians multiply: the Jacobian of $g(h(x))$ is $J_g J_h$.
+
+Here is the key fact behind backprop. The loss is a single number, so the quantity flowing backwards is always a gradient vector, and each step only needs that vector times a Jacobian, a **vector-Jacobian product**. That product can be computed without ever building the Jacobian. For an element-wise activation on 4,096 units, the Jacobian would hold about 16.8 million numbers, but the product is just 4,096 multiplications. So the backward pass costs about the same as the forward pass, which is why reverse mode is used for training (lesson 0.4 has the comparison with forward mode).
+
+The rule you will use most is the backward pass of a linear layer. For a batch $X$ (one example per row) and $Z = XW + b$, with $dZ = \partial L / \partial Z$ arriving from above:
+
+$$
+\frac{\partial L}{\partial W} = X^\top dZ, \qquad \frac{\partial L}{\partial b} = \text{sum of } dZ \text{ over the batch}, \qquad \frac{\partial L}{\partial X} = dZ\, W^\top
+$$
+
+Every gradient has the same shape as the thing it belongs to. Checking shapes is the fastest way to catch a missing transpose.
+
+## A worked backprop example
+
+Here is the graph from lesson 0.4 again: one squared error, $L = (wx + b - y)^2$, split into four operations. Step backwards, and notice that each step does exactly one thing: it multiplies the gradient arriving from above by one local derivative.
+
+<GradientStepper />
+
+A real network does the same thing with matrices. Take a two-layer network for binary classification: $z_1 = XW_1 + b_1$, $a_1 = \tanh(z_1)$, $z_2 = a_1 W_2 + b_2$, $p = \sigma(z_2)$, with the mean binary cross-entropy loss over $N$ examples. Going backwards:
+
+| Step | Gradient | Why |
+|---|---|---|
+| loss → logit | $dz_2 = (p - y) / N$ | sigmoid and cross-entropy simplify to this |
+| layer 2 | $dW_2 = a_1^\top dz_2$, $db_2 = \sum dz_2$, $da_1 = dz_2 W_2^\top$ | the linear-layer rule |
+| tanh | $dz_1 = da_1 \odot (1 - a_1^2)$ | diagonal Jacobian, so multiply element by element |
+| layer 1 | $dW_1 = X^\top dz_1$, $db_1 = \sum dz_1$ | the linear-layer rule again |
+
+The first line is worth knowing by heart. The sigmoid's derivative and the log in cross-entropy cancel, leaving just "prediction minus target". The same happens for softmax with cross-entropy over many classes: the gradient with respect to the logits is $p - \text{one-hot}(y)$. It is one reason frameworks fuse the two into one function, such as PyTorch's `binary_cross_entropy_with_logits` and `cross_entropy`, which are also more numerically stable.
+
+The notebook implements this table in NumPy and checks every gradient against PyTorch and against finite differences. 3Blue1Brown walks through the same chain-rule bookkeeping for a network in this video.
+
+<VideoEmbed id="tIeHLnjs5U8" title="Backpropagation calculus | Deep Learning Chapter 4" credit="3Blue1Brown" />
+
+## Vanishing and exploding gradients
+
+Backprop multiplies one local derivative per layer. Multiply many numbers below 1 and the product shrinks towards 0; multiply many above 1 and it blows up.
+
+The sigmoid's derivative is at most 0.25, so each sigmoid layer can cut the gradient by four or more. In the notebook, in a 20-layer sigmoid network, the gradient at the first layer is about $3 \times 10^{-15}$ while the last layer's is about $0.09$: the early layers effectively stop learning. The same network with ReLU and the initialisation designed for it keeps the first-layer gradient within about ten times of the last.
+
+The standard fixes, each covered later in the course:
+
+- **Activations** whose slope does not shrink, such as ReLU and its variants, in hidden layers.
+- **Initialisation** scaled to the layer size (Xavier for tanh, He for ReLU), so signals keep roughly the same size through the layers.
+- **Normalisation layers** (BatchNorm, LayerNorm) and **residual connections**, which give gradients a short path back to early layers.
+- **Gradient clipping** against explosions, standard for RNNs and LLM training.
+
+## Notebook
+
+The notebook estimates derivatives with finite differences (and shows the point where a smaller step makes things worse), checks a gradient numerically, applies the chain rule by hand against PyTorch, builds Jacobians and a vector-Jacobian product, backpropagates through a two-layer network by hand with a full gradient check, and measures vanishing gradients in a deep sigmoid network. It ends with a reusable gradient checker that catches a planted bug.
+
+<OpenInColab notebook="notebooks/math/calculus-backprop.ipynb" />
+
+### Common mistakes
+
+- Forgetting a local derivative in the chain, such as the $(1 - a^2)$ from tanh. A gradient check catches it immediately.
+- Getting transposes wrong in $X^\top dZ$ and $dZ\,W^\top$. Check that each gradient has the shape of its parameter.
+- Assigning instead of adding gradients when a value feeds into two places.
+- Using the sum of the loss in one place and the mean in another, so gradients are off by a factor of $N$.
+- Computing `log(sigmoid(z))` directly instead of a fused, stable function, which gives `-inf` or NaN for large logits.
+- Running gradient checks in float32, or with $h$ far too small, and blaming a correct backward pass.
+- Using sigmoid activations in deep hidden layers and wondering why the early layers do not learn.
+
+## Interview questions
+
+<InterviewQA lesson="1-calculus-backprop" />

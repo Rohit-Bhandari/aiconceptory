@@ -9,6 +9,9 @@ import { GradientStepper } from '@/components/lesson/GradientStepper';
 import { WindowExplorer } from '@/components/lesson/WindowExplorer';
 import { VectorExplorer } from '@/components/lesson/VectorExplorer';
 import { MatrixExplorer } from '@/components/lesson/MatrixExplorer';
+import { EigenExplorer } from '@/components/lesson/EigenExplorer';
+import { LowRankExplorer } from '@/components/lesson/LowRankExplorer';
+import { SlopeExplorer } from '@/components/lesson/SlopeExplorer';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -24,6 +27,9 @@ export function getMDXComponents(components?: MDXComponents) {
     WindowExplorer,
     VectorExplorer,
     MatrixExplorer,
+    EigenExplorer,
+    LowRankExplorer,
+    SlopeExplorer,
     ...components,
   } satisfies MDXComponents;
 }
