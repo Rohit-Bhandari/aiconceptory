@@ -3,10 +3,102 @@ title: "Decision trees, bagging, random forests"
 description: "Explain how trees split, why they overfit, and how bagging and forests fix that."
 id: "3-trees-forests"
 number: "3.4"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 12
+minutes: 30
 difficulty: beginner
 topics: ["How a tree chooses splits","Why single trees overfit","Bagging and random forests","Reading feature importance"]
 ---
+
+Trees are the workhorse of tabular machine learning. A single decision tree is easy to explain but rarely accurate. Hundreds of them averaged together, a **random forest**, make one of the most dependable models there is, and trees built one after another, **gradient boosting** (next lesson), win most tabular competitions. Interviewers ask about trees constantly: how a split is chosen, why trees overfit, why a forest helps, and whether its feature importances can be trusted. By the end of this lesson you will be able to:
+
+- explain how a tree chooses each split and makes a prediction, for classification and regression,
+- explain why deep trees overfit and how to control them,
+- explain bagging, random feature subsets and the out-of-bag score, and why more trees do not overfit,
+- read feature importances critically, and know what trees cannot do.
+
+## How a tree chooses a split
+
+A decision tree asks a sequence of yes/no questions, such as "logins in the last 30 days ≤ 4.5?", and each leaf gives a prediction. Training builds it **greedily**, one split at a time, from the top:
+
+1. For every feature, sort the values and try every threshold halfway between neighbouring values.
+2. Score each candidate by the **impurity** of the two children, weighted by their sizes, and keep the best.
+3. Split, and repeat on each child, until a stopping rule says stop.
+
+For classification the usual impurity is **Gini**: $1 - \sum_k p_k^2$, the chance that two labels drawn at random from the node disagree. It is 0 for a pure node and 0.5 for a 50/50 node with two classes. **Entropy** (lesson 1.6) works the same way and almost always picks similar splits; Gini is scikit-learn's default because it is slightly cheaper. For **regression trees**, the impurity is the variance of the target (mean squared error), and each leaf predicts the mean of its training targets.
+
+Greedy means each split is the best *now*, not the best for the final tree. Finding the optimal tree is computationally intractable, so every practical library is greedy. A leaf's prediction is its majority class or the class shares (for probabilities); a regression leaf predicts its average.
+
+StatQuest computes Gini impurity for each candidate split and builds a small tree by hand:
+
+<VideoEmbed id="_L39rN6gz7Y" title="Decision and Classification Trees, Clearly Explained!!!" credit="StatQuest with Josh Starmer" start={382} end={752} />
+
+## Why single trees overfit
+
+Nothing stops a tree from splitting until every leaf is pure. By then, many leaves hold one or two training rows, so the tree has memorised them, noise included. Trees are also **unstable**: change the data a little and a different early split changes everything below it. In the notebook, two full trees grown on two halves of the churn training data disagree about 16% of test customers, and the correlation between their scores is only 0.09. That is high variance (lesson 2.3).
+
+The widget uses the same two-moons data as lesson 3.3. Grow the tree deeper and watch training accuracy climb to 100% while test accuracy peaks and falls; then switch to the forest.
+
+<TreeExplorer />
+
+Controls, all chosen by validation:
+
+- **max_depth**: stop after a number of levels. In the notebook, churn test AUC peaks at depth 6 (0.755) and falls to 0.555 with no limit.
+- **min_samples_leaf**: every leaf must hold at least this many rows. It adapts to the data better than a fixed depth.
+- **Cost-complexity pruning** (`ccp_alpha`): grow the full tree, then cut back the branches that add the least improvement per extra leaf.
+
+What trees are good at, single or in ensembles: no feature scaling needed; mixed feature types; interactions and thresholds found automatically; robustness to outliers in the features; and missing values handled by recent scikit-learn versions and by boosting libraries. What they are bad at: boundaries are made of axis-aligned steps, so a diagonal line needs many splits; and they **cannot extrapolate**. A leaf predicts an average of training targets, so predictions never go beyond the range seen in training. In the notebook, trained on a trend up to x = 69, a tree and a forest both predict about 207 at x = 99, where the truth is about 297.
+
+## Bagging and random forests
+
+**Bagging** (bootstrap aggregating) attacks variance directly. Draw a **bootstrap sample**: n rows taken with replacement from the n training rows. Grow a deep tree on it. Repeat a few hundred times, and average the predictions (or take a vote). Each tree overfits in its own way; averaging cancels much of that.
+
+How much it helps depends on how similar the trees are. For B trees, each with variance σ² and pairwise correlation ρ, the variance of their average is
+
+$$
+\rho \sigma^2 + \frac{1 - \rho}{B} \sigma^2
+$$
+
+More trees shrink only the second term. If every tree splits on the same strong feature first, ρ stays high. A **random forest** therefore adds one more source of randomness: each split considers only a random subset of the features (`max_features`; scikit-learn's default is the square root of the number of features for classification). That lowers ρ, at the cost of slightly weaker individual trees. Note that scikit-learn's `RandomForestRegressor` uses all features by default, which makes it plain bagging unless you set `max_features`.
+
+Random forests by StatQuest: bootstrapping, random feature subsets, voting, and the out-of-bag error.
+
+<VideoEmbed id="J4Wdy0Wc_xQ" title="StatQuest: Random Forests Part 1 - Building, Using and Evaluating" credit="StatQuest with Josh Starmer" start={59} end={516} />
+
+Three facts interviewers like:
+
+- **The out-of-bag (OOB) score.** Each bootstrap sample leaves out about 37% of the rows, because the chance that a given row is never drawn is $(1 - 1/n)^n \approx 1/e$. Score each row using only the trees that did not see it, and you get a validation estimate without a separate hold-out set. It assumes the rows are like future data; with time-ordered data, still test on a later period (lesson 2.2).
+- **More trees do not overfit.** Adding trees only averages more of them: the test score levels off and stays there. In the notebook, churn test AUC goes 0.676 with one tree, 0.758 with 25, and 0.764 with 600. The trees themselves can still overfit, so tune `min_samples_leaf` or `max_depth`, and `max_features`.
+- **Forests are robust defaults.** They need little tuning, give reasonable probabilities, and train in parallel. On the churn data, a forest with `min_samples_leaf=20` reaches test AUC 0.763, against 0.555 for one full tree and 0.755 for the best single tree. Gradient boosting (lesson 3.5) usually does a little better again, with more tuning.
+
+## Reading feature importance
+
+scikit-learn's `feature_importances_` is the **mean decrease in impurity** (MDI): for each feature, the total impurity reduction from all the splits that used it, averaged over the trees. It is free, but it has two well-known problems:
+
+- It is computed on the **training** data, so it reflects what the model used to fit the training data, including noise it memorised.
+- It **favours features with many distinct values**, which offer more thresholds to split on.
+
+The notebook shows both at once. Add `customer_id` (an arbitrary number) and a column of random noise to the churn features: MDI ranks the noise column first and `customer_id` second. **Permutation importance** shuffles one feature on held-out data and measures how much the score drops. It gives both of them about zero, and puts `logins_30d` far ahead. That matches how the data was made: churn is driven by a hidden engagement score, and logins are its clearest visible sign.
+
+Two more cautions. **Correlated features share importance**: two near-copies of one signal each look half as important, and dropping one makes the other jump. And importance says what the model uses, not what causes the outcome. For explanations of individual predictions, use SHAP (lesson 3.6).
+
+## Notebook
+
+The notebook computes Gini impurity and the best split by hand and matches scikit-learn's first split. It then sweeps tree depth, leaf size and pruning to show overfitting, and measures how much two trees on two halves of the data disagree. It compares one tree, bagging and random forests, with out-of-bag scores, as the number of trees grows, and measures how `max_features` lowers the correlation between trees. It ends by catching MDI ranking an ID column and pure noise at the top, and showing trees fail to extrapolate a trend.
+
+<OpenInColab notebook="notebooks/supervised-learning/trees-forests.ipynb" />
+
+### Common mistakes
+
+- Growing a single tree to full depth and trusting its training accuracy.
+- Thinking a random forest overfits because it has many trees.
+- Reading MDI importances as truth, especially with ID-like or high-cardinality features.
+- Forgetting that `RandomForestRegressor` uses all features per split by default.
+- Using the OOB score as the final test on time-ordered data.
+- Expecting tree models to predict beyond the range of the training targets.
+- Scaling features for trees: harmless, but pointless.
+
+## Interview questions
+
+<InterviewQA lesson="3-trees-forests" />

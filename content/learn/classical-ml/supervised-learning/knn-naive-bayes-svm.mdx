@@ -3,10 +3,107 @@ title: "k-NN, Naive Bayes and SVMs"
 description: "Explain how k-NN, Naive Bayes and SVMs work and when each is a good fit."
 id: "3-knn-naive-bayes-svm"
 number: "3.3"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 13
+minutes: 30
 difficulty: beginner
 topics: ["k-NN and the cost of distance","Naive Bayes and its independence assumption","SVMs, margins and the kernel trick","Strengths and weaknesses of each"]
 ---
+
+Three classic models, each built on a different idea. **k-NN** predicts from the most similar examples it has stored. **Naive Bayes** counts evidence with Bayes' theorem. A **support vector machine** draws the boundary with the widest safety margin. On most tabular problems today, gradient-boosted trees (lesson 3.5) win. But these three still appear in interviews, because each one teaches an idea you will meet again: nearest-neighbour search powers retrieval and RAG, Naive Bayes is the classic text baseline, and kernels and margins come back in many places. By the end of this lesson you will be able to:
+
+- explain how k-NN predicts, how k trades bias for variance, and why scaling and dimensionality matter,
+- build a Naive Bayes text classifier, with smoothing and logs, and say why its probabilities are overconfident,
+- explain margins, support vectors, the C parameter and the kernel trick,
+- pick between the three, and against logistic regression, for a given problem.
+
+## k-nearest neighbours
+
+k-NN has no training step. It stores the data; to predict, it finds the k training points closest to the new one and takes a majority vote (or, for regression, the average of their values). Everything depends on two choices: **k** and the **distance**.
+
+**k sets the bias–variance trade-off** (lesson 2.3). With k = 1 every training point is its own nearest neighbour, so training accuracy is always 100%, but the boundary bends around every noisy point. A large k averages over a wide area: smooth, stable, and eventually too blunt. Choose k by cross-validation; odd values avoid tied votes with two classes.
+
+<KNNExplorer />
+
+**Distance needs comparable units.** Euclidean distance adds up squared differences, so a feature measured in large numbers drowns out the rest. In the widget, measuring one feature in units 20 times larger drops test accuracy from 86% to 77% at k = 15. In the notebook, unscaled wine data gives 72% accuracy and standardised data 96%. Always scale before k-NN (lesson 2.4). Other distances suit other data: Manhattan, or cosine for text and embeddings.
+
+**The curse of dimensionality.** k-NN assumes that near means similar. In many dimensions, all points end up at roughly the same distance from each other. In the notebook, for 1,000 random points, the nearest neighbour is 0.7% as far away as the farthest one in 2 dimensions, but 90% as far in 1,000 dimensions. Irrelevant features make it worse: adding 50 noise columns to a two-feature problem drops k-NN accuracy from 91% to 76%. Remove useless features or reduce dimensions (Module 4) first.
+
+**Cost moves to prediction time.** Prediction compares the new point with all n training points, about n × d work, and the whole dataset must stay in memory. Tree indexes (KD-trees, ball trees) help in low dimensions. At scale, systems use **approximate nearest-neighbour** search such as HNSW, the same machinery behind vector databases and retrieval for LLMs (Module 12).
+
+## Naive Bayes
+
+Lesson 1.4 introduced Naive Bayes as Bayes' theorem plus one simplifying assumption: given the class, the features are independent. For a document with word counts, the predicted class is the one with the highest
+
+$$
+\log P(\text{class}) + \sum_{\text{words } w} \text{count}(w) \cdot \log P(w \mid \text{class})
+$$
+
+Training is just counting, so it is extremely fast and works with very little data. Three details come up in interviews:
+
+- **Pick the variant to match the features.** *Multinomial* for word counts, *Bernoulli* for present/absent flags, *Gaussian* for continuous numbers (it fits a normal distribution per feature and class), *Categorical* for categories.
+- **Laplace smoothing.** Estimate $P(w \mid \text{class}) = \dfrac{\text{count}(w, \text{class}) + \alpha}{\text{total words in class} + \alpha \cdot |V|}$, usually with α = 1. Without it, a single word never seen with a class makes that class impossible, however strong the other evidence.
+- **Work in log space.** Multiplying hundreds of small probabilities underflows to zero; adding their logs does not.
+
+**Why it works, and where it fails.** The independence assumption is almost always false: "car" and "engine" go together. But classification only needs the right class to score highest, and the errors often cancel. Probabilities are another matter. Correlated words are counted as separate evidence, so Naive Bayes is **overconfident**. In the notebook, on four newsgroups, Naive Bayes beats logistic regression on accuracy (0.87 against 0.83) and trains in a fraction of the time, yet its average confidence of 0.95 is far above its accuracy, and its log loss is twice as bad. Calibrate it if you need probabilities (lesson 2.6).
+
+Naive Bayes is **generative**: it models how each class produces the features, P(x | class), then applies Bayes' rule. Logistic regression is **discriminative**: it models P(class | x) directly. A classic result (Ng and Jordan, 2002) is that the generative model needs fewer examples to approach its best, while the discriminative one has lower error in the limit. The notebook shows the first part: with 50 training documents, Naive Bayes scores 0.65 and logistic regression 0.44.
+
+## Support vector machines
+
+A linear SVM, like logistic regression, separates classes with a line (a hyperplane). It chooses the line with the widest **margin**, the gap to the nearest points of each class. Those nearest points are the **support vectors**: move any other point and the boundary stays put.
+
+<VideoEmbed id="_YPScrckx28" title="Support Vector Machine (SVM) in 2 minutes" credit="Visually Explained" start={9} end={121} />
+
+Real data overlaps, so SVMs use a **soft margin**: points may sit inside the margin or on the wrong side, at a cost. The training objective is the **hinge loss** plus a penalty on the weights:
+
+$$
+\min_{\mathbf{w}, b} \; \frac{1}{2}\lVert \mathbf{w} \rVert^2 + C \sum_i \max\big(0,\; 1 - y_i(\mathbf{w}^\top\mathbf{x}_i + b)\big), \qquad y_i \in \{-1, +1\}
+$$
+
+The hinge loss is zero for points correctly classified beyond the margin, so, unlike log loss, those points stop mattering at all. **C** sets the trade-off: a large C punishes every violation and gives a narrow margin that chases the training data; a small C gives a wide margin with more violations, which is more regularised. In the notebook, a linear SVM with C = 0.01 uses 116 of 150 points as support vectors; with C = 1, only 59.
+
+**The kernel trick.** The SVM's training problem and its predictions use the data only through dot products between pairs of points. Replace each dot product with a **kernel** $k(\mathbf{x}, \mathbf{x}')$ that equals a dot product in some bigger feature space, and you get a linear boundary in that space, which is curved in the original one, without ever computing the new features. The RBF (Gaussian) kernel, $k(\mathbf{x}, \mathbf{x}') = \exp(-\gamma \lVert \mathbf{x} - \mathbf{x}' \rVert^2)$, corresponds to an infinite-dimensional space. **gamma** sets how far each point's influence reaches: large gamma means tight, wiggly boundaries. In the notebook, gamma = 100 fits the training moons perfectly and drops to 76% on test data; gamma = 1 scores 91%.
+
+<VideoEmbed id="Q7vT0--5VII" title="The Kernel Trick in Support Vector Machine (SVM)" credit="Visually Explained" start={0} end={190} />
+
+Practical points:
+
+- **Scale the features.** Both the margin and the RBF distance depend on units.
+- **Cost.** Kernel SVMs compare pairs of training points, so training time grows between quadratically and cubically with the number of rows. In the notebook, 8 times more data takes about 60 to 100 times longer. For large or sparse data, such as text, use a linear SVM (`LinearSVC`), which scales roughly linearly.
+- **No probabilities.** An SVM outputs a signed distance from the boundary. Platt scaling turns it into a probability by fitting a logistic regression on top. scikit-learn 1.9 deprecated `SVC(probability=True)` in favour of `CalibratedClassifierCV(SVC(), ensemble=False)`.
+- **SVM against logistic regression.** Both are linear models with a penalty; they differ in the loss. Hinge loss gives sparse solutions (only support vectors matter) and good margins; log loss gives probabilities. With proper regularisation they usually perform similarly.
+
+## Choosing between them
+
+| | k-NN | Naive Bayes | SVM |
+|---|---|---|---|
+| Training | none (stores data) | counting; very fast | slow for kernels on large n |
+| Prediction | slow: compares with all data | very fast | fast (depends on support vectors) |
+| Needs scaling | yes | no | yes |
+| Probabilities | rough (vote shares) | overconfident | none without calibration |
+| Shines on | small, low-dimensional data with a good distance; similarity search | text, very small data, fast baselines | small to medium data with a clear margin; text with a linear kernel |
+| Struggles with | many or irrelevant features, large data | strongly correlated features, numeric data far from its assumed shape | very large n, noisy overlapping classes |
+
+For tabular data with mixed features, gradient-boosted trees (lesson 3.5) are usually the stronger default. Use these three when their particular strengths match the problem, and as baselines.
+
+## Notebook
+
+The notebook writes k-NN with NumPy broadcasting and matches scikit-learn exactly. It then shows scaling and noise features breaking k-NN, and measures the curse of dimensionality. It works through Multinomial Naive Bayes by hand on a four-tweet example, then compares Naive Bayes with logistic regression on real text, for accuracy, confidence and data size. It ends by counting SVM support vectors, tuning C and gamma, getting calibrated probabilities, and timing kernel against linear SVMs.
+
+<OpenInColab notebook="notebooks/supervised-learning/knn-naive-bayes-svm.ipynb" />
+
+### Common mistakes
+
+- Running k-NN or an SVM on unscaled features.
+- Choosing k = 1 because training accuracy is 100%.
+- Using k-NN with hundreds of features, most of them irrelevant.
+- Forgetting Laplace smoothing, or multiplying raw probabilities instead of adding logs.
+- Trusting Naive Bayes probabilities without calibrating them.
+- Treating an SVM's decision score as a probability.
+- Training an RBF SVM on millions of rows.
+
+## Interview questions
+
+<InterviewQA lesson="3-knn-naive-bayes-svm" />

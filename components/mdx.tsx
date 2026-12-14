@@ -24,6 +24,8 @@ import { ThresholdExplorer } from '@/components/lesson/ThresholdExplorer';
 import { RankingCalculator } from '@/components/lesson/RankingCalculator';
 import { LeastSquaresExplorer } from '@/components/lesson/LeastSquaresExplorer';
 import { LogisticExplorer } from '@/components/lesson/LogisticExplorer';
+import { KNNExplorer } from '@/components/lesson/KNNExplorer';
+import { TreeExplorer } from '@/components/lesson/TreeExplorer';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -54,6 +56,8 @@ export function getMDXComponents(components?: MDXComponents) {
     RankingCalculator,
     LeastSquaresExplorer,
     LogisticExplorer,
+    KNNExplorer,
+    TreeExplorer,
     ...components,
   } satisfies MDXComponents;
 }
