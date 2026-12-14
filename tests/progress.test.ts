@@ -11,8 +11,8 @@ import {
   getLastVisited,
 } from '@/lib/progress';
 
-const KEY = 'gyanstack:progress:v1';
-const LV = 'gyanstack:last-visited:v1';
+const KEY = 'aiconceptory:progress:v1';
+const LV = 'aiconceptory:last-visited:v1';
 
 beforeEach(() => localStorage.clear());
 

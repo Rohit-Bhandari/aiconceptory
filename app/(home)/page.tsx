@@ -28,7 +28,7 @@ function Wordmark() {
         <path d="M2 5c3 0 5 14 10 14s7-14 10-14" fill="none" stroke="currentColor" strokeWidth="1.5" />
         <circle cx="12" cy="19" r="2.5" fill="currentColor" />
       </svg>
-      GyanStack
+      AIConceptory
     </p>
   );
 }

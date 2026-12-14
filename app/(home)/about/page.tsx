@@ -7,7 +7,7 @@ import { SiteFooter } from '@/components/home/SiteFooter';
 
 export const metadata: Metadata = {
   title: 'About',
-  description: 'What GyanStack is, who it is for, how its interview questions are researched, and who made it.',
+  description: 'What AIConceptory is, who it is for, how its interview questions are researched, and who made it.',
 };
 
 const moduleCount = curriculum.reduce((n, t) => n + t.modules.length, 0);
@@ -23,11 +23,11 @@ export default function AboutPage() {
   return (
     <div className="mx-auto w-full max-w-6xl px-5 sm:px-8">
       <article className="max-w-[70ch] pb-8 pt-12 lg:pt-16">
-        <h1 className="m-0 text-4xl font-semibold tracking-tight sm:text-5xl">About GyanStack</h1>
+        <h1 className="m-0 text-4xl font-semibold tracking-tight sm:text-5xl">About AIConceptory</h1>
 
         <h2 className={h2}>What it is</h2>
         <p className={p}>
-          GyanStack is a free course in machine learning and AI engineering: a structured journey to understand,
+          AIConceptory is a free course in machine learning and AI engineering: a structured journey to understand,
           build and master artificial intelligence. Its tagline is &ldquo;From zero to AI engineer.&rdquo;
         </p>
         <p className={p}>

@@ -9,7 +9,7 @@ export function SiteFooter() {
     <footer className="border-t border-fd-border py-10 text-sm text-fd-muted-foreground">
       <div className="flex flex-col gap-6 sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-1">
-          <p className="m-0 font-semibold text-fd-foreground">GyanStack</p>
+          <p className="m-0 font-semibold text-fd-foreground">AIConceptory</p>
           <p className="m-0">From zero to AI engineer. Free, and open source.</p>
         </div>
         <ul className="m-0 flex list-none flex-wrap gap-x-6 gap-y-2 p-0">

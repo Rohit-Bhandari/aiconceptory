@@ -1,7 +1,7 @@
 import { ImageResponse } from 'next/og';
 
 export const dynamic = 'force-static';
-export const alt = 'GyanStack: From zero to AI engineer.';
+export const alt = 'AIConceptory: From zero to AI engineer.';
 export const size = { width: 1200, height: 630 };
 export const contentType = 'image/png';
 
@@ -26,7 +26,7 @@ export default function OpengraphImage() {
             <path d="M2 5c3 0 5 14 10 14s7-14 10-14" fill="none" stroke="#C93F14" strokeWidth="2" />
             <circle cx="12" cy="19" r="2.5" fill="#C93F14" />
           </svg>
-          GyanStack
+          AIConceptory
         </div>
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           <div style={{ fontSize: 108, fontWeight: 700, lineHeight: 1.0, letterSpacing: -3 }}>

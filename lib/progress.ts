@@ -7,8 +7,8 @@ export type ProgressRecord = {
   quiz_score: number | null;
 };
 
-const PROGRESS_KEY = 'gyanstack:progress:v1';
-const LAST_VISITED_KEY = 'gyanstack:last-visited:v1';
+const PROGRESS_KEY = 'aiconceptory:progress:v1';
+const LAST_VISITED_KEY = 'aiconceptory:last-visited:v1';
 
 const EMPTY: Record<string, ProgressRecord> = Object.freeze({}) as Record<string, ProgressRecord>;
 

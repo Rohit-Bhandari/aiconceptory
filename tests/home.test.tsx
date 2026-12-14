@@ -95,7 +95,7 @@ describe('LossLandscape', () => {
 });
 
 describe('ContinueCard', () => {
-  const titles = { '/learn/foundations/start-here': 'How GyanStack works' };
+  const titles = { '/learn/foundations/start-here': 'How AIConceptory works' };
 
   it('renders nothing for a first-time visitor', () => {
     const { container } = render(<ContinueCard titles={titles} lessonIds={['start-here']} />);
@@ -106,7 +106,7 @@ describe('ContinueCard', () => {
     setLastVisited('/learn/foundations/start-here');
     render(<ContinueCard titles={titles} lessonIds={['start-here']} />);
     expect(screen.getByText('Continue where you left off')).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'How GyanStack works' }).getAttribute('href')).toBe(
+    expect(screen.getByRole('link', { name: 'How AIConceptory works' }).getAttribute('href')).toBe(
       '/learn/foundations/start-here',
     );
   });

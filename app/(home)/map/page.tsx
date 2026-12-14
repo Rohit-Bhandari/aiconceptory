@@ -9,7 +9,7 @@ import { SiteFooter } from '@/components/home/SiteFooter';
 
 export const metadata: Metadata = {
   title: 'Course map',
-  description: 'Every part, module and lesson in GyanStack, with how much is written and how much you have finished.',
+  description: 'Every part, module and lesson in AIConceptory, with how much is written and how much you have finished.',
 };
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;

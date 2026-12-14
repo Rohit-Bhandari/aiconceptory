@@ -22,7 +22,7 @@ export const allLessonIds: string[] = curriculum.flatMap(lessonIds);
 
 /** Page URL to a short label, for the continue card. */
 export function pageTitles(): Record<string, string> {
-  const titles: Record<string, string> = { [START_HERE_URL]: 'How GyanStack works' };
+  const titles: Record<string, string> = { [START_HERE_URL]: 'How AIConceptory works' };
   for (const tab of curriculum) {
     for (const mod of tab.modules) {
       for (const lesson of mod.lessons) {

@@ -1,13 +1,13 @@
 import { createGetUrl } from 'fumadocs-core/source';
 
-export const appName = 'GyanStack';
+export const appName = 'AIConceptory';
 export const docsRoute = '/learn';
 export const docsImageRoute = '/og/learn';
 
 // GitHub location of the repo
 export const gitConfig = {
   user: 'Rohit-Bhandari',
-  repo: 'gyanstack',
+  repo: 'aiconceptory',
   branch: 'main',
 };
 

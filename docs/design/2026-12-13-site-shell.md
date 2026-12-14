@@ -4,7 +4,7 @@ Date: 13 Dec 2026 · Status: approved
 
 ## Name
 
-- **GyanStack** ("gyan" means knowledge). Written GyanStack in text; the logo wordmark
+- **AIConceptory** (a "conceptory": a place where AI concepts are made clear). Renamed from GyanStack on 2026-12-14 because an AI/ML learning company in Bengaluru already uses that name. Written AIConceptory in text; the logo wordmark
   can be set in capitals.
 - Tagline: **From zero to AI engineer.**
 - Description line: *A structured journey to understand, build and master artificial

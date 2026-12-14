@@ -1,4 +1,4 @@
-# GyanStack site shell: implementation plan
+# AIConceptory site shell: implementation plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Name `GyanStack`; tagline `From zero to AI engineer.`; description `A structured journey to understand, build and master artificial intelligence.`
+- Name `AIConceptory`; tagline `From zero to AI engineer.`; description `A structured journey to understand, build and master artificial intelligence.`
 - Free only: no paid services, no video files in the repo, YouTube embeds via `youtube-nocookie.com`, loaded on click.
 - Colours (light / dark): paper `#F7F4EE`/`#1B1916`, ink `#24211C`/`#ECE6DA`, muted `#756E62`/`#8E877B`, orange-red `#C93F14`/`#FF6B3D`, sage `#527045`/`#8DAE7A` (light values darkened for WCAG AA), lines `#E6E0D4`/`#2C2925`.
 - Orange-red means action or interview-hot only; sage means done only.
@@ -37,14 +37,14 @@
 
 **Files:**
 - Create: whole Fumadocs scaffold (`app/`, `components/`, `lib/`, `content/`, configs) from `create-fumadocs-app --template +next+fuma-docs-mdx`
-- Modify: `lib/shared.ts` (appName `GyanStack`, `docsRoute = '/learn'`, gitConfig user `Rohit-Bhandari`, repo `gyanstack`), `app/layout.tsx` (fonts), `app/global.css` (tokens, grid paper), `app/learn/layout.tsx` (notebook layout, `tabMode="navbar"`), `lib/source.ts` (math plugins)
+- Modify: `lib/shared.ts` (appName `AIConceptory`, `docsRoute = '/learn'`, gitConfig user `Rohit-Bhandari`, repo `aiconceptory`), `app/layout.tsx` (fonts), `app/global.css` (tokens, grid paper), `app/learn/layout.tsx` (notebook layout, `tabMode="navbar"`), `lib/source.ts` (math plugins)
 - Create: `.gitattributes` (`* text=auto eol=lf`), `LICENSE` (MIT), `LICENSE-CONTENT.md` (CC BY-NC-SA 4.0), `README.md`, `vitest.config.ts`
 
 - [ ] Step 1: Scaffold into a temp folder, copy everything except `.git` into the repo, rename `app/docs` → `app/learn`, `npm install`.
 - [ ] Step 2: Add `remark-math`, `rehype-katex`, `katex`, `zod`, `vitest`, `jsdom`, `@testing-library/react`; wire math via `defineDocs({ docs: { mdxOptions } })`, import `katex/dist/katex.min.css` in root layout.
 - [ ] Step 3: Set theme tokens in `global.css` by overriding `--color-fd-*` (background=paper, foreground=ink, muted-foreground=muted, primary=orange-red, border=lines) for light and `.dark`; add `--color-done` (sage). Graph paper: 24px grid with 1px lines at the lines colour, ~50% opacity, on `body` only.
 - [ ] Step 4: Run `npm run build`. Expected: build succeeds.
-- [ ] Step 5: Commit `Scaffold GyanStack on Fumadocs with theme and math`.
+- [ ] Step 5: Commit `Scaffold AIConceptory on Fumadocs with theme and math`.
 
 ### Task 2: Curriculum data and 199 lesson stubs
 
@@ -71,7 +71,7 @@
 - Create: `lib/progress.ts`, `tests/progress.test.ts`
 
 **Interfaces:**
-- Produces: `type ProgressRecord = { lesson_id: string; status: 'done'; completed_at: string; quiz_score: number | null }`; `readProgress(): Record<string, ProgressRecord>`; `markDone(id: string): void`; `markNotDone(id: string): void`; `isDone(id: string): boolean`; `useProgress(): Record<string, ProgressRecord>` (React hook, `useSyncExternalStore`, updates across tabs via `storage` event); `lastVisited` helpers `setLastVisited(url: string)`, `getLastVisited(): string | null`. Storage key `gyanstack:progress:v1`.
+- Produces: `type ProgressRecord = { lesson_id: string; status: 'done'; completed_at: string; quiz_score: number | null }`; `readProgress(): Record<string, ProgressRecord>`; `markDone(id: string): void`; `markNotDone(id: string): void`; `isDone(id: string): boolean`; `useProgress(): Record<string, ProgressRecord>` (React hook, `useSyncExternalStore`, updates across tabs via `storage` event); `lastVisited` helpers `setLastVisited(url: string)`, `getLastVisited(): string | null`. Storage key `aiconceptory:progress:v1`.
 
 - [ ] Step 1: Tests: `markDone('0-numpy')` then `readProgress()['0-numpy'].status === 'done'` with ISO `completed_at` and `quiz_score === null`; `markNotDone` removes it; key holds `"{not json"` → `readProgress()` returns `{}`; key holds an array or wrong shape → `{}`; `countDone(progress, knownIds)` ignores ids not in `knownIds`.
 - [ ] Step 2: Run; expect FAIL. Step 3: implement (also export `countDone(progress, ids: string[]): number`). Step 4: run; expect PASS.
@@ -90,7 +90,7 @@
 
 - [ ] Step 1: Tests: `VideoEmbed` renders a button and a plain link to the YouTube page before click, and an iframe whose src starts with `https://www.youtube-nocookie.com/embed/` after click; `InterviewQA` hides each answer until its question is clicked and shows the tier label; `PlannedLesson` lists every topic; `MarkDone` toggles text between "Mark as done" and "Done" and writes progress.
 - [ ] Step 2: Run; expect FAIL. Step 3: implement. Step 4: run; expect PASS.
-- [ ] Step 5: Write the one published sample page `content/learn/foundations/start-here.mdx` ("How GyanStack works"), using every block with real content: a short gradient-descent explanation with KaTeX, a 3Blue1Brown embed (credited), a Mermaid diagram of the lesson flow, a Colab button, and 3 sample interview questions in `content/qa/start-here.json` clearly marked as a format sample.
+- [ ] Step 5: Write the one published sample page `content/learn/foundations/start-here.mdx` ("How AIConceptory works"), using every block with real content: a short gradient-descent explanation with KaTeX, a 3Blue1Brown embed (credited), a Mermaid diagram of the lesson flow, a Colab button, and 3 sample interview questions in `content/qa/start-here.json` clearly marked as a format sample.
 - [ ] Step 6: `npm run build`. Expected: succeeds.
 - [ ] Step 7: Commit `Add lesson template and building blocks`.
 
@@ -128,7 +128,7 @@
 - Create: `app/(home)/map/page.tsx`, `components/map/ModuleProgress.tsx`, `app/(home)/about/page.tsx`
 
 - [ ] Step 1: Course map lists every tab → module with lesson count, written count, and a sage progress ring from `useProgress` + `countDone`.
-- [ ] Step 2: About page: what GyanStack is, who it is for, how interview questions are researched (the brief, in plain words), credits, licence.
+- [ ] Step 2: About page: what AIConceptory is, who it is for, how interview questions are researched (the brief, in plain words), credits, licence.
 - [ ] Step 3: Add both to the navbar links; build passes. Commit `Add course map and about pages`.
 
 ### Task 8: Browser check
@@ -140,6 +140,6 @@
 
 ### Task 9: Publish (needs the user)
 
-- [ ] Step 1: Ask the user before creating the public GitHub repo `gyanstack`; then `gh repo create gyanstack --public --source . --push`.
+- [ ] Step 1: Ask the user before creating the public GitHub repo `aiconceptory`; then `gh repo create aiconceptory --public --source . --push`.
 - [ ] Step 2: User runs `npx vercel login` once; then `npx vercel --prod` links the project and deploys; connect the GitHub repo for auto-deploys.
 - [ ] Step 3: Open the live URL, repeat the Task 8 smoke check on it.

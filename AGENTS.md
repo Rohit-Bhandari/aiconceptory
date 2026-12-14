@@ -1,6 +1,6 @@
-# GyanStack: guide for agents and contributors
+# AIConceptory: guide for agents and contributors
 
-GyanStack is a free ML and AI engineering course site (27 modules, 199 lessons) built with Next.js and Fumadocs. Tagline: "From zero to AI engineer."
+AIConceptory is a free ML and AI engineering course site (27 modules, 199 lessons) built with Next.js and Fumadocs. Tagline: "From zero to AI engineer."
 
 ## How the curriculum works
 
@@ -23,7 +23,7 @@ A published lesson contains, in order: the header (rendered from frontmatter), t
 
 ## Progress
 
-Stored in the visitor's browser only: `localStorage` key `gyanstack:progress:v1` (one record per lesson: `lesson_id`, `status`, `completed_at`, `quiz_score`). Code is in `lib/progress.ts`.
+Stored in the visitor's browser only: `localStorage` key `aiconceptory:progress:v1` (one record per lesson: `lesson_id`, `status`, `completed_at`, `quiz_score`). Code is in `lib/progress.ts`.
 
 ## Commands
 
