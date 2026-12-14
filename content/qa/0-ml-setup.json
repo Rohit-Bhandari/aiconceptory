@@ -1,0 +1,231 @@
+{
+  "lesson": "0-ml-setup",
+  "researched": "2026-12-14",
+  "questions": [
+    {
+      "id": "same-seed-different-results",
+      "tier": "must",
+      "question": "You train the same model twice with the same code and data and get different results. Why, and how do you make runs repeatable?",
+      "tests": "Whether you can list every source of randomness in a training run, not just say \"set a seed\".",
+      "answer": "Training draws random numbers in many places: weight initialisation, shuffling and splitting the data, dropout, data augmentation, and sampling inside some operations. Python's random module, NumPy and PyTorch each keep their own generator, so all three need seeding, and the seed must be set before anything random happens (for example before the train/test split).\n\nData loader worker processes need their own seeds too, which PyTorch handles through worker_init_fn and a seeded generator.\n\nWith all of that in place, runs on the same machine and software usually match on a CPU. On a GPU, some operations are still nondeterministic, which is the follow-up question. Finally, pin the environment with a lockfile, because a different library version can change results even with identical seeds.",
+      "followUps": [
+        "You seeded everything and the GPU results still differ slightly. Why?",
+        "How do you seed data loader workers?",
+        "Would you set the same seed for every experiment you compare?"
+      ],
+      "mistakes": [
+        "Seeding only PyTorch and forgetting NumPy or Python's random module.",
+        "Setting the seed after the data has already been shuffled or split.",
+        "Claiming a seed guarantees identical results across machines or library versions."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/notes/randomness.html",
+        "https://www.secondtalent.com/interview-guide/machine-learning-engineer/",
+        "https://dataford.io/questions/ensuring-reproducible-experiments"
+      ]
+    },
+    {
+      "id": "gpu-nondeterminism",
+      "tier": "often",
+      "question": "Every seed is set, but two GPU runs still give slightly different losses. What causes this, and what can you do about it?",
+      "tests": "Whether you understand floating-point non-associativity and nondeterministic GPU kernels, and know the cost of forcing determinism.",
+      "answer": "Floating-point addition is not associative: adding the same numbers in a different order can give a slightly different result. Many GPU operations add values in parallel, for example with atomic adds in some backward passes, and the order can change from run to run. Separately, cuDNN can benchmark several convolution algorithms and pick the fastest, and the pick can differ between runs.\n\nSetting torch.backends.cudnn.benchmark = False stops the varying choice, and torch.use_deterministic_algorithms(True) makes PyTorch use deterministic implementations where they exist and raise an error where they don't.\n\nThe cost is speed, so teams often turn determinism on for debugging and regression tests and off for large training runs. Even then, results are not promised to match across PyTorch versions or between CPU and GPU.",
+      "followUps": [
+        "What is the trade-off of turning on deterministic algorithms in production training?",
+        "Why can the same model give different results on a CPU and a GPU?"
+      ],
+      "mistakes": [
+        "Assuming a fixed seed alone makes GPU training bit-for-bit identical.",
+        "Leaving deterministic mode on for large training jobs without checking the slowdown."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/notes/randomness.html",
+        "https://docs.pytorch.org/docs/stable/generated/torch.use_deterministic_algorithms.html"
+      ]
+    },
+    {
+      "id": "lockfile-vs-requirements",
+      "tier": "must",
+      "question": "What is the difference between declaring dependencies in pyproject.toml and having a lockfile like uv.lock? Why commit the lockfile?",
+      "tests": "Whether you know why an environment that installs fine today can break next month.",
+      "answer": "pyproject.toml states what the project needs, usually as ranges such as numpy>=2.2. Ranges let the resolver pick newer versions over time, so two installs a month apart can differ.\n\nA lockfile records the exact version of every package that was resolved, including packages pulled in indirectly, which are the ones that most often change behaviour. uv's lockfile is also cross-platform: it records what to install on each operating system and Python version.\n\nCommitting it means every teammate, CI run and production build installs the same versions. The virtual environment folder itself is not committed, because it can be rebuilt from the lockfile with uv sync.",
+      "followUps": [
+        "How would you upgrade a single dependency safely?",
+        "Should a library you publish to PyPI pin exact versions? Why not?"
+      ],
+      "mistakes": [
+        "Committing the .venv folder instead of the lockfile.",
+        "Treating a requirements.txt with unpinned ranges as reproducible.",
+        "Pinning exact versions in a published library, which causes conflicts for its users."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.astral.sh/uv/concepts/projects/layout/",
+        "https://github.com/Devinterview-io/mlops-interview-questions"
+      ]
+    },
+    {
+      "id": "venv-vs-docker",
+      "tier": "often",
+      "question": "When is a virtual environment enough, and when do you need a Docker container? What does a GPU container still depend on from the host?",
+      "tests": "Whether you know which layer of the stack each tool pins.",
+      "answer": "A virtual environment isolates Python packages for one project. It does not pin the operating system, system libraries, or the Python interpreter build. That is enough for local development and most experiments.\n\nA Docker image pins everything above the kernel: the OS packages, system libraries, Python and your packages, so the same image runs the same way on a laptop, in CI and in production. That is why serving and training jobs usually ship as images.\n\nA GPU container still relies on the host for the NVIDIA driver; the NVIDIA Container Toolkit exposes the host's GPU and driver to the container. So the image's CUDA version must be one the host driver supports.",
+      "followUps": [
+        "How would you keep a training image small and fast to rebuild?",
+        "Why might a container that works on your workstation fail on a cluster node?"
+      ],
+      "mistakes": [
+        "Saying Docker makes the GPU driver portable. The driver lives on the host.",
+        "Saying a virtual environment pins the Python version or system libraries."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html",
+        "https://github.com/Devinterview-io/mlops-interview-questions"
+      ]
+    },
+    {
+      "id": "notebooks-vs-scripts",
+      "tier": "must",
+      "question": "What goes wrong with Jupyter notebooks for ML work, and when should code move out of a notebook?",
+      "tests": "Whether you know about hidden state and out-of-order execution, and have a sensible notebook-to-production habit.",
+      "answer": "A notebook keeps every variable from every cell that has run, in the order it ran, even if a cell has since been edited or deleted. So the outputs on screen can come from code that no longer exists, and running the notebook top to bottom may fail or give a different answer.\n\nA large study re-ran 863,878 GitHub notebooks: about 24% ran without errors and about 4% reproduced their saved results.\n\nNotebooks are great for exploring data and explaining results. Before trusting a result, restart the kernel and run all cells. Once code is reused, trained repeatedly or deployed, move it into modules and scripts with tests, and keep the notebook as a thin layer that imports them.",
+      "followUps": [
+        "How would you review changes to a notebook in a pull request?",
+        "How do you run a notebook as part of a pipeline, if at all?"
+      ],
+      "mistakes": [
+        "Saying notebooks should never be used. They are the right tool for exploration.",
+        "Shipping a model trained by clicking through a notebook in an unknown order."
+      ],
+      "reported": [],
+      "sources": [
+        "https://leomurta.github.io/papers/pimentel2019a.pdf",
+        "https://www.datainterview.com/blog/mlops-and-deployment-interview-questions"
+      ]
+    },
+    {
+      "id": "gpu-memory-estimate",
+      "tier": "often",
+      "question": "Roughly how much GPU memory do you need to run a 7B-parameter model, and to fully fine-tune it with Adam?",
+      "tests": "Whether you can do back-of-envelope memory maths and know what dominates training memory.",
+      "answer": "Start from bytes per parameter. For inference in fp16 or bf16 the weights take 2 bytes each, so 7 billion parameters need about 14 GB, plus room for activations and, for an LLM, the KV cache, which grows with batch size and context length.\n\nFull training with Adam in mixed precision needs about 18 bytes per parameter before activations: 6 for the weights (a 16-bit copy and a 32-bit master copy), 8 for Adam's two fp32 running averages and 4 for fp32 gradients. That is about 126 GB for 7B, more than one 80 GB GPU, before activations.\n\nThat is why people use LoRA or QLoRA (train small adapters, optionally on a 4-bit base), 8-bit optimizers, gradient checkpointing, or shard the training state across GPUs.",
+      "followUps": [
+        "What does gradient checkpointing trade, and when is it worth it?",
+        "How does QLoRA bring 7B fine-tuning down to a single consumer GPU?",
+        "What else uses memory at inference time for an LLM?"
+      ],
+      "mistakes": [
+        "Counting only the weights and forgetting gradients and optimizer states.",
+        "Forgetting activations, which is why a model that \"fits\" can still run out of memory at larger batch sizes."
+      ],
+      "reported": [],
+      "sources": [
+        "https://huggingface.co/docs/transformers/model_memory_anatomy",
+        "https://www.linkedin.com/posts/avi-chawla_a-good-llm-interview-question-for-ai-engineers-activity-7453415988458414081-xpwO"
+      ]
+    },
+    {
+      "id": "cuda-oom-debugging",
+      "tier": "often",
+      "question": "Training crashes with CUDA out of memory. How do you debug and fix it?",
+      "tests": "Whether you can tell a genuine capacity problem from a memory leak, and know the standard levers.",
+      "answer": "First, find out whether it fails immediately or after many steps. If memory grows step by step, look for a leak: the classic one is accumulating the loss tensor itself, as in total_loss += loss, which keeps every step's autograd graph alive; use loss.item() or float(loss). Also check for tensors kept in lists or object attributes.\n\nIf it fails on the first batch, it is a capacity problem: lower the batch size and use gradient accumulation to keep the effective batch size, train in mixed precision, turn on gradient checkpointing, shorten sequences, or use a memory-saving optimizer.\n\nCheck nvidia-smi for other processes holding memory, but remember PyTorch's caching allocator keeps freed memory reserved, so nvidia-smi overstates what live tensors use. torch.cuda.memory_summary() shows the real breakdown. Calling torch.cuda.empty_cache() does not fix a leak.",
+      "followUps": [
+        "How does gradient accumulation keep the same effective batch size?",
+        "Why does nvidia-smi show more memory in use than your tensors need?"
+      ],
+      "mistakes": [
+        "Calling torch.cuda.empty_cache() as the fix.",
+        "Only ever lowering the batch size, without checking for a leak.",
+        "Lowering the batch size without adjusting the learning rate or using accumulation."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/notes/faq.html",
+        "https://huggingface.co/docs/transformers/model_memory_anatomy"
+      ]
+    },
+    {
+      "id": "low-gpu-utilization",
+      "tier": "often",
+      "question": "nvidia-smi shows your GPU at around 30% utilization during training. What would you check?",
+      "tests": "Whether you can find a bottleneck outside the model, usually in data loading.",
+      "answer": "Low utilization usually means the GPU is waiting for data. By default PyTorch's DataLoader uses num_workers=0, so batches are loaded and augmented in the main process while the GPU sits idle. Raise num_workers so loading runs in parallel, set pin_memory=True for faster host-to-GPU copies, and move heavy preprocessing out of the training loop or precompute it.\n\nOther causes: a batch size too small to fill the GPU, slow storage such as data read over a network drive, CPU-to-GPU syncs such as calling .item() every step, or logging too often.\n\nTo confirm, time the data loading separately from the forward and backward pass, or use the PyTorch profiler.",
+      "followUps": [
+        "How would you choose num_workers?",
+        "What does pin_memory actually do?"
+      ],
+      "mistakes": [
+        "Assuming the model is too small and making it bigger, when the input pipeline is the bottleneck.",
+        "Calling .item() or printing the loss on every step, which forces a sync each time."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/tutorials/recipes/recipes/tuning_guide.html"
+      ]
+    },
+    {
+      "id": "single-seed-results",
+      "tier": "senior",
+      "question": "A teammate reports that their change improves accuracy by 0.4 points, based on one training run of each version. Would you accept it?",
+      "tests": "Whether you treat a training run as a random sample and know how to compare variants fairly.",
+      "answer": "Not yet. One run of each is one sample from a distribution: initialisation, data order and dropout all move the result, and studies have found that changing only the seed can shift results by amounts comparable to published improvements.\n\nI would run each version over several seeds (often 3 to 5, more for noisy tasks) and compare the mean and the spread, or use a paired test across seeds. If the gap is within the seed-to-seed variation, the change has not been shown to help.\n\nUsing the same set of seeds for both versions reduces noise in the comparison. Picking the best seed and reporting it is not a result.",
+      "followUps": [
+        "How many seeds are enough, and how would you decide?",
+        "Other than seeds, what can make two versions hard to compare?"
+      ],
+      "mistakes": [
+        "Tuning the seed as if it were a hyperparameter and reporting the best one.",
+        "Comparing a new model run once against a baseline number copied from an old run in a different environment."
+      ],
+      "reported": [],
+      "sources": [
+        "https://arxiv.org/abs/2109.08203",
+        "https://arxiv.org/abs/2103.03098",
+        "https://arxiv.org/abs/1709.06560"
+      ]
+    },
+    {
+      "id": "reproduce-old-result",
+      "tier": "senior",
+      "question": "Six months ago you trained a model with a reported metric. Now no one, including you, can reproduce it. What should have been recorded, and how would you set this up for the future?",
+      "tests": "Whether you think about reproducibility as a system: code, data, environment, config and randomness.",
+      "answer": "A result depends on five things, and all five need recording. The code: the exact git commit, with no uncommitted changes. The data: a version or content hash of the exact training and evaluation sets, including how they were split. The environment: the lockfile or container image, plus the hardware and driver version for GPU work. The configuration: every hyperparameter in one config file saved with the run. The randomness: the seeds used.\n\nIn practice I would use an experiment tracker such as MLflow or Weights & Biases to log the config, metrics, commit and artifacts automatically for every run, version data with a tool like DVC or immutable snapshots, and build training from a pinned image.\n\nI would also re-run important results in CI from scratch now and then, so drift gets caught early.",
+      "followUps": [
+        "How would you version a dataset that is too big for git?",
+        "What would you do if the original data no longer exists?"
+      ],
+      "mistakes": [
+        "Recording only the code and assuming the data never changed.",
+        "Keeping hyperparameters only in a notebook or a chat message."
+      ],
+      "reported": [],
+      "sources": [
+        "https://dataford.io/questions/ensuring-reproducible-experiments",
+        "https://github.com/Devinterview-io/mlops-interview-questions"
+      ]
+    },
+    {
+      "id": "llm-temperature-zero",
+      "tier": "senior",
+      "question": "An LLM endpoint is called with temperature 0, yet the same prompt sometimes returns different text. Why?",
+      "tests": "Whether you can extend reproducibility reasoning from training to production inference.",
+      "answer": "Temperature 0 means greedy decoding: always pick the most likely token. That is deterministic only if the logits are bit-for-bit identical every time, and in a serving system they often are not.\n\nA 2025 analysis by Thinking Machines Lab argued that the main cause is not random GPU timing but a lack of batch invariance: the server batches your request with other users' requests, and many GPU kernels compute in a different order depending on batch size. Floating-point results then differ in the last bits, and when two candidate tokens are nearly tied, a tiny difference flips the choice, after which the rest of the text diverges.\n\nOther sources include changes in the serving stack or model version behind the endpoint. Fixes are batch-invariant kernels, which cost some speed, or designing the application so it does not depend on exact string matches.",
+      "followUps": [
+        "Why does one early token change make the whole rest of the output different?",
+        "How would you test an LLM feature whose outputs are not exactly repeatable?"
+      ],
+      "mistakes": [
+        "Saying temperature 0 guarantees identical outputs.",
+        "Blaming only random sampling, when temperature 0 has no sampling."
+      ],
+      "reported": [],
+      "sources": [
+        "https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/"
+      ]
+    }
+  ]
+}

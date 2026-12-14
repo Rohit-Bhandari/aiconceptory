@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, waitFor, cleanup, fireEvent } from '@testing-library/react';
 import { QAReveal } from '@/components/lesson/QAReveal';
 import { OpenInColab } from '@/components/lesson/OpenInColab';
 import { VideoEmbed } from '@/components/lesson/VideoEmbed';
@@ -36,6 +36,21 @@ describe('QAReveal researched line', () => {
   it('shows the researched line when a date is given', () => {
     render(<QAReveal data={qaSchema.parse({ ...base, researched: '2026-12-13' })} />);
     expect(screen.getByText(/last researched/i)).toBeTruthy();
+    cleanup();
+  });
+});
+
+describe('QAReveal answer paragraphs', () => {
+  it('splits an answer on blank lines into separate paragraphs', () => {
+    const data = qaSchema.parse({
+      ...base,
+      questions: [{ ...base.questions[0], answer: 'First idea.\n\nSecond idea.' }],
+    });
+    const { container } = render(<QAReveal data={data} />);
+    fireEvent.click(screen.getByRole('button', { name: /learning rate/i }));
+    const paragraphs = [...container.querySelectorAll('p')].map((p) => p.textContent);
+    expect(paragraphs).toContain('First idea.');
+    expect(paragraphs).toContain('Second idea.');
     cleanup();
   });
 });

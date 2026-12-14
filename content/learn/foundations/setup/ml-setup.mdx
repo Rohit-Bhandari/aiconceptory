@@ -3,10 +3,160 @@ title: "Your ML setup: uv, Jupyter, Colab, GPUs, reproducibility"
 description: "Set up a clean, repeatable ML environment on your own machine or in Colab."
 id: "0-ml-setup"
 number: "0.1"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 20
 difficulty: beginner
 topics: ["Installing Python packages with uv","Jupyter and Colab: when to use which","GPU basics and how to get one for free","Seeds and config files so results repeat"]
 ---
+
+Before any machine learning, you need a place to run code that behaves the same way tomorrow as it does today, on your laptop and on someone else's. This lesson sets that up. By the end you will have:
+
+- a project folder that anyone can rebuild with one command,
+- a clear idea of when to use your laptop, Colab or Kaggle,
+- a rough way to tell whether a model will fit on a GPU,
+- the habits that let you get the same result twice.
+
+This course assumes you can read basic Python (variables, functions, loops, lists and dictionaries). If you can't yet, Dave Ebbelaar's free [Python for AI](https://python.datalumina.com/) course covers it well. Come back when you're done.
+
+## Why every project gets its own environment
+
+A Python *package* is code someone else wrote that you install, like NumPy or PyTorch. Different projects need different versions of the same package. If every project shares one global install, upgrading a package for one project can quietly break another.
+
+A *virtual environment* fixes this. It is a folder holding one project's own Python packages, kept apart from every other project. The second problem is sharing: when a teammate installs "numpy" next month, they may get a newer version than you did and see different behaviour. A *lockfile* fixes that by recording the exact version of every package, including the packages your packages depend on.
+
+## uv: one tool for both
+
+[uv](https://docs.astral.sh/uv/) is a fast, free tool that creates the environment, installs packages and writes the lockfile for you. A uv project has three things in it that matter:
+
+| File or folder | What it holds | Commit it to git? |
+|---|---|---|
+| `pyproject.toml` | What you asked for, usually as ranges such as `numpy>=2.2` | Yes |
+| `uv.lock` | The exact versions uv picked for everything, on every operating system | Yes |
+| `.venv/` | The installed packages themselves | No, it is rebuilt from the lockfile |
+
+<Mermaid chart={`flowchart LR
+  A["uv add numpy"] --> B["pyproject.toml<br/>what you asked for"]
+  B --> C["uv.lock<br/>exact versions"]
+  C --> D[".venv/<br/>installed packages"]
+  E["teammate runs uv sync"] --> C`} />
+
+Install uv once by following the [installation page](https://docs.astral.sh/uv/getting-started/installation/) for your system. Then a whole project takes four commands:
+
+```bash
+uv init ml-playground          # create the project folder and pyproject.toml
+cd ml-playground
+uv add numpy pandas matplotlib # install packages and update the lockfile
+uv run main.py                 # run code inside the project environment
+```
+
+`uv run` creates or updates `.venv/` when needed, so you rarely activate anything by hand. A teammate who clones your project runs `uv sync` and gets exactly the versions in `uv.lock`.
+
+For notebooks inside the project, add Jupyter as a development tool and start it through uv, so it uses the project's packages:
+
+```bash
+uv add --dev jupyterlab
+uv run jupyter lab
+```
+
+Corey Schafer's tutorial walks through the same workflow on screen. The clip starts where he creates a project with uv and ends after he rebuilds it with `uv sync`.
+
+<VideoEmbed id="AMdG7IjgSPM" title="Python Tutorial: UV - A Faster, All-in-One Package Manager to Replace Pip and Venv" credit="Corey Schafer" start={335} end={1000} />
+
+### The PyTorch trap on Windows and Mac
+
+PyTorch publishes a separate build for each kind of hardware. According to [uv's PyTorch guide](https://docs.astral.sh/uv/guides/integration/pytorch/), a plain `uv add torch` installs the **CPU-only** build on Windows and macOS, and a CUDA (NVIDIA GPU) build on Linux. So on a Windows laptop with an NVIDIA card, the default install quietly ignores your GPU.
+
+To get the GPU build, point uv at the PyTorch index for your CUDA version, as that guide shows. Then check it worked:
+
+```python
+import torch
+print(torch.__version__)          # a GPU build ends in +cu..., for example 2.14.1+cu126
+print(torch.cuda.is_available())  # True means PyTorch can use your NVIDIA GPU
+```
+
+Macs with Apple chips have no CUDA. PyTorch uses their GPU through a backend called `mps` instead.
+
+## Where to run your code
+
+There is no single best place. Each has a job.
+
+| Place | Good for | Watch out for |
+|---|---|---|
+| Your laptop, Jupyter | Exploring data, quick experiments, anything small | Notebooks keep hidden state (see below) |
+| Your laptop, `.py` scripts | Anything you run more than once, training runs, code you will ship | Slower to explore with |
+| [Google Colab](https://colab.research.google.com/) (free) | A GPU with nothing to install, sharing a runnable notebook | Sessions end when idle and last at most 12 hours; files you don't save are lost; GPU access is not guaranteed |
+| [Kaggle](https://www.kaggle.com/docs/notebooks) notebooks (free) | A weekly GPU allowance (about 30 hours), datasets already on the platform | The weekly quota runs out; sessions also time out |
+
+Colab's limits come from its [official FAQ](https://research.google.com/colaboratory/faq.html), which says the free tier's GPU types and usage limits change over time and are not published. Treat any free GPU as a bonus, not a promise.
+
+### The notebook trap
+
+A notebook remembers every variable from every cell you have run, in the order you ran them, even after you delete or edit a cell. So a notebook can show a result that its cells, run top to bottom, no longer produce. When researchers re-ran about 860,000 notebooks from GitHub, only about 24% ran without errors and about 4% gave the same results as the outputs saved in them ([Pimentel et al., 2019](https://leomurta.github.io/papers/pimentel2019a.pdf)).
+
+The fix is a habit. Before you trust or share a notebook result, use **Restart kernel and run all cells**. Once code works, move it into a `.py` file and import it.
+
+## GPUs in one page
+
+A GPU runs thousands of small calculations at the same time. Neural networks are mostly large matrix multiplications, which split into exactly that kind of work, so a GPU can train them many times faster than a CPU. Classical models such as linear regression or gradient-boosted trees on a modest table usually run fine on a CPU.
+
+The number that limits you is the GPU's own memory, often called VRAM. Everything the GPU works on has to fit in it. Run `nvidia-smi` in a terminal to see your NVIDIA GPU, its memory and what is using it.
+
+A quick way to estimate whether a model fits, before counting activations (the in-between values a model stores during training, which grow with batch size and sequence length):
+
+| Job | Memory per parameter | A 7-billion-parameter model |
+|---|---|---|
+| Running it (inference) in 16-bit | 2 bytes | about 14 GB |
+| Full training with the Adam optimizer, mixed precision | about 18 bytes | about 126 GB |
+
+The 18 bytes come from the [Hugging Face guide to GPU memory](https://huggingface.co/docs/transformers/model_memory_anatomy): 6 for two copies of the weights, 8 for Adam's two running averages, 4 for the gradients. This is why fine-tuning large models needs tricks such as LoRA and quantisation, which later lessons cover.
+
+## Getting the same result twice
+
+Training is full of randomness: the starting weights, how the data is shuffled and split, dropout. A **seed** fixes where a random number generator starts, so it produces the same sequence every run. Python, NumPy and PyTorch each keep their own generator, so you seed all three:
+
+```python
+import random
+import numpy as np
+import torch
+
+def seed_everything(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)                  # seeds the CPU and every GPU
+    torch.backends.cudnn.benchmark = False   # stop cuDNN choosing a different algorithm each run
+```
+
+Seeds are necessary but not always enough. [PyTorch's reproducibility notes](https://docs.pytorch.org/docs/stable/notes/randomness.html) list what else can change a result:
+
+- **Nondeterministic GPU operations.** Some GPU operations add up numbers in parallel, and the order can change between runs. Because computers store decimals approximately, `(0.1 + 0.2) + 0.3` and `0.1 + (0.2 + 0.3)` are not exactly equal, so a different order gives a slightly different answer. `torch.use_deterministic_algorithms(True)` forces deterministic versions where they exist, usually at some cost in speed.
+- **Different software or hardware.** PyTorch does not promise identical results across its own versions, or between a CPU and a GPU. This is one more reason to commit the lockfile.
+- **Data loader workers.** When data is loaded in several background processes, each needs its own seed. The PyTorch notes show how with `worker_init_fn` and `generator`.
+
+Two more habits finish the job:
+
+1. **Keep settings in one place.** Put the learning rate, batch size, seed and data path in a config (a small dataclass or a YAML file), not scattered through the code.
+2. **Save a record next to every result.** The config, the seed, the git commit, the package versions and which data you used. If you can't say how a number was produced, you can't repeat it.
+
+One last point. A seed makes a run repeatable, but one run is still just one sample. Results can move noticeably between seeds ([Picard, 2021](https://arxiv.org/abs/2109.08203); [Bouthillier et al., 2021](https://arxiv.org/abs/2103.03098)). Before claiming that one idea beats another, run each with a few seeds and compare the averages and the spread.
+
+## Try it
+
+The notebook below prints your environment, shows the order-of-addition effect, trains a tiny model with and without seeds, measures how much the result moves between seeds, runs the memory estimate and saves a run record. It finishes in seconds on a CPU.
+
+<OpenInColab notebook="notebooks/setup/reproducibility.ipynb" />
+
+### Common mistakes
+
+- Installing packages globally with `pip install` and then wondering why another project broke.
+- Committing `.venv/` to git, or not committing `uv.lock`.
+- Installing PyTorch on a Windows machine with an NVIDIA GPU and never checking `torch.cuda.is_available()`, so training silently runs on the CPU.
+- Trusting a notebook result without restarting the kernel and running every cell from the top.
+- Seeding PyTorch but not NumPy or Python's `random`, or seeding after the data has already been shuffled.
+- Reporting one lucky seed as the result.
+- Assuming a free Colab GPU will be there and keeping your only copy of work in the session's files.
+
+## Interview questions
+
+<InterviewQA lesson="0-ml-setup" />

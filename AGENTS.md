@@ -7,6 +7,7 @@ AIConceptory is a free ML and AI engineering course site (27 modules, 199 lesson
 - `scripts/curriculum.ts` is the plan: tabs, modules and lessons, each with an id, number, slug, title, description, minutes, difficulty and topics.
 - `npm run seed` writes a stub `.mdx` for each lesson under `content/learn/<tab>/<module>/` plus `meta.json` files. Seeding never overwrites a lesson file that already exists, so it is safe to re-run.
 - A stub has `status: planned` in its frontmatter and renders a "planned" page listing its topics. When a lesson is written, change `status` to `published`.
+- When a lesson is written, set its real reading time as the optional last element of its entry in `scripts/curriculum.ts` and the same `minutes` in the `.mdx` frontmatter (a test checks they match).
 
 ## Lesson template
 
@@ -18,6 +19,8 @@ A published lesson contains, in order: the header (rendered from frontmatter), t
 
 - `lesson`: the lesson id. `researched` (optional): `YYYY-MM-DD`, shown only when present.
 - `questions[]`: `id`, `tier` (`must`, `often` or `senior`), `question`, `tests`, `answer`, and optional `followUps[]`, `mistakes[]`, `sources[]` (URLs), `reported[]`.
+- Split a long `answer` into short paragraphs with a blank line (`\n\n`).
+- `tests/qa-files.test.ts` enforces the research brief for every lesson file: a `researched` date, 10 to 15 questions, at least one of each tier, a source and two follow-ups per question.
 - Every `reported` entry is `{ company, year, source }` and needs a source link. Do not list a company or year without one.
 - Questions must be researched fresh for each topic, not copied from a question bank.
 

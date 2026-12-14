@@ -60,7 +60,9 @@ function Item({ q }: { q: QAQuestion }) {
         {open ? (
           <>
           <p className="text-fd-muted-foreground">Tests: {q.tests}</p>
-          <p>{q.answer}</p>
+          {q.answer.split(/\n\s*\n/).map((para, i) => (
+            <p key={i}>{para}</p>
+          ))}
           {q.followUps.length > 0 ? (
             <div>
               <p className="font-medium">Follow-up questions</p>

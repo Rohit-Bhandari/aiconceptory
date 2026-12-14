@@ -32,6 +32,10 @@ describe('curriculum', () => {
       expect(l.id).toBe(`${m.number}-${l.slug}`);
     }
   });
+  it('uses a written lesson\'s own reading time when its entry gives one', () => {
+    const l = lessons.find(({ l }) => l.id === '0-ml-setup')!.l;
+    expect(l.minutes).toBe(20);
+  });
 });
 
 describe('seed', () => {

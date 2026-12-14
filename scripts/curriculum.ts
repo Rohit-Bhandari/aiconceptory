@@ -36,8 +36,9 @@ export interface Tab {
   modules: Module[];
 }
 
-// flags: h = hot, l = lab, c = long case study, b/i/a = difficulty override
-type Entry = [slug: string, title: string, flags: string, description: string, topics: string[]];
+// flags: h = hot, l = lab, c = long case study, b/i/a = difficulty override.
+// minutes: optional; set it once a lesson is written so the page shows its real reading time.
+type Entry = [slug: string, title: string, flags: string, description: string, topics: string[], minutes?: number];
 type Group = { group: string };
 type Item = Entry | Group;
 
@@ -59,7 +60,7 @@ function mod(
       group = item.group;
       continue;
     }
-    const [lslug, ltitle, flags, description, topics] = item;
+    const [lslug, ltitle, flags, description, topics, minutes] = item;
     index += 1;
     const lab = flags.includes('l');
     const long = lab || flags.includes('c');
@@ -78,7 +79,7 @@ function mod(
       description,
       ...(flags.includes('h') ? { hot: true } : {}),
       ...(lab ? { lab: true } : {}),
-      minutes: long ? 20 + (index % 3) * 5 : 10 + ((index * 5) % 6),
+      minutes: minutes ?? (long ? 20 + (index % 3) * 5 : 10 + ((index * 5) % 6)),
       difficulty,
       topics,
       ...(group ? { group } : {}),
@@ -95,7 +96,7 @@ export const curriculum: Tab[] = [
     icon: 'Compass',
     modules: [
       mod(0, 'setup', 'Setup & Python for ML', false, 'beginner', [
-        ['ml-setup', 'Your ML setup: uv, Jupyter, Colab, GPUs, reproducibility', '', 'Set up a clean, repeatable ML environment on your own machine or in Colab.', ['Installing Python packages with uv', 'Jupyter and Colab: when to use which', 'GPU basics and how to get one for free', 'Seeds and config files so results repeat']],
+        ['ml-setup', 'Your ML setup: uv, Jupyter, Colab, GPUs, reproducibility', '', 'Set up a clean, repeatable ML environment on your own machine or in Colab.', ['Installing Python packages with uv', 'Jupyter and Colab: when to use which', 'GPU basics and how to get one for free', 'Seeds and config files so results repeat'], 20],
         ['numpy', 'NumPy: vectorisation and broadcasting', 'l', 'Write fast array code in NumPy instead of slow Python loops.', ['Why loops are slow and vectorised code is fast', 'Broadcasting rules with examples', 'Indexing, slicing and reshaping arrays', 'Lab: rewrite a loop-based function without loops']],
         ['pandas', 'pandas for data wrangling', '', 'Load, clean, join and summarise tabular data with pandas.', ['DataFrames, selecting and filtering rows', 'Cleaning missing and messy values', 'Group-by, merge and pivot', 'Common pandas traps and how to avoid them']],
         ['pytorch-tensors', 'PyTorch tensors and autograd', 'l', 'Use PyTorch tensors and let autograd compute gradients for you.', ['Tensors vs NumPy arrays and moving to a GPU', 'How autograd records operations', 'Calling backward and reading gradients', 'Lab: fit a line using only tensors and autograd']],
