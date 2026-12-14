@@ -3,10 +3,108 @@ title: "Dimensionality reduction"
 description: "Reduce many features to a few with PCA, t-SNE and UMAP."
 id: "4-dimensionality-reduction"
 number: "4.2"
-status: planned
+status: published
 hot: false
 lab: true
 minutes: 30
 difficulty: intermediate
 topics: ["PCA from the covariance matrix","What variance explained tells you","t-SNE and UMAP for visualisation","Lab: PCA from scratch"]
 ---
+
+Real data often has dozens or thousands of features, many of them correlated. Dimensionality reduction replaces them with a few new ones that keep what matters. Teams use it to **visualise** high-dimensional data, to **compress** it (smaller, faster models and indexes), to **remove noise**, and to tame the curse of dimensionality (lesson 3.3). Lesson 1.2 covered the linear algebra of PCA; this lesson is about using it well, and about t-SNE and UMAP, the two methods behind most "map of the data" plots. By the end you will be able to:
+
+- explain what PCA finds and compute it from the covariance matrix,
+- read explained variance, choose how many components to keep, and use PCA in a pipeline without leakage,
+- explain how t-SNE and UMAP work and what their plots can and cannot tell you,
+- choose between PCA, t-SNE, UMAP and other methods for a task.
+
+## PCA from the covariance matrix
+
+**Principal component analysis** finds new axes for the data, ordered by how much the data varies along them:
+
+1. Centre each feature by subtracting its mean (and usually scale it, see below).
+2. Compute the covariance matrix $C = X_c^\top X_c / (n - 1)$.
+3. Its eigenvectors are the **principal components**: orthogonal directions. Each eigenvalue is the variance of the data along its component.
+4. Keep the top k components and project: each point's new coordinates are $z = (x - \mu)\,W_k$, where $W_k$ holds those k eigenvectors as columns.
+
+The first component is the direction along which the projected points vary most; the second is the direction of most remaining variance at right angles to the first, and so on. An equivalent view: PCA's k-dimensional subspace is the one that **minimises the reconstruction error**, the squared distance between each point and its projection. Keeping the most variance and losing the least are the same thing. In practice libraries compute PCA with the SVD of the centred data, which is more numerically stable (lesson 1.2).
+
+Visually Explained derives this with country happiness data: maximise the projected variance, and the answer is the eigenvectors of the covariance matrix:
+
+<VideoEmbed id="FD4DeN81ODY" title="Principal Component Analysis (PCA)" credit="Visually Explained" start={63} end={366} />
+
+Turn the line below to find the direction that keeps the most spread, then jump to PC1:
+
+<PCAExplorer />
+
+Two practical points:
+
+- **Scale first** when features are in different units. PCA follows variance, so a feature measured in larger numbers dominates: in the widget's tests, multiplying the second feature by 10 swings PC1 almost onto it, with 99.5% of the variance. Standardise unless the units are comparable and their spread is meaningful (pixel intensities, returns of stocks).
+- **Signs are arbitrary.** A component and its negative describe the same direction, and different libraries or runs can flip them. Never compare component signs across fits.
+
+## What variance explained tells you
+
+The **explained variance ratio** of a component is its eigenvalue divided by the sum of all eigenvalues. Plot the cumulative ratio against the number of components and choose where it reaches your target (often 90% or 95%), or where the curve flattens. In the lab, on 64-pixel images of handwritten digits:
+
+| Components kept | Cumulative variance |
+|---|---|
+| 2 | 28.5% |
+| 5 | 50% |
+| 21 | 90% |
+| 29 | 95% |
+| 41 | 99% |
+
+So the familiar 2-D PCA plot of the digits shows less than a third of their variation. Rebuilding the images from the components shows the same thing visually: with 2 components the digits are blurs, with 15 they are readable.
+
+Explained variance is not the goal in itself, though. When PCA feeds a model, choose the number of components by the model's validation score. In the lab, a logistic regression on PCA features scores 54% accuracy with 2 components, 94% with 20, and 96% with all 64. And high variance is not the same as useful: a low-variance direction can be the one that separates the classes, and PCA ignores the labels completely.
+
+PCA learns a mean and directions from data, so it belongs **inside the pipeline**: fit it on training data only, like a scaler, and keep the mean, the components (and the scaler) to transform new data. Fitting PCA on all the data before cross-validation leaks test information. Two more warnings: tree models do not need PCA and often get worse with it, because rotated features break up the single-feature splits trees rely on; and in production, when the input distribution drifts, refitting PCA changes every downstream feature, so the model must be retrained with it.
+
+Variations worth knowing: **truncated SVD** for sparse matrices such as TF-IDF (lesson 1.2), **incremental PCA** for data that does not fit in memory, **kernel PCA** and **autoencoders** (later in the course) for non-linear structure, and **random projection**, which simply multiplies by a random matrix and, by the Johnson-Lindenstrauss lemma, roughly preserves distances; it is popular for compressing embeddings before nearest-neighbour search.
+
+## t-SNE and UMAP for visualisation
+
+PCA is linear: it can only rotate the data and drop directions. Data that lies on a curved surface, like images of digits, needs a non-linear method to unfold. **t-SNE** (van der Maaten and Hinton, 2008) and **UMAP** (McInnes, Healy and Melville, 2018) are built for drawing such data in two dimensions.
+
+**t-SNE** turns the distances around each point into probabilities: near neighbours get high probability, distant points almost none. The **perplexity** setting, roughly the number of neighbours each point pays attention to, sets how wide that neighbourhood is. It then places points in 2-D so that a similar set of probabilities, computed with a heavy-tailed Student-t distribution, matches the original ones as closely as possible (minimising their KL divergence, lesson 1.6). The heavy tail lets dissimilar points sit far apart, which is what produces the clear, separated clusters. **UMAP** builds a weighted graph of each point's nearest neighbours (`n_neighbors`) and lays out a 2-D graph with a similar shape. It is much faster on large data, keeps somewhat more of the global layout, and can place new points with `transform`, which scikit-learn's t-SNE cannot.
+
+In the lab, t-SNE keeps 99% of each digit's 10 nearest neighbours as neighbours on the map (a measure called **trustworthiness**), against 83% for a 2-D PCA. UMAP fitted on training images places unseen test images with 97%.
+
+Reading these maps takes care:
+
+- **Distances between clusters and the sizes of clusters mean little.** t-SNE expands dense groups and shrinks sparse ones; a gap twice as wide is not twice as different.
+- **Settings and seeds change the picture.** Try several perplexities or `n_neighbors` values, and fix the seed for reproducibility.
+- **They can show clusters in data that has none.** Run t-SNE on pure noise and you may still see blobs (an exercise in the lab).
+- **Do not use the coordinates as model features.** They depend on settings and randomness, and t-SNE cannot transform new data.
+
+Biostatsquid compares the three methods: what each preserves, what the plots mean, and when to use which:
+
+<VideoEmbed id="aBUuNHt3YsA" title="PCA vs UMAP vs t-SNE and when to use them" credit="Biostatsquid" start={180} end={495} />
+
+| Method | Linear? | Preserves | New points | Speed | Use it for |
+|---|---|---|---|---|---|
+| PCA | Yes | Global variance; distances in the kept subspace | `transform` | Very fast | Preprocessing, compression, a first look, noise reduction |
+| t-SNE | No | Local neighbourhoods | Not in scikit-learn | Slow on large data | Visualising up to tens of thousands of points |
+| UMAP | No | Local, and some global, structure | `transform` | Fast | Visualising large data; exploratory analysis |
+
+A common pipeline combines them: PCA down to about 50 components to remove noise and speed things up, then t-SNE or UMAP to 2-D for the picture.
+
+## Lab
+
+The notebook writes PCA from the covariance matrix and matches scikit-learn up to sign. It reads the explained variance of the digits, rebuilds digit images from 2 to 40 components, and runs PCA inside a cross-validated pipeline to see how many components the classifier needs. It ends by drawing the digits with t-SNE at three perplexities and with UMAP, measuring each map's trustworthiness, and placing new images on a UMAP map with `transform`.
+
+<OpenInColab notebook="notebooks/unsupervised-recsys-timeseries/dimensionality-reduction.ipynb" />
+
+### Common mistakes
+
+- Running PCA on features with different units without standardising.
+- Fitting PCA on the full dataset before splitting or cross-validating.
+- Choosing the number of components by explained variance when the real goal is a downstream model's score.
+- Reading cluster sizes and distances in a t-SNE or UMAP plot as meaningful, or trusting one run with one setting.
+- Using t-SNE or UMAP coordinates as features for a model.
+- Comparing principal component signs or loadings across fits without aligning them.
+- Applying PCA before tree models out of habit.
+
+## Interview questions
+
+<InterviewQA lesson="4-dimensionality-reduction" />

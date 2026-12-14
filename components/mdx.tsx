@@ -29,6 +29,9 @@ import { TreeExplorer } from '@/components/lesson/TreeExplorer';
 import { BoostingExplorer } from '@/components/lesson/BoostingExplorer';
 import { ShapExplorer } from '@/components/lesson/ShapExplorer';
 import { ModelChooser } from '@/components/lesson/ModelChooser';
+import { ClusterExplorer } from '@/components/lesson/ClusterExplorer';
+import { PCAExplorer } from '@/components/lesson/PCAExplorer';
+import { IsolationExplorer } from '@/components/lesson/IsolationExplorer';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -64,6 +67,9 @@ export function getMDXComponents(components?: MDXComponents) {
     BoostingExplorer,
     ShapExplorer,
     ModelChooser,
+    ClusterExplorer,
+    PCAExplorer,
+    IsolationExplorer,
     ...components,
   } satisfies MDXComponents;
 }

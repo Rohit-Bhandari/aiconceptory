@@ -1,0 +1,290 @@
+{
+  "lesson": "4-dimensionality-reduction",
+  "researched": "2026-12-14",
+  "questions": [
+    {
+      "id": "variance-explained",
+      "tier": "must",
+      "question": "What does the explained variance ratio tell you in PCA? How many components should you keep?",
+      "tests": "Reading and using explained variance.",
+      "answer": "Each principal component's eigenvalue is the variance of the data along it. The **explained variance ratio** is that eigenvalue divided by the sum of all eigenvalues, the share of total variance the component keeps. Components come in decreasing order, so the cumulative ratio rises quickly and then flattens.\n\nWays to choose k:\n- **A variance target**, commonly 90% to 95% (`PCA(n_components=0.95)` does this directly).\n- **The scree plot elbow**: where additional components add little.\n- **The downstream score**: if PCA feeds a model, treat k as a hyperparameter and pick it by cross-validation. This is usually the right criterion.\n- **Practical limits**: 2 or 3 for plots; memory or latency budgets for compression.\n\nExample from the lesson: on 64-pixel digit images, 2 components keep 28.5% of the variance, 21 keep 90%, 29 keep 95%. A classifier on the PCA features reaches 54% accuracy with 2 components, 94% with 20 and 96% with all 64.\n\nCaution: variance is not relevance. PCA ignores the target, so a low-variance direction can carry the signal that matters, and noise with large variance gets kept. High explained variance does not guarantee a better model.",
+      "followUps": [
+        "Why does high explained variance not guarantee better downstream performance?",
+        "What is the relationship between eigenvalues and singular values here?",
+        "How would you choose k for visualisation versus compression?"
+      ],
+      "mistakes": [
+        "Always keeping components until 95% without checking the downstream task.",
+        "Reading explained variance on unscaled data with mixed units."
+      ],
+      "reported": [
+        {
+          "company": "DRW",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-core-ml-and-dl-fundamentals"
+        }
+      ],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/decomposition.html#pca",
+        "https://github.com/alexeygrigorev/data-science-interviews/blob/master/theory.md#dimensionality-reduction",
+        "https://prachub.com/interview-questions/why-does-high-explained-variance-in-pca-not-guarantee-better-performance-in-a-downstream-supervised-model"
+      ]
+    },
+    {
+      "id": "pca-pipeline-leakage",
+      "tier": "must",
+      "question": "Where should PCA sit in a machine learning pipeline? What leaks if you fit it on all the data, and what must you save for inference?",
+      "tests": "PCA as a fitted preprocessing step.",
+      "answer": "PCA learns parameters from data: the feature means (and scales, if you standardise first) and the component directions. So it is a fitted transformer like a scaler and belongs inside the pipeline:\n\n```python\npipe = make_pipeline(StandardScaler(), PCA(n_components=20), LogisticRegression())\ncross_val_score(pipe, X_train, y_train, cv=5)\n```\n\n**Order**: impute and encode first, then scale, then PCA, then the model. PCA on one-hot columns is possible but rarely what you want; truncated SVD suits sparse data.\n\n**Leakage**: fitting PCA on the full dataset before splitting lets test rows shape the directions and the means, so validation scores become optimistic. The effect is usually smaller than with supervised steps (PCA never sees labels) but real, especially with few rows and many features. Fit inside each cross-validation fold, which a pipeline does automatically.\n\n**For inference, persist**: the imputer and scaler parameters, the PCA mean vector, the component matrix (k × d), and the expected feature order. Transform new data as (x − mean) · componentsᵀ, never refit. If the input distribution drifts, refitting PCA changes every downstream feature, so the model must be retrained together with it; monitor reconstruction error on new data as a drift signal.",
+      "followUps": [
+        "Is leakage from unsupervised preprocessing as bad as from supervised preprocessing?",
+        "How would you monitor a PCA transform in production?",
+        "Should the number of components be tuned in the same cross-validation?"
+      ],
+      "mistakes": [
+        "Fitting PCA before train/test splitting.",
+        "Refitting PCA at inference time on the incoming batch."
+      ],
+      "reported": [
+        {
+          "company": "Experian",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-pca-and-l2-normalization-in-machine-learning"
+        }
+      ],
+      "sources": [
+        "https://scikit-learn.org/stable/common_pitfalls.html#data-leakage",
+        "https://prachub.com/interview-questions/leak-free-pca-pipeline-with-cv-tuning",
+        "https://prachub.com/interview-questions/which-parameters-of-a-fitted-pca-must-be-persisted-to-transform-new-data-at-inference-time"
+      ]
+    },
+    {
+      "id": "pca-tsne-umap",
+      "tier": "must",
+      "question": "PCA, t-SNE or UMAP: how do you choose for a given task?",
+      "tests": "Knowing what each method preserves.",
+      "answer": "- **PCA** is linear and deterministic. It keeps the directions of greatest variance, so global distances in the kept subspace are meaningful, and it can transform new data. Use it for preprocessing, compression, noise reduction, decorrelating features, and a first look at data. It cannot unfold curved structure.\n- **t-SNE** is non-linear and stochastic. It preserves **local neighbourhoods**, producing clear clusters in 2-D. Global distances, cluster sizes and gaps are not meaningful; results depend on perplexity and the seed; scikit-learn's version cannot transform new points; it is slow on large data. Use it to visualise up to tens of thousands of points.\n- **UMAP** is non-linear and stochastic, preserves local and somewhat more global structure, is much faster, scales to millions of points, and can `transform` new data. Use it for visualising large datasets and exploratory analysis; it is also used as a general-purpose embedding, with care.\n\nA common combination: PCA to about 50 components to denoise and speed things up, then t-SNE or UMAP to 2-D.\n\nIn the lesson's lab on handwritten digits, t-SNE keeps 99% of each image's 10 nearest neighbours as neighbours on the map (trustworthiness 0.99) against 0.83 for 2-D PCA, and UMAP places unseen test images with 0.97.\n\nRule of thumb: PCA when you will compute with the result; t-SNE or UMAP when you will only look at it.",
+      "followUps": [
+        "Why is PCA often applied before t-SNE or UMAP?",
+        "Why does UMAP preserve global structure better than t-SNE?",
+        "Can you use UMAP output as model features?"
+      ],
+      "mistakes": [
+        "Using t-SNE as a preprocessing step for a model.",
+        "Reading global distances off a t-SNE plot."
+      ],
+      "reported": [],
+      "sources": [
+        "https://distill.pub/2016/misread-tsne/",
+        "https://umap-learn.readthedocs.io/en/latest/",
+        "https://prachub.com/interview-questions/how-would-you-choose-between-pca-t-sne-and-umap-for-a-given-dimensionality-reduction-task",
+        "https://www.youtube.com/watch?v=aBUuNHt3YsA"
+      ]
+    },
+    {
+      "id": "tsne-how-misleading",
+      "tier": "must",
+      "question": "How does t-SNE work? What does perplexity control, and why can't you trust cluster sizes and distances in a t-SNE plot?",
+      "tests": "Understanding and reading t-SNE.",
+      "answer": "**How it works** (van der Maaten and Hinton, 2008):\n1. In the original space, turn distances around each point into conditional probabilities with a Gaussian centred on the point: near neighbours get high probability. Each point's Gaussian width is chosen so that its distribution has a target **perplexity**, roughly the effective number of neighbours. Symmetrise into joint probabilities p_ij.\n2. In 2-D, define similar probabilities q_ij with a heavy-tailed **Student-t** distribution (one degree of freedom).\n3. Move the 2-D points by gradient descent to minimise the KL divergence KL(P ‖ Q).\n\nThe heavy tail lets moderately dissimilar points sit far apart in 2-D, avoiding the \"crowding problem\" and producing well-separated clusters. KL(P ‖ Q) punishes placing true neighbours far apart much more than placing non-neighbours close, so local structure is kept and global structure is not.\n\n**Why plots mislead** (see Distill's \"How to Use t-SNE Effectively\"):\n- **Cluster sizes** reflect density adaptation, not spread: t-SNE expands dense clusters and contracts sparse ones.\n- **Distances between clusters** are not reliable measures of dissimilarity.\n- **Perplexity** changes the picture: low values show many small fragments, high values merge them. Try several.\n- **Randomness**: different seeds give different layouts; even pure noise can show apparent clusters.\n- **Axes** have no meaning.\n\nUse t-SNE to explore and to generate hypotheses, then confirm them in the original space.",
+      "followUps": [
+        "Why the Student-t distribution rather than a Gaussian in 2-D?",
+        "What does early exaggeration do?",
+        "Why can't standard t-SNE embed new points?"
+      ],
+      "mistakes": [
+        "Saying close clusters in t-SNE are similar clusters.",
+        "Using one perplexity and one seed.",
+        "Concluding clusters exist because t-SNE shows them."
+      ],
+      "reported": [],
+      "sources": [
+        "https://www.jmlr.org/papers/v9/vandermaaten08a.html",
+        "https://distill.pub/2016/misread-tsne/",
+        "https://scikit-learn.org/stable/modules/manifold.html#t-sne",
+        "https://prachub.com/interview-questions/why-are-cluster-sizes-and-inter-cluster-distances-often-misleading-in-a-t-sne-visualization"
+      ]
+    },
+    {
+      "id": "pca-stock-returns",
+      "tier": "often",
+      "question": "You run PCA on the daily returns of the S&P 500 stocks over the past 1,000 days. What does the first principal component usually represent, and what does its share of variance tell you?",
+      "tests": "Interpreting PCA on real data.",
+      "answer": "**PC1 is usually the market factor.** Its loadings are nearly all the same sign and of similar size: on most days, most stocks move up or down together. The projection of each day's returns onto PC1 behaves like an (equal-ish weighted) market index. Later components often capture sectors or styles (for example technology versus energy, or growth versus value), with loadings of mixed signs.\n\n**Its explained variance** measures how much stocks move together. Typically PC1 explains a large share, often a few tens of percent of total variance, more in crises, when correlations rise and \"everything sells off together\". A rising PC1 share over rolling windows signals rising correlation and weaker diversification.\n\nPractical points:\n- **Covariance or correlation?** On raw returns, volatile stocks dominate; standardising (PCA on the correlation matrix) gives each stock equal say. State which you used.\n- **Sign** is arbitrary: flip PC1 so that most loadings are positive before interpreting.\n- **Stability**: components beyond the first few are noisy with 1,000 days and 500 stocks; random matrix theory (Marchenko-Pastur) helps decide which eigenvalues stand above noise.\n- **Uses**: risk models, hedging the market factor, statistical arbitrage on residuals after removing the top components.",
+      "followUps": [
+        "How would you test whether PC5 is real or noise?",
+        "Why might PC1's share rise during a crash?",
+        "How would you hedge out the market factor?"
+      ],
+      "mistakes": [
+        "Reading meaning into the sign of a component.",
+        "Ignoring the covariance versus correlation choice."
+      ],
+      "reported": [
+        {
+          "company": "Quantbot Technologies",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/pca-on-sandp-500-daily-returns-interpreting-the-first-component-and-its-variance-share"
+        }
+      ],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/decomposition.html#pca",
+        "https://prachub.com/interview-questions/what-is-the-difference-between-pca-loadings-and-pca-scores"
+      ]
+    },
+    {
+      "id": "pca-before-trees",
+      "tier": "often",
+      "question": "Should you apply PCA before a random forest or gradient boosting? What can go wrong?",
+      "tests": "Matching preprocessing to the model's inductive bias.",
+      "answer": "Usually no.\n\n- **Trees split on one feature at a time**, so they rely on individual features being meaningful. PCA rotates the feature space: each component mixes all original features, so a simple rule like \"logins < 5\" may become an awkward diagonal boundary that needs many splits.\n- **Trees do not need it.** They are not hurt by correlated features in prediction, are unaffected by feature scale, and ignore uninformative features fairly well, so PCA's usual benefits do not apply.\n- **PCA ignores the target**, so it can throw away low-variance directions that carry the signal.\n- **Interpretability** is lost: importances and SHAP values refer to components, not business features.\n- **Leakage and drift risks** are added: PCA must be fitted in the pipeline and refitted with the model.\n\nWhere it can help: extremely high-dimensional dense inputs (for example embeddings or pixels) where a tree model would be slow, or to build a few extra features (such as PC1 of a block of correlated sensors) added alongside the originals rather than replacing them. Validate either way.\n\nFor linear models, k-NN and SVMs, PCA (after scaling) is far more often useful: it decorrelates features, reduces noise and speeds up distance computations.",
+      "followUps": [
+        "When would PCA help a k-NN model?",
+        "What is principal components regression?",
+        "How would you test whether PCA helps your model?"
+      ],
+      "mistakes": [
+        "Applying PCA to every dataset by habit.",
+        "Replacing interpretable features with components in a regulated model."
+      ],
+      "reported": [],
+      "sources": [
+        "https://prachub.com/interview-questions/what-is-the-danger-of-applying-pca-before-a-tree-based-model-like-random-forest-or-xgboost",
+        "https://scikit-learn.org/stable/modules/decomposition.html#pca"
+      ]
+    },
+    {
+      "id": "tsne-features-transform",
+      "tier": "often",
+      "question": "Why is it bad practice to use t-SNE or UMAP coordinates as features for a downstream model? How do t-SNE and UMAP differ on new data?",
+      "tests": "Knowing the limits of visualisation embeddings.",
+      "answer": "**Why not use the coordinates as features:**\n- **Instability.** The layout depends on the random seed, perplexity or `n_neighbors`, and the exact data; rerun and the coordinates change, so a model trained on one run does not apply to the next.\n- **No faithful geometry.** Only local neighbourhoods are preserved; distances and directions between clusters are distorted, so the features encode artefacts.\n- **Leakage.** Fitting t-SNE on train and test together (it has no separate transform) mixes test data into the features.\n- **2-D is too few.** Squeezing to two dimensions throws away information a model could use; if you need compressed features, use PCA, an autoencoder, or the model's own embeddings with more dimensions.\n\n**New data:**\n- **t-SNE** optimises coordinates for the given points directly; there is no mapping function, so scikit-learn's `TSNE` has no `transform`. Adding points means rerunning (parametric or \"openTSNE\" variants exist but are uncommon).\n- **UMAP** learns a fuzzy neighbour graph and can embed new points by placing them relative to their training neighbours (`transform`). In the lesson's lab, UMAP fitted on training images placed unseen test images with trustworthiness 0.97. It is still stochastic and setting-dependent, so treat its output with the same care if used as features.",
+      "followUps": [
+        "What would you use instead to get compact features?",
+        "What is parametric UMAP?"
+      ],
+      "mistakes": [
+        "Training a classifier on 2-D t-SNE output and reporting its accuracy.",
+        "Running t-SNE on train and test together."
+      ],
+      "reported": [],
+      "sources": [
+        "https://prachub.com/interview-questions/why-is-using-t-sne-or-umap-coordinates-as-features-for-downstream-classifiers-considered-bad-practice",
+        "https://prachub.com/interview-questions/why-can-umap-project-unseen-points-onto-an-existing-embedding-while-standard-t-sne-cannot",
+        "https://umap-learn.readthedocs.io/en/latest/"
+      ]
+    },
+    {
+      "id": "nonlinear-autoencoder",
+      "tier": "often",
+      "question": "When does PCA fail, and when would you use kernel PCA or an autoencoder instead?",
+      "tests": "Linear versus non-linear dimensionality reduction.",
+      "answer": "PCA finds the best **linear** subspace. It fails when the data lies on a **curved manifold**: the classic Swiss roll is a 2-D sheet rolled up in 3-D; PCA projects it flat and mixes points from different layers, because no plane captures the sheet. It also struggles with heavy outliers (squared error) and when the useful signal is in low-variance directions.\n\nOptions:\n- **Kernel PCA**: apply PCA in a feature space defined by a kernel (RBF, polynomial) via the kernel trick, capturing non-linear structure. Needs the n × n kernel matrix, so it scales poorly, transforming new points needs kernel evaluations against all training points, and mapping back to the original space (the pre-image) is only approximate.\n- **Autoencoders**: a neural network compresses inputs to a small bottleneck and reconstructs them. A linear autoencoder with squared error learns the same subspace as PCA; non-linear ones learn curved manifolds. They scale to large data, work on images and text, and the encoder transforms new data. They need more data, tuning and compute, and are less interpretable.\n- **Manifold learning** (Isomap, locally linear embedding) and **UMAP** for visualisation or neighbourhood structure.\n\nDefault to PCA when it is good enough: it is fast, deterministic and interpretable. Move to non-linear methods when reconstruction error or the downstream task shows PCA is losing important structure.",
+      "followUps": [
+        "How is a linear autoencoder related to PCA?",
+        "What is the pre-image problem in kernel PCA?"
+      ],
+      "mistakes": [
+        "Assuming non-linear always means better.",
+        "Using kernel PCA on a million rows."
+      ],
+      "reported": [],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/decomposition.html#kernel-pca",
+        "https://prachub.com/interview-questions/why-does-pca-struggle-on-data-that-lies-along-a-curved-manifold-like-the-swiss-roll",
+        "https://prachub.com/interview-questions/when-would-a-non-linear-autoencoder-be-preferred-over-pca-for-compressing-features"
+      ]
+    },
+    {
+      "id": "compress-embeddings",
+      "tier": "often",
+      "question": "You store millions of 768-dimensional embeddings for nearest-neighbour search. How could PCA or random projection reduce memory and cost, and what do you lose?",
+      "tests": "Dimensionality reduction for retrieval systems.",
+      "answer": "- **PCA**: fit on a sample of embeddings, keep the top k components (say 128 or 256), store projected vectors. Distances in the subspace approximate the originals well when the dropped components carry little variance, which is often true for learned embeddings. Cost: one fit, then a matrix multiply per vector and per query. Optionally **whiten** (divide by the square root of each eigenvalue), which can help or hurt retrieval; test it.\n- **Random projection**: multiply by a random Gaussian or sparse matrix. By the **Johnson-Lindenstrauss lemma**, pairwise distances among n points are preserved within a factor 1 ± ε with k of order log(n) / ε² dimensions, whatever the original dimension. No fitting, data-independent, streaming-friendly, but for the same quality it needs more dimensions than PCA on structured data.\n- **Quantisation** is often a bigger win: product quantisation (built with k-means) or int8/binary embeddings cut memory 4 to 32 times, and combine with PCA.\n\nWhat you lose: recall of the true nearest neighbours. Measure it: compute recall@10 of the compressed index against exact search on held-out queries, and check the end metric (search relevance). Watch for cosine versus Euclidean: normalise vectors consistently before and after projection. If the embedding model is retrained, refit the projection.",
+      "followUps": [
+        "How would you choose k?",
+        "PCA or product quantisation first?",
+        "Does PCA preserve cosine similarity?"
+      ],
+      "mistakes": [
+        "Compressing without measuring recall against exact search.",
+        "Fitting PCA on queries and documents separately."
+      ],
+      "reported": [],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/random_projection.html",
+        "https://prachub.com/interview-questions/how-can-pca-or-random-projection-be-used-to-compress-dense-vector-embeddings-for-nearest-neighbor-search"
+      ]
+    },
+    {
+      "id": "pca-derivation",
+      "tier": "senior",
+      "question": "Show that the direction of maximum projected variance is the top eigenvector of the covariance matrix, and that maximising variance is equivalent to minimising reconstruction error.",
+      "tests": "The core derivation of PCA.",
+      "answer": "**Maximum variance.** Centre the data, covariance C = XcᵀXc / (n − 1). Projecting onto a unit vector u gives scores Xc u with variance uᵀCu. Maximise uᵀCu subject to uᵀu = 1. With a Lagrange multiplier: L = uᵀCu − λ(uᵀu − 1); setting the gradient to zero gives 2Cu − 2λu = 0, so **Cu = λu**: u must be an eigenvector, and the variance uᵀCu = λ uᵀu = λ is its eigenvalue. The maximum is the eigenvector with the largest eigenvalue. The second component maximises the same quantity subject to being orthogonal to the first, which gives the second eigenvector, and so on. C is symmetric, so its eigenvectors are orthogonal and the component scores are uncorrelated.\n\n**Equivalence with reconstruction error.** For an orthonormal basis W of k directions, a point's reconstruction is W Wᵀ x. By Pythagoras, ‖x‖² = ‖WWᵀx‖² + ‖x − WWᵀx‖². Summed over the data, the left side is fixed (the total variance), so maximising the variance kept, Σ‖Wᵀx‖², is the same as minimising the total squared reconstruction error Σ‖x − WWᵀx‖². The minimum error equals the sum of the discarded eigenvalues.\n\n**In practice**: compute with the SVD of Xc = U S Vᵀ; the columns of V are the components and the eigenvalues are S² / (n − 1). This avoids forming C, which squares the condition number.",
+      "followUps": [
+        "Why must the data be centred?",
+        "What is the minimum reconstruction error with k components?",
+        "How does this relate to the Eckart-Young theorem?"
+      ],
+      "mistakes": [
+        "Forgetting the unit-norm constraint (variance would be unbounded).",
+        "Mixing up eigenvalues with explained variance ratios."
+      ],
+      "reported": [
+        {
+          "company": "DRW",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-core-ml-and-dl-fundamentals"
+        }
+      ],
+      "sources": [
+        "https://static.glassdoor.be/Interview/The-Senior-DS-asked-about-PCA-I-explained-how-to-do-it-and-also-you-can-use-SVD-to-achieve-PCA-Then-he-is-lost-and-asked-QTN_1684426.htm",
+        "https://scikit-learn.org/stable/modules/decomposition.html#pca",
+        "https://prachub.com/interview-questions/why-do-maximizing-variance-and-minimizing-reconstruction-error-lead-to-the-same-pca-subspace"
+      ]
+    },
+    {
+      "id": "reduce-before-clustering",
+      "tier": "senior",
+      "question": "When would you reduce dimensionality before clustering, and what risks does it introduce?",
+      "tests": "Combining dimensionality reduction with clustering.",
+      "answer": "**Why reduce first:**\n- In high dimensions distances concentrate: the nearest and farthest points become almost equally far, so distance-based clustering (k-means, DBSCAN) loses contrast.\n- Many features are noise or redundant; PCA keeps the main directions of variation and drops noise.\n- Speed and memory, for both clustering and visualisation.\nTypical recipe: scale, PCA to the number of components that keeps most variance (or 20 to 50 for large data), then cluster; optionally UMAP to a handful of dimensions before HDBSCAN, a common combination for embeddings and single-cell data.\n\n**Risks:**\n- **Losing the structure you want.** PCA keeps high-variance directions; clusters can differ along low-variance ones. Check clusters against the original features.\n- **Manufactured clusters.** t-SNE and UMAP create visually separated groups and distort densities; clustering their output can produce clusters that are artefacts of the settings. If you do it, use several settings and seeds and check stability.\n- **Scale choices dominate.** The result depends on standardisation and on the number of components; report and test both.\n- **Interpretability.** Clusters defined in component space must be profiled on the original features to be explained.\n- **Leakage** if the reduction is fitted on data later used to evaluate the clustering in a supervised way.\n\nValidate by stability across resampling and settings, and by whether the clusters differ on meaningful outcomes.",
+      "followUps": [
+        "Why do distances concentrate in high dimensions?",
+        "Would you cluster on UMAP output in production?"
+      ],
+      "mistakes": [
+        "Clustering t-SNE coordinates and treating the clusters as real.",
+        "Skipping scaling before PCA."
+      ],
+      "reported": [],
+      "sources": [
+        "https://prachub.com/interview-questions/when-would-you-reduce-dimensionality-before-clustering-and-what-risks-does-that-introduce",
+        "https://umap-learn.readthedocs.io/en/latest/",
+        "https://prachub.com/interview-questions/why-do-distance-based-clustering-algorithms-struggle-in-high-dimensional-spaces"
+      ]
+    },
+    {
+      "id": "pca-drift-production",
+      "tier": "senior",
+      "question": "A PCA transform feeds a production model. How do you monitor it, and what happens when the input distribution drifts and you refit PCA?",
+      "tests": "Operating a fitted unsupervised transform.",
+      "answer": "**Monitor:**\n- **Input drift** per feature (population stability index, summary statistics) before PCA.\n- **Reconstruction error** of incoming data: the squared distance between each point and its projection onto the fitted components. A rise means new data has variance in directions the components do not cover: a direct drift and anomaly signal.\n- **Score distributions** of the top components (means and variances should match training).\n- Downstream model metrics, with labels when they arrive.\n\n**When you refit PCA:**\n- Components can **rotate**, **swap order** (when eigenvalues are close) and **flip sign**. Component 3 after refitting may not mean what it meant before, so every downstream feature changes. The model must be retrained together with the new PCA, and they must be versioned and deployed as a unit.\n- To compare fits, align them: match components by absolute cosine similarity, fix signs (for example, make the largest loading positive), or compare subspaces with principal angles rather than individual vectors.\n- Refit on a schedule or when monitoring shows sustained drift, and validate the new pipeline offline before switching; keep the old one for rollback.\n- For streaming data, incremental PCA can update components gradually, with the same retraining implications.",
+      "followUps": [
+        "How would you detect that two PCA fits span the same subspace?",
+        "Why might component order swap between fits?"
+      ],
+      "mistakes": [
+        "Refitting PCA without retraining the downstream model.",
+        "Monitoring only the model's output, not the transform."
+      ],
+      "reported": [],
+      "sources": [
+        "https://prachub.com/interview-questions/how-would-you-monitor-and-refit-a-pca-transform-in-production-when-the-input-data-distribution-drifts",
+        "https://prachub.com/interview-questions/why-can-the-signs-of-principal-components-differ-between-runs-or-libraries",
+        "https://scikit-learn.org/stable/modules/decomposition.html#incremental-pca"
+      ]
+    }
+  ]
+}

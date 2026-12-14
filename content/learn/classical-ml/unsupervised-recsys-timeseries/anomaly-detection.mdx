@@ -3,10 +3,112 @@ title: "Anomaly detection"
 description: "Find unusual data points with statistical methods and isolation forests."
 id: "4-anomaly-detection"
 number: "4.3"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 13
+minutes: 30
 difficulty: intermediate
 topics: ["Statistical rules for outliers","How an isolation forest works","Evaluating with few labels","Where anomaly detection is used"]
 ---
+
+Fraud, intrusions, failing machines, broken data pipelines and sudden metric drops have something in common: they are rare, often new, and usually unlabelled. **Anomaly detection** finds data points that do not look like the rest, so that people or systems can check them. Interviewers ask about it in fraud, trust and safety, and infrastructure roles: PayPal, for example, has asked how to find fraud in millions of unlabelled transactions and how to evaluate the result. By the end of this lesson you will be able to:
+
+- flag outliers with robust statistical rules, and know when they fail,
+- explain how an isolation forest scores points, and use it well,
+- choose between isolation forests, LOF, reconstruction error and other methods,
+- evaluate a detector when you have few or no labels.
+
+## What counts as an anomaly
+
+Three kinds come up again and again:
+
+- **Point anomalies**: a single value or row far from the rest, such as a 3,000 payment on a card that usually spends 30.
+- **Contextual anomalies**: normal in general but not in context, such as heavy traffic at 3 a.m. or a heating bill in July. Compare within the right group or time.
+- **Collective anomalies**: individually ordinary records that are odd together, such as twenty small card payments in a minute.
+
+Also be clear about the setting. In **outlier detection** the training data already contains some anomalies. In **novelty detection** you train on clean, normal data and flag anything new that differs. If you have plenty of labelled examples of the bad cases, it is not really anomaly detection: train a classifier with imbalance handling (lesson 2.5). Unsupervised methods earn their place when labels are scarce, slow to arrive, or the anomalies keep changing.
+
+## Statistical rules for outliers
+
+For one feature at a time, three rules cover most needs:
+
+- **z-score**: flag values more than 3 standard deviations from the mean. Assumes a roughly normal shape.
+- **IQR rule (Tukey's fences)**: flag values below $Q_1 - 1.5\,\text{IQR}$ or above $Q_3 + 1.5\,\text{IQR}$, where IQR is the interquartile range. This is what box plots draw.
+- **Modified z-score**: $0.6745\,(x - \text{median}) / \text{MAD}$, where MAD is the median absolute deviation; flag above 3.5.
+
+The z-score suffers from **masking**: the outliers inflate the standard deviation that is supposed to expose them. In the notebook, three clear outliers at 6 to 7 standard units are all flagged, until three extreme values at 80 to 100 are added; then the z-score flags none of them. The median and MAD barely move, so the modified z-score still flags all three. Prefer the robust rules, transform skewed features first (log for money and counts), and compute thresholds **per group** (per customer, per store, per hour of day) to catch contextual anomalies.
+
+Their limit is that they look at one feature at a time. In the notebook all three rules catch every one of 77 big-spend frauds, at the cost of 20 to 190 false alarms, but none can see a normal amount spent at 3 a.m. 300 km from home. That needs methods that look at all features together.
+
+## How an isolation forest works
+
+The **isolation forest** (Liu, Ting and Zhou, 2008) turns the question around: instead of modelling what normal looks like, it measures how easy each point is to **isolate**. Build a tree by picking a random feature and a random split value between that feature's minimum and maximum, and repeat on each side. An unusual point, alone in empty space, is cut off after a few splits; a point in a dense crowd needs many. Average the number of splits over many random trees and you have an anomaly score.
+
+The details:
+
+- Each tree is grown on a small random subsample, $\psi = 256$ rows by default, which keeps it fast and stops dense normal regions from masking anomalies. Trees stop at depth $\lceil \log_2 \psi \rceil$ (8 for 256), because only short paths matter.
+- A point's average path length $E[h(x)]$ is normalised by $c(\psi)$, the average path length of an unsuccessful search in a binary search tree of $\psi$ points, $c(n) = 2H(n-1) - 2(n-1)/n$ with $H$ the harmonic number. The score is
+
+$$
+s(x) = 2^{-E[h(x)] / c(\psi)}
+$$
+
+  close to 1 for anomalies, about 0.5 or below for normal points. (scikit-learn's `score_samples` returns the negative of this score, so lower means more anomalous.)
+- It needs no distances, so no scaling, and it handles many features well. It is linear in the number of rows and trivially parallel.
+
+Elder Research works through isolating five points by hand and scoring them:
+
+<VideoEmbed id="Y1x51i1936M" title="Isolation Forests: Identify Outliers in Data" credit="Elder Research" start={46} end={273} />
+
+Pick a point and draw random trees. The unusual points are isolated in a few cuts; the typical ones take many more:
+
+<IsolationExplorer />
+
+**The contamination setting** in scikit-learn does not change the scores at all. It only sets the threshold that `predict` uses, as the share of training points to call anomalies. The default, `"auto"`, uses the original paper's fixed cut-off instead, which flagged over 3,000 of 20,000 transactions in the notebook. Set the threshold yourself from review capacity and the cost of a miss, as with any classifier threshold.
+
+## Other methods, and choosing between them
+
+| Method | Idea | Good at | Watch out for |
+|---|---|---|---|
+| Robust statistical rules | Distance from median in MAD or IQR units | Single features, dashboards, data checks | One feature at a time; needs per-group thresholds |
+| Isolation forest | Few random cuts isolate anomalies | Tabular data, many features, a strong default | Points extreme in one feature can rank below those extreme in two |
+| Local outlier factor (LOF) | Density compared with the neighbours' density | Anomalies relative to their neighbourhood | Needs scaling; sensitive to `n_neighbors`; slow on large data |
+| One-class SVM | A boundary around normal data | Novelty detection on clean data | Needs scaling and tuning; slow on large data |
+| Reconstruction error (PCA, autoencoder) | Normal data is compressed well; anomalies are not | Points that break the usual correlations | Must be trained on mostly normal data |
+| Density models (GMM, kernel density) | Low probability under the fitted density | Low-dimensional data | Struggles in high dimensions |
+| Forecast residuals | Big gap between forecast and actual | Time series with trend and seasonality (lesson 4.5) | Depends on the forecast's quality |
+
+No method wins everywhere. In the notebook's planted fraud, PCA reconstruction error ranks best (PR-AUC 0.94), the isolation forest second (0.77), and LOF poorly (0.11). The isolation forest catches every odd-place and card-testing fraud among its top 200 alerts but only 11 of the 77 big spends. Different data would reorder them. Distance-based methods also suffer in high dimensions, where all points look about equally far apart; there, isolation forests, subspace methods or a dimensionality reduction first (lesson 4.2) help.
+
+## Evaluating with few labels
+
+Without labels you cannot measure a detector, only hope. With a few, you can do a lot:
+
+- **Measure what users see.** Analysts review the top of the ranking, so report **precision at k**: the share of true anomalies among the top k alerts, with k set by review capacity. Track **PR-AUC** when you have enough labels; ROC-AUC looks flattering when anomalies are rare (lesson 2.6).
+- **Spend labels wisely.** A random sample of 1,000 transactions holds only about 10 frauds at a 1% rate; in the notebook, PR-AUC estimated from such samples ranges from 0.58 to 0.93. Label the top alerts, plus a sample from each score band weighted back to the population.
+- **Inject synthetic anomalies** of known kinds and check that they rank high, as the notebook does with planted fraud.
+- **Close the loop.** Every reviewed alert becomes a label. Once there are a few hundred, a supervised model, often using the anomaly score as a feature, usually beats the unsupervised detector alone.
+
+## Where anomaly detection is used
+
+Payments and account fraud, intrusion and bot detection, sensor and equipment monitoring (predictive maintenance), data-quality checks in pipelines, and alerting on business metrics. Real systems combine **rules** for known patterns, **supervised models** for patterns with labels, and **unsupervised detectors** for the new and unknown, with analysts reviewing alerts and feeding labels back. Two operational problems dominate: **alert fatigue** (too many false alarms and people stop looking) and **drift**, where yesterday's anomaly becomes today's normal after a product launch or a holiday, so baselines and thresholds need regular updating.
+
+## Notebook
+
+The notebook builds 20,000 card transactions with three kinds of planted fraud. It compares the z-score, IQR and MAD rules and demonstrates masking, then scores whole transactions with an isolation forest, local outlier factor and PCA reconstruction error, comparing them on PR-AUC, precision at 200 and which fraud kinds each one catches. It ends by estimating PR-AUC from small labelled samples and showing that contamination moves only the threshold, never the scores.
+
+<OpenInColab notebook="notebooks/unsupervised-recsys-timeseries/anomaly-detection.ipynb" />
+
+### Common mistakes
+
+- Using the mean and standard deviation to find outliers in data that contains them (masking), or on skewed data.
+- Applying one global threshold when anomalies are contextual (per user, per hour, per region).
+- Setting contamination to a guess of the anomaly rate and treating `predict` output as ground truth.
+- Running distance-based detectors (LOF, one-class SVM, k-NN) on unscaled features.
+- Reporting accuracy or ROC-AUC when anomalies are 0.1% of the data.
+- Ignoring the labels you could collect from analyst reviews.
+- Treating every flagged point as bad: an anomaly is unusual, not necessarily harmful.
+
+## Interview questions
+
+<InterviewQA lesson="4-anomaly-detection" />

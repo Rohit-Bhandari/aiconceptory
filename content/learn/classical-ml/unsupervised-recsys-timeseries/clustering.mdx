@@ -3,10 +3,113 @@ title: "Clustering"
 description: "Group unlabelled data with k-means, DBSCAN, hierarchical clustering and GMMs."
 id: "4-clustering"
 number: "4.1"
-status: planned
+status: published
 hot: false
 lab: true
-minutes: 25
+minutes: 30
 difficulty: intermediate
 topics: ["k-means step by step","DBSCAN and density-based clusters","Hierarchical clustering and GMMs","Lab: k-means from scratch"]
 ---
+
+So far every model learned from labels. Clustering has none: it looks for groups of similar points in the data itself. Teams use it to segment customers, group documents or products, find structure before modelling, and spot points that belong to no group. "Implement k-means from scratch" is one of the most common ML coding questions (recent reports include Meta, Microsoft, Lyft, LinkedIn and Adobe), usually followed by "how do you choose k?" and "when does k-means fail?". By the end of this lesson you will be able to:
+
+- explain and implement k-means, including its starts, stopping rule and cost,
+- choose the number of clusters and judge whether a clustering is any good,
+- use DBSCAN, hierarchical clustering and Gaussian mixtures where k-means fails,
+- avoid the classic traps: unscaled features, unstable clusters, and clusters that are artefacts.
+
+## k-means step by step
+
+k-means splits the data into k groups, each represented by a centre (a **centroid**). It looks for the centres that minimise the **within-cluster sum of squares** (WCSS, called `inertia_` in scikit-learn):
+
+$$
+\text{WCSS} = \sum_{i=1}^{n} \lVert x_i - \mu_{c(i)} \rVert^2
+$$
+
+where $\mu_{c(i)}$ is the centre of the cluster that point $x_i$ belongs to. Finding the best centres exactly is computationally hard, so k-means uses **Lloyd's algorithm**, which alternates two steps:
+
+1. **Assign** every point to its nearest centre.
+2. **Update** every centre to the mean of the points assigned to it.
+
+Each step can only lower WCSS (the nearest centre is the best choice for a point; the mean is the point that minimises squared distance to a group), so the algorithm always stops, usually after a few dozen rounds. But it stops at a **local** minimum, which depends on where the centres started. One round costs $O(n \cdot k \cdot d)$ for n points, k clusters and d features.
+
+StatQuest walks through the steps, the restarts, and the elbow method for choosing k:
+
+<VideoEmbed id="4b5d3muPQmA" title="StatQuest: K-means clustering" credit="StatQuest with Josh Starmer" start={45} end={361} />
+
+Step through it yourself. Then set the start to "first k points": all three centres begin in one blob, and k-means converges to a poor answer with a WCSS of 535 instead of 96. Switch to the two moons to see k-means fail for a different reason.
+
+<ClusterExplorer />
+
+**Starts matter.** Because of local minima, implementations restart several times and keep the run with the lowest WCSS. **k-means++** (Arthur and Vassilvitskii, 2007) chooses starting centres far apart: the first at random, each next one with probability proportional to its squared distance from the nearest centre already chosen. It is scikit-learn's default and comes with a guarantee: on average, its WCSS is within a factor proportional to log k of the best possible. In the notebook, 30 single random starts on 8 blobs end as badly as WCSS 4,204 against a best of 1,079; the worst k-means++ start ends at 1,466. Since version 1.4, scikit-learn runs one k-means++ start by default (`n_init="auto"`); raising `n_init` buys robustness.
+
+**What k-means assumes.** Each point goes to its nearest centre, so clusters are **convex and roughly round**, of similar size and spread. It fails on elongated, nested or curved shapes, and on clusters of very different density. It is also sensitive to outliers (they drag centres), to feature scale (Euclidean distance lets the feature with the biggest numbers dominate) and to one-hot categories (Euclidean distance between one-hot vectors is a poor measure of similarity; use k-modes or k-prototypes, or a different distance with k-medoids).
+
+## Choosing k and judging a clustering
+
+There are no labels to score against, so judge from several angles:
+
+- **The elbow.** WCSS always falls as k grows (with one point per cluster it is zero). Plot it against k and look for where the gains flatten. Often there is no clear elbow.
+- **The silhouette score.** For each point, a is its mean distance to its own cluster and b to the nearest other cluster; its silhouette is $(b - a) / \max(a, b)$, from −1 (wrong cluster) through 0 (on a border) to 1 (well placed). Average over points and compare values of k. Like WCSS it rewards compact, round clusters, so it is biased towards what k-means produces.
+- **Stability.** Fit on random halves or bootstrap samples and compare the resulting partitions with the **adjusted Rand index** (ARI: 1 for identical groupings, about 0 for chance). A k whose clusters change every time is splitting the data arbitrarily.
+- **Usefulness.** Can people describe each cluster in a sentence? Can the business act on it? Does it line up with outcomes the clustering never saw?
+
+The notebook segments the churn customers. Unscaled, the clusters are just price bands, because `monthly_charge` runs to 999 while support tickets rarely pass 3; after standardising, the two clusterings barely agree (ARI 0.17). Silhouette scores are modest at every k (0.19 to 0.28): customer behaviour is a continuum, not islands, which is normal. k = 6 has both the best silhouette and the most stable clusters, and the segments make sense: a group of 119 customers who log in about once a month and last logged in five weeks ago has an 89% churn share, while 154 very active customers churn at 6%, even though churn was never an input.
+
+## DBSCAN and density-based clusters
+
+**DBSCAN** (Ester and colleagues, 1996) defines clusters as dense regions. It has two settings: a radius `eps` and a count `min_samples`.
+
+- A **core point** has at least `min_samples` points (itself included) within `eps`.
+- Core points within `eps` of each other join the same cluster, and the cluster grows through chains of them.
+- A **border point** is within `eps` of a core point but is not core itself; it joins that cluster without extending it.
+- Everything else is **noise**, labelled −1.
+
+So DBSCAN finds clusters of any shape, decides the number of clusters itself, and marks outliers. Its weaknesses: one `eps` cannot fit clusters of very different densities, and distances lose meaning in high dimensions. To pick `eps`, sort every point's distance to its `min_samples`-th nearest neighbour and look for the knee of the curve. **HDBSCAN** (in scikit-learn since version 1.3) removes the need for a single `eps` by building clusters across all densities, and is often the better default.
+
+StatQuest shows how core points grow a cluster and why non-core points cannot extend it:
+
+<VideoEmbed id="RDZUdRSDOok" title="Clustering with DBSCAN, Clearly Explained!!!" credit="StatQuest with Josh Starmer" start={136} end={497} />
+
+In the widget, DBSCAN with a radius of 0.9 recovers both moons exactly; with 0.5 the moons break into 10 fragments and 3 points become noise.
+
+## Hierarchical clustering and Gaussian mixtures
+
+**Agglomerative (hierarchical) clustering** starts with every point as its own cluster and repeatedly merges the two closest clusters. "Closest" is the **linkage**:
+
+- **single**: the closest pair of points. Follows chains and odd shapes, but one noisy bridge can merge two clusters (the chaining effect).
+- **complete**: the farthest pair. Compact clusters, sensitive to outliers.
+- **average**: the mean distance between all pairs.
+- **Ward**: the merge that increases WCSS the least. Behaves like k-means; needs Euclidean distance.
+
+The merge history forms a tree, the **dendrogram**; cutting it at a height gives a clustering, so you can choose the number of clusters after seeing the tree. It works with any distance, but needs the full matrix of pairwise distances: $O(n^2)$ memory, too much beyond tens of thousands of points.
+
+A **Gaussian mixture model** (GMM) assumes the data comes from k normal distributions, each with its own mean, covariance and weight, and fits them with the **expectation-maximisation** (EM) algorithm: the E-step computes each point's probability of belonging to each component; the M-step re-estimates the components from those weighted points. Compared with k-means it gives **soft** assignments (probabilities) and allows elliptical clusters of different sizes. k-means is the limiting case of a GMM with equal, spherical covariances shrunk towards zero, where the probabilities become hard 0-or-1 assignments. Choose the number of components with BIC; in the notebook it bottoms out at the true 3.
+
+On the notebook's two moons, the adjusted Rand index against the true moons is 1.00 for DBSCAN and single linkage, but 0.52 for a GMM, 0.27 for k-means and 0.24 for Ward linkage: the methods that assume compact blobs cannot follow curved shapes.
+
+| Method | Number of clusters | Cluster shapes | Outliers | Scales to |
+|---|---|---|---|---|
+| k-means | You choose k | Round, similar size | Dragged along | Millions (mini-batch k-means for more) |
+| DBSCAN / HDBSCAN | Found from density | Any shape | Labelled as noise | Large, with spatial indexes, in low dimensions |
+| Agglomerative | Cut the dendrogram | Depends on the linkage | Single linkage is fragile | Tens of thousands |
+| Gaussian mixture | You choose; BIC helps | Ellipses, soft membership | Low probability everywhere | Medium, more with diagonal covariances |
+
+## Lab
+
+The notebook writes vectorised k-means with k-means++ starts and restarts, and matches scikit-learn exactly. It shows single starts landing in bad local minima, chooses k with the elbow and the silhouette, segments the churn customers with and without scaling, and profiles the segments against churn. It then compares k-means, DBSCAN, single and Ward linkage and a Gaussian mixture on two moons, picks DBSCAN's radius from a k-distance plot, chooses a mixture's size with BIC, and measures clustering stability across random halves.
+
+<OpenInColab notebook="notebooks/unsupervised-recsys-timeseries/clustering.ipynb" />
+
+### Common mistakes
+
+- Running k-means on unscaled features, so the feature with the biggest units decides the clusters.
+- Trusting a single run of k-means; always use several starts (or check that one k-means++ start is stable).
+- Choosing k from the elbow or silhouette alone, without checking stability or whether the clusters are usable.
+- Using k-means on curved, nested or very unequal clusters, or on one-hot categories with Euclidean distance.
+- Treating clusters as real groups because a 2-D plot (t-SNE, lesson 4.2) shows them.
+- Fitting the scaler and clustering on new data each time, so "cluster 2" means something different every month.
+
+## Interview questions
+
+<InterviewQA lesson="4-clustering" />

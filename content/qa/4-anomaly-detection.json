@@ -1,0 +1,305 @@
+{
+  "lesson": "4-anomaly-detection",
+  "researched": "2026-12-14",
+  "questions": [
+    {
+      "id": "stat-rules",
+      "tier": "must",
+      "question": "How would you detect outliers in a single feature? Compare the z-score, the IQR rule and the modified z-score, and explain masking.",
+      "tests": "Classical outlier rules and their failure modes.",
+      "answer": "- **z-score**: (x − mean) / std; flag |z| > 3. Simple, but assumes a roughly normal distribution, and both the mean and the standard deviation are pulled by the very outliers you are looking for.\n- **IQR rule (Tukey's fences)**: flag x < Q1 − 1.5·IQR or x > Q3 + 1.5·IQR (3·IQR for \"far out\"). Quartiles are robust to outliers; it is what box plots show; it assumes rough symmetry.\n- **Modified z-score** (Iglewicz and Hoaglin): 0.6745·(x − median) / MAD, with MAD the median absolute deviation; flag above 3.5. Robust (the median and MAD have a 50% breakdown point) and comparable to a z-score for normal data.\n\n**Masking**: extreme outliers inflate the standard deviation so much that moderate outliers no longer exceed 3. In the lesson's notebook, three clear outliers are all flagged by the z-score until three extreme values are added, after which it flags none; the MAD rule still flags all three. (**Swamping** is the opposite: normal points flagged because outliers shift the centre.)\n\nPractice:\n- transform skewed data first (log for money, counts);\n- compute thresholds **per group** (per customer, store, hour) for contextual outliers;\n- decide what to do with outliers (investigate, cap, remove, or keep) based on whether they are errors or real rare events.",
+      "followUps": [
+        "What is the breakdown point of the median?",
+        "When would you use Grubbs' test?",
+        "How do you handle outliers in a heavy-tailed but legitimate distribution such as order values?"
+      ],
+      "mistakes": [
+        "Using mean and standard deviation on skewed data.",
+        "Deleting outliers without asking whether they are real."
+      ],
+      "reported": [
+        {
+          "company": "OneMain Financial",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/handle-missing-data-and-outliers-robustly"
+        },
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/determine-key-statistics-for-article-comment-distribution-analysis"
+        }
+      ],
+      "sources": [
+        "https://www.itl.nist.gov/div898/handbook/eda/section3/eda35h.htm",
+        "https://prachub.com/interview-questions/how-do-iqr-tukey-fences-detect-outliers-and-how-do-they-compare-with-the-z-score-method"
+      ]
+    },
+    {
+      "id": "isolation-forest",
+      "tier": "must",
+      "question": "How does an isolation forest work, and why are anomalies isolated in fewer splits? How is the score computed?",
+      "tests": "The algorithm most often used for tabular anomaly detection.",
+      "answer": "**Idea** (Liu, Ting and Zhou, 2008): instead of modelling normal data, measure how easy each point is to isolate. Random partitioning separates a point that sits alone in empty space after a few cuts; a point inside a dense crowd needs many.\n\n**Training:** build many isolation trees (100 by default). Each uses a random subsample of ψ rows (256 by default). At each node, pick a random feature and a random split value between that feature's minimum and maximum in the node; recurse until points are isolated or a depth limit of ⌈log₂ ψ⌉ (8 for 256) is reached.\n\n**Scoring:** a point's path length h(x) is the number of edges to the leaf it lands in, plus an adjustment c(size) for unfinished leaves. Average over trees: E[h(x)]. Normalise by c(ψ), the average path length of an unsuccessful search in a binary search tree of ψ points, c(n) = 2H(n − 1) − 2(n − 1)/n with H the harmonic number (≈ 10.24 for ψ = 256). The score is s(x) = 2^(−E[h(x)] / c(ψ)): near 1 means anomalous, around 0.5 or below means normal. scikit-learn's `score_samples` returns −s.\n\n**Why it works well:** linear time, small memory, trivially parallel, no distance computations (so no scaling and few problems in high dimensions), and subsampling reduces swamping and masking.\n\n**Limits:** axis-parallel cuts create artefacts (the Extended Isolation Forest uses random hyperplanes); points extreme in one feature can rank below points extreme in several; it scores rows, it does not explain them (SHAP on the forest helps); contextual anomalies need context features.",
+      "followUps": [
+        "Why subsample only 256 rows per tree?",
+        "How is an isolation forest different from a random forest?",
+        "What does the contamination parameter do?"
+      ],
+      "mistakes": [
+        "Saying it learns a density or a boundary.",
+        "Believing contamination changes the scores."
+      ],
+      "reported": [
+        {
+          "company": "PayPal",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-unsupervised-fraud-and-evaluation"
+        }
+      ],
+      "sources": [
+        "https://cs.nju.edu.cn/zhouzh/zhouzh.files/publication/icdm08b.pdf",
+        "https://scikit-learn.org/stable/modules/outlier_detection.html#isolation-forest",
+        "https://prachub.com/interview-questions/describe-the-intuition-behind-isolation-forest-for-detecting-outliers-and-why-anomalies-are-isolated-in-fewer-splits"
+      ]
+    },
+    {
+      "id": "evaluate-few-labels",
+      "tier": "must",
+      "question": "How do you evaluate an anomaly detector when you have few or no labels?",
+      "tests": "Measurement under extreme label scarcity.",
+      "answer": "**Choose metrics that match use.** Detectors rank items for review, so measure the ranking:\n- **precision at k**, with k = review capacity: what share of the top k alerts are real;\n- **recall at k** when you can estimate the total number of anomalies;\n- **PR-AUC (average precision)** over the ranking. Avoid accuracy, and treat ROC-AUC with care: with 0.1% anomalies it looks excellent even when the top of the list is mostly false alarms.\n\n**Get labels efficiently.**\n- **Review the top alerts**: labelling the top k directly measures precision at k.\n- **Stratified sampling by score band**, oversampling high scores, then weighting back to the population to estimate recall and false-negative rate.\n- A random sample alone is inefficient: at a 1% rate, 1,000 labels hold about 10 anomalies. In the lesson's notebook, PR-AUC estimated from such samples ranged from 0.58 to 0.93 around a true 0.77.\n- **Synthetic or injected anomalies** of known types, to check that the detector ranks them high (and to compare detectors), remembering they may be easier than real ones.\n- **Proxy labels**: chargebacks, confirmed incidents, customer complaints, rule hits, each with known delays and biases.\n\n**Close the loop.** Track analyst decisions as labels, monitor precision over time, and once a few hundred labels exist, train a supervised model (often with the anomaly scores as features).\n\nAlso check stability (scores across retrains), alert volume, and the business outcome (losses prevented, time to detect).",
+      "followUps": [
+        "Why is ROC-AUC misleading for rare anomalies?",
+        "How would you estimate recall when you only label the top alerts?"
+      ],
+      "mistakes": [
+        "Reporting accuracy.",
+        "Evaluating only on synthetic anomalies.",
+        "Using a random labelled sample too small to contain anomalies."
+      ],
+      "reported": [
+        {
+          "company": "PayPal",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-unsupervised-fraud-and-evaluation"
+        }
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/how-would-you-evaluate-an-outlier-detection-model-with-rare-unlabeled-outliers-and-why-is-accuracy-misleading",
+        "https://prachub.com/interview-questions/how-can-you-validate-an-outlier-detector-using-injected-or-synthetic-anomalies-when-you-have-no-labels",
+        "https://scikit-learn.org/stable/modules/outlier_detection.html"
+      ]
+    },
+    {
+      "id": "unsupervised-fraud",
+      "tier": "must",
+      "question": "You have millions of historical transactions but no fraud labels. Which unsupervised approaches would you use to surface likely fraud, and how would you evaluate them?",
+      "tests": "Applying anomaly detection to a realistic problem.",
+      "answer": "**Features first**, because the detector only sees what you give it: amount relative to the customer's own history (z-score per customer), time and place relative to their usual patterns, velocity (transactions per minute and hour), new device or merchant, distance from home, merchant risk aggregates. Many frauds are only anomalous **relative to the customer**, so per-entity features matter more than the algorithm.\n\n**Methods**, often combined:\n- **Isolation forest** on these features: fast, scalable, a strong default.\n- **Reconstruction error** from PCA or an autoencoder trained on mostly normal data.\n- **Density or neighbourhood methods** (LOF, GMM likelihood) on scaled, lower-dimensional features.\n- **Clustering** of customers or merchants, then flag behaviour far from the cluster's norm.\n- **Graph methods** for rings: shared devices, cards, addresses; unusual connected components.\n- **Rules** for known patterns (card testing: many tiny payments in minutes).\n\nIn the lesson's notebook with three planted fraud types, PCA reconstruction error ranked best (PR-AUC 0.94), the isolation forest 0.77, LOF 0.11: no detector wins everywhere, so try several.\n\n**Evaluation**: analysts review the top k alerts (precision at k), stratified samples estimate recall, chargebacks arriving weeks later become labels, and the system moves towards supervised models as labels accumulate. Track alert volume and investigation outcomes, and keep humans in the loop for actions such as blocking cards.",
+      "followUps": [
+        "How would you combine scores from several detectors?",
+        "How would fraudsters adapt, and how would you notice?"
+      ],
+      "mistakes": [
+        "Feeding raw transactions without per-customer context.",
+        "Auto-blocking on unsupervised scores without review."
+      ],
+      "reported": [
+        {
+          "company": "PayPal",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/identify-unsupervised-techniques-for-detecting-fraudulent-transactions"
+        }
+      ],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/outlier_detection.html",
+        "https://prachub.com/interview-questions/explain-unsupervised-fraud-and-evaluation"
+      ]
+    },
+    {
+      "id": "contamination-threshold",
+      "tier": "often",
+      "question": "What does the contamination parameter control in isolation forest and similar detectors, and what happens if you set it wrong?",
+      "tests": "Separating scores from decisions.",
+      "answer": "In scikit-learn, `contamination` is the expected share of outliers in the training data. It does **not** change how the model scores points. After fitting, it sets the `offset_` used by `predict` and `decision_function`: the threshold is placed so that this share of training points falls below it and is labelled −1.\n\nConsequences:\n- **Too high**: many normal points are flagged; analysts drown in false alarms.\n- **Too low**: real anomalies sit below the threshold; missed fraud.\n- **\"auto\"** (the isolation forest default) uses the original paper's fixed score cut-off (0.5) instead of a share; in the lesson's notebook it flagged over 3,000 of 20,000 transactions, far more than the 1% fraud.\n\nIn the notebook, contamination 0.005 flagged 100 transactions with 100% precision but 50% recall; 0.05 flagged 1,000 with 19% precision and 97% recall; the scores were identical in every case.\n\nBetter practice: ignore `predict` and work with the scores. Choose the threshold from review capacity (top k per day), the cost of a missed anomaly versus a false alarm, and labelled feedback, exactly as you would choose a classifier's threshold. Revisit it as volumes and patterns change.",
+      "followUps": [
+        "How would you set a threshold if analysts can review 200 alerts a day?",
+        "Does contamination affect LOF differently?"
+      ],
+      "mistakes": [
+        "Treating predict output as the detector's 'answer'.",
+        "Setting contamination to a guessed fraud rate and never checking it."
+      ],
+      "reported": [],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.IsolationForest.html",
+        "https://prachub.com/interview-questions/what-does-the-contamination-parameter-control-in-detectors-like-isolation-forest-and-what-happens-if-you-set-it-wrong"
+      ]
+    },
+    {
+      "id": "lof-distance-methods",
+      "tier": "often",
+      "question": "How does the local outlier factor (LOF) work? When do distance- and density-based detectors struggle?",
+      "tests": "Neighbourhood methods and the curse of dimensionality.",
+      "answer": "**LOF** (Breunig and colleagues, 2000) compares a point's local density with that of its neighbours:\n1. For each point, find its k nearest neighbours.\n2. Compute its **local reachability density**: the inverse of the average reachability distance to those neighbours (reachability distance = the larger of the actual distance and the neighbour's own k-distance, which smooths the estimate).\n3. LOF = the average ratio of the neighbours' densities to the point's density.\nLOF ≈ 1 means the point is as dense as its neighbours; well above 1 means it is in a sparser region than its neighbours, an outlier **relative to its local context**. That lets it find outliers near dense clusters that a global threshold would miss.\n\n**Where neighbourhood methods struggle:**\n- **Scale**: they need standardised features; one large-unit feature dominates distances.\n- **High dimensions**: distances concentrate (all points look about equally far apart), so neighbourhoods and densities lose meaning. Reduce dimensions first, use subspace methods or feature bagging, or prefer isolation forests.\n- **Parameter sensitivity**: results change with k (`n_neighbors`); try a range or ensemble.\n- **Cost**: neighbour search is expensive on large data without indexes.\n- **Duplicates and discrete features** distort densities.\n- **Novelty use**: scikit-learn's LOF scores new points only with `novelty=True`.\n\nIn the lesson's notebook, LOF ranked the planted fraud poorly (PR-AUC 0.11) where the isolation forest reached 0.77.",
+      "followUps": [
+        "What does an LOF of 1.5 mean?",
+        "Why does distance concentration happen?"
+      ],
+      "mistakes": [
+        "Running LOF on unscaled features.",
+        "Using a single n_neighbors without checking sensitivity."
+      ],
+      "reported": [],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/outlier_detection.html#local-outlier-factor",
+        "https://prachub.com/interview-questions/how-do-you-interpret-a-lof-score-and-what-does-a-value-near-1-versus-well-above-1-tell-you",
+        "https://prachub.com/interview-questions/how-does-the-curse-of-dimensionality-affect-distance-based-outlier-detection-methods"
+      ]
+    },
+    {
+      "id": "supervised-vs-unsupervised",
+      "tier": "often",
+      "question": "When should you treat a problem as anomaly detection rather than supervised classification? What is the difference between outlier and novelty detection?",
+      "tests": "Framing rare-event problems.",
+      "answer": "**Use supervised classification** when you have enough labelled examples of the bad class and the bad cases look like past ones: a classifier with imbalance handling and threshold tuning (lesson 2.5) will usually beat unsupervised detection because it learns what matters.\n\n**Use anomaly detection** when:\n- labels are absent, very few, or arrive late (fraud chargebacks after weeks);\n- anomalies are diverse or **new** (zero-day attacks, novel failure modes), so past examples do not cover future ones;\n- you want to flag \"anything unusual\" for review, including problems you have not thought of.\n\n**Semi-supervised and hybrid**: train on known-normal data only; or combine an unsupervised score with a supervised model trained on the labels you have; or use active learning to choose what analysts label next.\n\n**Outlier vs novelty detection:**\n- **Outlier detection**: the training data is contaminated with some anomalies; the method must be robust to them (isolation forest, LOF in default mode).\n- **Novelty detection**: training data is clean (only normal); you flag new points that differ (one-class SVM, LOF with `novelty=True`, autoencoders trained on normal data).\n\nIn practice, real systems layer rules, supervised models and anomaly detectors, and feed reviewed alerts back as labels.",
+      "followUps": [
+        "When would you reframe an extremely imbalanced classification problem as anomaly detection?",
+        "What is one-class SVM's nu parameter?"
+      ],
+      "mistakes": [
+        "Using unsupervised detection when thousands of labels exist.",
+        "Training a 'novelty' detector on data full of anomalies."
+      ],
+      "reported": [],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/outlier_detection.html",
+        "https://prachub.com/interview-questions/when-should-an-extremely-imbalanced-classification-problem-be-reframed-as-anomaly-detection",
+        "https://prachub.com/interview-questions/what-is-novelty-detection-and-how-does-it-differ-from-unsupervised-outlier-detection-on-contaminated-data"
+      ]
+    },
+    {
+      "id": "time-series-anomalies",
+      "tier": "often",
+      "question": "How would you detect anomalies in a time series, such as a business metric or server latency?",
+      "tests": "Contextual anomalies over time.",
+      "answer": "Point thresholds on the raw values fail because of **trend, seasonality and autocorrelation**: Monday morning traffic is not an anomaly; the same value on Sunday at 3 a.m. may be.\n\nApproaches, simplest first:\n- **Compare with the same context**: the same hour last week, a rolling median, seasonal baselines per hour of week. Flag points far from the baseline in robust units (median and MAD of residuals).\n- **Decompose then threshold**: STL (seasonal-trend decomposition) and robust thresholds on the remainder.\n- **Forecast residuals**: forecast each point from the past (seasonal naive, exponential smoothing, gradient boosting on lags; lesson 4.5) and flag actuals outside the prediction interval.\n- **Change-point detection** (CUSUM, Bayesian change points) for level shifts rather than spikes.\n- **Multivariate**: isolation forest or autoencoders on windows of several metrics at once, for correlated failures.\n\nOperational details matter as much as the method: alert on sustained deviations (for example, 3 of the last 5 points) to reduce noise; handle known events (holidays, launches, deployments) with calendars or annotations; update baselines so a new normal stops alerting; separate data-quality failures (missing data, logging bugs) from real changes; and measure precision of alerts with on-call feedback.",
+      "followUps": [
+        "How would you avoid alerting on every holiday?",
+        "Spike versus level shift: how do you detect each?"
+      ],
+      "mistakes": [
+        "Static thresholds on seasonal metrics.",
+        "Ignoring that the baseline itself must adapt."
+      ],
+      "reported": [],
+      "sources": [
+        "https://prachub.com/interview-questions/how-would-you-approach-anomaly-detection-in-time-series-data",
+        "https://prachub.com/interview-questions/explain-how-time-series-forecasting-can-be-used-for-anomaly-detection"
+      ]
+    },
+    {
+      "id": "reconstruction-error",
+      "tier": "often",
+      "question": "How can PCA or an autoencoder be used as an anomaly detector? What are the pitfalls?",
+      "tests": "Reconstruction-based detection.",
+      "answer": "Train a model that compresses and reconstructs **normal** data. Normal points follow the patterns it learned and reconstruct well; anomalies break those patterns and reconstruct poorly. The anomaly score is the reconstruction error, usually the squared error per point (optionally per feature, which also hints at why it is anomalous).\n\n- **PCA**: keep k components; error = ‖x − reconstruction‖², the squared distance from the fitted subspace. Points that violate the usual correlations between features (a normal amount but an impossible combination with distance and time) score high. Fast and simple; linear only. In the lesson's notebook it was the best detector on planted fraud (PR-AUC 0.94).\n- **Autoencoders**: non-linear compression; suit images, sensor windows, logs and high-dimensional data.\n\nPitfalls:\n- **Contaminated training data**: if the model sees many anomalies, it learns to reconstruct them. Train on data believed to be clean, or use robust variants.\n- **Too much capacity**: an autoencoder (or PCA with too many components) can reconstruct everything, anomalies included. Keep the bottleneck tight and check on known anomalies.\n- **Scaling**: features must be scaled, or the largest one dominates the error.\n- **Extremes inside the subspace**: a point far out along a principal direction reconstructs well; add the score's distance within the subspace (Mahalanobis distance on the components) to catch those.\n- **Thresholds**: choose from score distributions on validation data and review capacity, not a fixed number.",
+      "followUps": [
+        "How would you explain which features made a point anomalous?",
+        "What is the difference between reconstruction error and Mahalanobis distance?"
+      ],
+      "mistakes": [
+        "Training on data full of anomalies.",
+        "Using a very large bottleneck."
+      ],
+      "reported": [],
+      "sources": [
+        "https://prachub.com/interview-questions/conceptually-how-can-pca-or-autoencoder-reconstruction-error-be-used-as-an-outlier-detector",
+        "https://scikit-learn.org/stable/modules/decomposition.html#pca"
+      ]
+    },
+    {
+      "id": "anomaly-platform",
+      "tier": "senior",
+      "question": "Design a service that ingests operating-system snapshots from a fleet of machines, flags abnormal machines, and can quarantine them and alert owners.",
+      "tests": "System design around an anomaly detector.",
+      "answer": "**Requirements**: number of machines and snapshot rate, latency to detect, actions (warn, quarantine, shut down) and their cost when wrong, owners to notify, history queries, auditability.\n\n**Pipeline:**\n- **Ingestion**: agents push snapshots (process lists, resource use, network connections, config hashes) to a queue; validate schemas; store raw data for replay.\n- **Features**: per-machine baselines (this machine's usual CPU at this hour), fleet comparisons (machines with the same role), counts of rare processes or new outbound destinations, config drift from the golden image.\n- **Detection layers**: rules for known bad signatures; unsupervised detectors (isolation forest per machine role, robust z-scores against per-machine baselines, forecast residuals for time-based metrics); a supervised model as incident labels accumulate. Combine into a calibrated risk score with explanations (top contributing features).\n- **Decisions**: graded responses. Low risk: log; medium: alert the owner; high, with corroborating signals: quarantine (network isolation, reversible) before shutdown. Require human approval or multiple independent signals for destructive actions; rate-limit automatic actions so a bad model cannot take down the fleet.\n- **Serving**: streaming scoring with latency targets; idempotent actions; a store for warnings with query APIs for clients.\n\n**Feedback and evaluation**: owners mark alerts as true or false; track precision at the alert volume, time to detect, false quarantine rate; red-team with injected anomalies; shadow-mode new detectors before they can act.\n\n**Operations**: handle deployments and patches (expected change) through change calendars; monitor drift and retrain baselines; keep audit logs of every automated action.",
+      "followUps": [
+        "How do you stop a buggy model from quarantining the whole fleet?",
+        "How would you evaluate before any incidents are labelled?"
+      ],
+      "mistakes": [
+        "Allowing irreversible actions on a single unsupervised score.",
+        "No feedback loop from owners."
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-anomaly-detection-and-response-platform"
+        }
+      ],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/outlier_detection.html",
+        "https://prachub.com/interview-questions/anomaly-pipeline-architecture"
+      ]
+    },
+    {
+      "id": "fake-accounts",
+      "tier": "senior",
+      "question": "Design a system to identify fake accounts (bots, spam, scams, coordinated inauthentic behaviour) on a social platform.",
+      "tests": "Combining supervised, unsupervised and graph methods at scale.",
+      "answer": "**Define the targets and costs**: bots, spammers, scam accounts, impersonation, coordinated networks, and compromised real accounts behave differently. False positives (blocking real users) are costly and harm trust; false negatives cause abuse.\n\n**Signals:**\n- **Registration**: device and IP reputation, email and phone patterns, sign-up velocity from one source.\n- **Behaviour**: action rates and timing regularity (bots are too regular), friend-request acceptance rates, content similarity across accounts, link patterns.\n- **Graph**: dense clusters of new accounts, shared devices or IPs, accounts that only interact with each other, rapid fan-out.\n- **Content**: duplicated or templated text and images (hashing, near-duplicate detection).\n\n**Models, layered:**\n- **Rules** for known patterns and to stop obvious waves quickly.\n- **Supervised classifiers** trained on labels from takedowns, user reports and reviews; gradient boosting on tabular features, plus graph neural networks or embeddings for network context.\n- **Unsupervised detectors** for new tactics: isolation forests on behaviour features, anomaly scores on graph structure, clustering to find coordinated groups that act alike.\n\n**Actions**: graded friction (CAPTCHA, phone verification, rate limits) before disabling; human review for borderline or high-impact cases; appeals.\n\n**Evaluation and adaptation**: precision and recall estimated with stratified review samples; prevalence measurement on random samples; adversaries adapt, so monitor drift, retrain frequently, and red-team. Watch fairness: signals like device type or region can disproportionately affect some groups.",
+      "followUps": [
+        "How would you find coordinated networks rather than single accounts?",
+        "How do you measure prevalence of fake accounts?"
+      ],
+      "mistakes": [
+        "Relying on a single model with no adversarial adaptation.",
+        "Disabling accounts on unsupervised scores alone."
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/identify-fake-accounts-using-machine-learning-techniques"
+        },
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/identify-algorithms-for-detecting-malicious-duplicated-content"
+        }
+      ],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/outlier_detection.html",
+        "https://prachub.com/interview-questions/identify-fake-accounts-using-machine-learning-techniques"
+      ]
+    },
+    {
+      "id": "heavy-tailed-counts",
+      "tier": "senior",
+      "question": "Comment counts per post are heavy-tailed: mean 4, variance 50. Is a Poisson model appropriate? How would you flag posts with anomalously many comments?",
+      "tests": "Statistical modelling for count anomalies.",
+      "answer": "**Poisson is not appropriate.** A Poisson distribution has variance equal to its mean; here variance (50) is 12.5 times the mean (4): strong **overdispersion**. A Poisson model would call far too many posts anomalous. A dispersion test (for example, the ratio of variance to mean, or a Pearson chi-squared test on a fitted Poisson) confirms it.\n\n**Better models:**\n- **Negative binomial**: mean μ, variance μ + μ²/r. Matching moments: 4 + 16/r = 50, so r ≈ 0.35, a very heavy tail. Fit by maximum likelihood, ideally as a regression with covariates (author followers, post type, time of day, platform growth), so the expected count is post-specific.\n- Alternatives: zero-inflated models if many posts have zero comments; discrete lognormal for very heavy tails. Compare with likelihood ratio tests (nested) or AIC/BIC and the Vuong test (non-nested), and check fit on the tail, which is what matters for flagging.\n\n**Flagging anomalies:**\n- For each post, compute the expected distribution given its covariates and the tail probability P(count ≥ observed). Flag posts with very small tail probabilities.\n- Correct for many tests (millions of posts): control the false discovery rate (Benjamini-Hochberg) or simply rank by tail probability and review the top.\n- Condition on context: a celebrity's post with 10,000 comments may be normal; a new account's post with 500 is not.\n- Consider time: comment velocity in the first hour is a stronger signal of brigading or spam than the final count.\n\nValidate with reviewed samples, and watch for platform changes that shift the baseline.",
+      "followUps": [
+        "Derive the negative binomial's dispersion parameter from the moments.",
+        "Why control the false discovery rate here?"
+      ],
+      "mistakes": [
+        "Assuming Poisson for overdispersed counts.",
+        "Using one global threshold for all posts."
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/model-comment-counts-and-detect-anomalies"
+        }
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/model-comment-counts-and-detect-anomalies",
+        "https://www.itl.nist.gov/div898/handbook/eda/section3/eda35h.htm"
+      ]
+    }
+  ]
+}
