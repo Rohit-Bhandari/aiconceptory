@@ -3,10 +3,159 @@ title: "NumPy: vectorisation and broadcasting"
 description: "Write fast array code in NumPy instead of slow Python loops."
 id: "0-numpy"
 number: "0.2"
-status: planned
+status: published
 hot: false
 lab: true
 minutes: 30
 difficulty: beginner
 topics: ["Why loops are slow and vectorised code is fast","Broadcasting rules with examples","Indexing, slicing and reshaping arrays","Lab: rewrite a loop-based function without loops"]
 ---
+
+Almost every ML library speaks NumPy. pandas columns are NumPy arrays underneath, scikit-learn takes and returns them, and PyTorch tensors copy most of NumPy's rules. Two ideas do most of the work: **vectorisation**, which replaces Python loops with whole-array operations, and **broadcasting**, which lets arrays of different shapes work together. By the end of this lesson you will be able to:
+
+- explain why a loop is slow and the NumPy version is fast,
+- predict the shape of any broadcast, and catch the ones that go wrong silently,
+- know when indexing gives you a view of the same data and when it gives a copy,
+- rewrite a double loop as two lines of array code, which the lab does for real.
+
+## Why loops are slow
+
+A Python list does not hold numbers directly. It holds pointers to separate Python objects, and each object carries its own type information. In a loop, Python handles one object per step: it checks the type, finds the right `*` or `+` to call, creates a new object for the result and tidies up memory. That bookkeeping costs far more than the arithmetic.
+
+A NumPy array is one block of memory holding numbers that all share one type, for example 64-bit floats. When you write `a * b`, NumPy makes one call into compiled C code that runs a tight loop over that block, with no type checks per element. The [NumPy documentation](https://numpy.org/doc/stable/user/whatisnumpy.html) calls this vectorisation: the looping still happens, but in optimised, pre-compiled C code behind the scenes.
+
+```python
+import numpy as np
+
+values = list(range(1_000_000))
+array = np.arange(1_000_000, dtype=np.float64)
+
+sum(v * v for v in values)   # Python handles a million objects one at a time
+(array * array).sum()        # one call, one compiled loop
+```
+
+In the lab notebook, on an ordinary laptop, the NumPy line ran 10 to 40 times faster than the loop, depending on the run. For a double loop over pairs of points, the gap reached about 270 times.
+
+## Shapes and axes
+
+Every array has a **shape**, a tuple with one size per dimension. A table of 6 examples with 3 features each has shape `(6, 3)`.
+
+Many functions take an `axis` argument, which names the dimension to collapse:
+
+```python
+X.shape                           # (6, 3): 6 examples, 3 features
+X.mean(axis=0).shape              # (3,): averaged down the rows, one mean per feature
+X.mean(axis=1).shape              # (6,): averaged across, one mean per example
+X.mean(axis=1, keepdims=True).shape   # (6, 1): same, but the collapsed axis stays with size 1
+```
+
+A useful way to remember it: the axis you name is the one that disappears.
+
+## Broadcasting
+
+Broadcasting is how NumPy combines arrays whose shapes differ. The [rules](https://numpy.org/doc/stable/user/basics.broadcasting.html) fit in three lines:
+
+1. Line the two shapes up **from the right**.
+2. In each position, the sizes must be **equal**, or one of them must be **1**. A missing dimension counts as 1.
+3. The result takes the **larger** size in each position. If any position fails, NumPy raises a `ValueError`.
+
+<Mermaid chart={`flowchart LR
+  A["For each pair of sizes,<br/>right to left"] --> B{"Equal, or is<br/>one of them 1<br/>or missing?"}
+  B -- yes --> C["Result size:<br/>the larger one"]
+  B -- no --> D["ValueError"]`} />
+
+Try it below. Type two shapes, or press an example, and read how NumPy decides each dimension.
+
+<BroadcastExplorer />
+
+"Stretching" is only a way to picture it. NumPy does not copy the smaller array; it reuses the same values in memory, which is why broadcasting is fast and cheap.
+
+The most common use is standardising features: subtract each column's mean and divide by its standard deviation.
+
+```python
+X_std = (X - X.mean(axis=0)) / X.std(axis=0)   # (6, 3) with (3,): each row gets the same 3 numbers
+```
+
+Andrew Ng explains the same rules with a worked example about food calories, and shows the `axis=0` sum in a notebook.
+
+<VideoEmbed id="tKcLaGdvabM" title="Broadcasting in Python (C1W2L15)" credit="DeepLearningAI (Andrew Ng)" />
+
+### The silent bug
+
+An error message is the friendly outcome. The dangerous one is when broadcasting succeeds but does something you did not mean. The classic case is a column of predictions against a flat array of labels:
+
+```python
+y_true = np.array([1.0, 2.0, 3.0])          # shape (3,)
+y_pred = np.array([[1.1], [1.9], [3.2]])    # shape (3, 1), as many models return
+
+(y_true - y_pred).shape                     # (3, 3): every label minus every prediction
+((y_true - y_pred) ** 2).mean()             # 1.42, wrong, and no error
+((y_true - y_pred.ravel()) ** 2).mean()     # 0.02, right
+```
+
+Type `3` and `3, 1` into the explorer above to see why. The cheap defence is to check `.shape` whenever a number looks off, and to assert shapes at the start of any metric or loss function. PyTorch follows the same rules, so the same bug turns up in training loops.
+
+## Indexing, views and copies
+
+You can pick parts of an array in three ways:
+
+```python
+a = np.arange(10)
+
+a[2:7:2]           # slice (start:stop:step): a VIEW of the same memory
+a[[1, 5, 7]]       # list of positions ("fancy indexing"): a COPY
+a[a > 4]           # boolean mask: a COPY
+```
+
+A **view** is a new array object that looks into the same block of memory, so writing into it changes the original. A **copy** has its own memory. The [NumPy guide on copies and views](https://numpy.org/doc/stable/user/basics.copies.html) puts the rule simply: basic indexing always creates views, and advanced indexing always creates copies.
+
+```python
+window = a[1:4]
+window[0] = 99
+print(a[1])                      # 99: the original changed
+print(np.shares_memory(a, window))   # True
+safe = a[1:4].copy()             # independent data
+```
+
+Two more tools you will use constantly:
+
+```python
+v = np.arange(12)
+v.reshape(3, -1)     # -1 means "work this size out for me": shape (3, 4)
+v[:, None]           # None adds a dimension of size 1: shape (12, 1), a column
+```
+
+`reshape` returns a view when the memory layout allows it and a copy when it doesn't, for example after a transpose.
+
+## Lab: every distance, without loops
+
+Nearest neighbours, k-means clustering and vector search all need the distance between every point in one set and every point in another. With `A` of shape `(n, d)` and `B` of shape `(m, d)`, the answer is an `(n, m)` table.
+
+The notebook walks through four versions and checks that they agree:
+
+| Version | How it works | Time for 300 × 200 points of size 64 |
+|---|---|---|
+| Two loops | One Python step per pair of points | about 700 ms |
+| One loop | One row of distances at a time | about 13 ms |
+| Broadcasting | `A[:, None, :] - B[None, :, :]`, shape `(n, m, d)` | about 46 ms |
+| Expanding the square | `‖a‖² + ‖b‖² − 2 a·b`, using one matrix multiplication | about 3 ms |
+
+The broadcasting version is the shortest, but look at its middle step: an `(n, m, d)` array. For 10,000 by 10,000 embeddings of size 768, that would be about 614 GB. The last version uses a matrix multiplication to get every dot product at once and only ever stores the `(n, m)` result, about 0.8 GB at the same size. That kind of memory reasoning is what interviewers look for in this question.
+
+The lab then uses the distances to classify points by their 5 nearest neighbours, and ends with two practice functions you will write many times: a softmax that doesn't overflow, and one-hot encoding.
+
+<OpenInColab notebook="notebooks/setup/numpy-vectorisation.ipynb" />
+
+### Common mistakes
+
+- Lining shapes up from the left when working out a broadcast.
+- Mixing up arrays of shape `(n,)` and `(n, 1)`, which broadcast into an `(n, n)` table without any error.
+- Writing into a slice inside a function and changing the caller's data by accident.
+- Using `np.vectorize` and expecting a speed-up. NumPy's docs say it is "essentially a for loop".
+- Summing or averaging over the wrong `axis`, or forgetting `keepdims=True` when the result has to broadcast back.
+- Doing arithmetic on `uint8` images, where 250 + 10 wraps around to 4.
+- Building a huge intermediate array with broadcasting when a matrix multiplication would do.
+
+## Interview questions
+
+<InterviewQA lesson="0-numpy" />
