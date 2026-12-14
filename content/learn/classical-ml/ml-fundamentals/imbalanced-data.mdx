@@ -3,10 +3,127 @@ title: "Imbalanced data"
 description: "Handle datasets where one class is rare without fooling yourself with accuracy."
 id: "2-imbalanced-data"
 number: "2.5"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 11
+minutes: 30
 difficulty: beginner
 topics: ["Why accuracy misleads on rare classes","Resampling and class weights","Threshold tuning","Choosing metrics for imbalance"]
 ---
+
+Most problems worth solving have a rare class: fraud, churn, disease, a click on an ad. When one class is 95% or 99.9% of the data, the usual habits break. Accuracy looks great for useless models, the default 0.5 threshold flags almost nobody, and popular fixes such as SMOTE often do less than people expect. "How do you handle imbalanced data?" is among the most common ML interview questions. By the end of this lesson you will be able to:
+
+- explain why accuracy misleads, and what to report instead,
+- say what class weights, undersampling, oversampling and SMOTE change, and what they cost,
+- correct the probabilities of a model trained on rebalanced data,
+- choose a decision threshold from the costs of the two kinds of mistake.
+
+All the numbers below come from the shared churn dataset in the notebook: about 26,000 customer-months, with churn falling from 13% in January to 5% by December.
+
+## Why accuracy misleads on rare classes
+
+In the test months (October to December), 4.9% of customers churn. A "model" that predicts no churn for everyone is right 95.1% of the time and finds none of the 295 churners. Any real model must beat that baseline, and accuracy barely separates the two: it mostly measures how well you predict the common class.
+
+Look at the two kinds of mistake separately instead. **Recall** is the share of churners you find; **precision** is the share of flagged customers who really churn. Lesson 2.6 covers these properly. Emma Ding's overview below walks through the standard toolbox; this lesson then tests each tool on real numbers.
+
+<VideoEmbed id="GR-OW5asKlk" title="Handling Imbalanced Dataset in Machine Learning" credit="Emma Ding" />
+
+## Resampling and class weights
+
+Three common ways make the rare class count for more during training:
+
+- **Class weights** multiply each example's contribution to the loss. `class_weight="balanced"` in scikit-learn weights each class by n_samples / (n_classes × its count), so with 5% positives a positive counts about 19 times as much as a negative.
+- **Undersampling** throws away majority examples until the classes are even. Fast, but it discards data.
+- **Oversampling** repeats minority examples. **SMOTE** creates synthetic ones instead, on the straight line between a minority example and one of its nearest minority neighbours.
+
+The notebook trains the same logistic regression five ways and scores each on the untouched test months:
+
+| Method | ROC-AUC | Average precision | Flagged at 0.5 | Recall at 0.5 | Mean predicted P(churn) |
+|---|---|---|---|---|---|
+| Do nothing | 0.775 | 0.175 | 21 | 0.020 | 0.078 |
+| Class weights | 0.774 | 0.174 | 1,772 | 0.664 | 0.347 |
+| Undersample | 0.774 | 0.174 | 1,751 | 0.671 | 0.344 |
+| Oversample | 0.773 | 0.173 | 1,763 | 0.671 | 0.346 |
+| SMOTE | 0.776 | 0.177 | 1,809 | 0.692 | 0.341 |
+
+Read the columns separately. **Ranking quality does not move**: ROC-AUC and average precision are the same for all five. **What gets flagged at 0.5 changes enormously**, from 21 customers to about 1,800. That is the same effect as lowering the threshold. And **the probabilities stop being honest**: trained on a 50/50 world, the rebalanced models predict an average churn probability of about 0.34, roughly seven times the real rate.
+
+This matches a 2022 simulation study by van den Goorbergh and colleagues: undersampling, oversampling and SMOTE did not improve ROC-AUC, badly overestimated risk, and any gain in sensitivity could be had by moving the threshold instead. Rebalancing still has its uses: when a model's training would otherwise ignore the rare class (mini-batches with no positives, tree settings that never isolate rare cases), or to make training on huge datasets faster. But always compare it with simply choosing the threshold.
+
+Two rules if you do resample. **Resample only the training data, inside each cross-validation fold.** Resampling before the split puts copies of a positive on both sides and inflates every score. And **keep the real class mix in validation and test data**, because precision depends on it.
+
+### Repairing the probabilities
+
+If anyone uses the probabilities (an expected-value rule, a price, a risk score shown to a person), undo the distortion. Bayes' rule converts a probability learned at training prevalence $\pi_s$ to the real prevalence $\pi$ by rescaling the odds:
+
+$$
+\text{odds}_{\text{real}} = \text{odds}_{\text{model}} \times \frac{\pi / (1 - \pi)}{\pi_s / (1 - \pi_s)}
+$$
+
+In the notebook, the undersampled model's average prediction drops from 0.344 to 0.077 after the correction, matching the plain model's 0.078. ROC-AUC is unchanged because the correction never changes the order. The other options are to **upweight what you downsampled** (keep 1 negative in 10 and give it weight 10), or to recalibrate on held-out data as lesson 2.6 shows.
+
+## Threshold tuning
+
+A classifier gives a score; the threshold turns it into an action. Choose it from what the actions cost. If a missed positive costs $C_{FN}$ and a false alarm costs $C_{FP}$, and the probabilities are calibrated, the cheapest rule is to flag a case when
+
+$$
+P(\text{positive}) > \frac{C_{FP}}{C_{FP} + C_{FN}}
+$$
+
+Try it below. Positives are 1% of 10,000 people and the model is decent (ROC-AUC 0.856), yet at the starting threshold only about 4% of flagged people are real positives. Click **Go to the cheapest threshold** with a missed positive costing 10 and a false alarm 1: the threshold moves to where the model's probability equals 1/11, and the total cost drops. Then raise the share of positives and watch precision recover while the ROC curve does not move at all.
+
+<ThresholdExplorer focus="imbalance" />
+
+On the churn data, say a missed churner costs ₹1,000 in lost margin and a retention offer ₹100. The formula gives a threshold of 0.091. The notebook also picks the threshold that minimises cost on the two validation months (August and September), which gives 0.17, and checks both on the test months:
+
+| Threshold | Flagged | Recall | Precision | Test cost |
+|---|---|---|---|---|
+| Default 0.5 | 21 | 0.020 | 0.286 | ₹290,500 |
+| Chosen on validation (0.17) | 720 | 0.407 | 0.167 | ₹235,000 |
+| Formula (0.091) | 1,969 | 0.725 | 0.109 | ₹256,500 |
+| Flag nobody | 0 | 0 | — | ₹295,000 |
+
+The default threshold is barely better than flagging nobody. The threshold chosen on validation data cuts the cost by about a fifth. The formula does worse here, and the reason matters: it assumes calibrated probabilities, but the model learned from months with about 10% churn and overestimates risk now that churn has fallen to 5%. Choosing the threshold on **recent** validation data absorbs that drift. Never choose it on the test set, and recheck it when the data changes. scikit-learn's `TunedThresholdClassifierCV` automates the search.
+
+## Choosing metrics for imbalance
+
+Pick metrics that show the cost of false alarms among many negatives:
+
+- **PR-AUC (average precision)**: a random model scores the base rate, so improvements are visible.
+- **Precision and recall at the threshold you will use**, or recall at a fixed precision ("we catch 60% of fraud while 90% of alerts are real").
+- **Precision@k** if a team can review only k cases a day.
+- **Expected cost**, when you can put money on each mistake.
+
+ROC-AUC is still useful for comparing how well models rank, but it can look excellent when precision is poor, because its false positive rate divides by the huge number of negatives. With 1 positive in 1,000, a 1% false positive rate already means ten false alarms for every real positive. Always say how many positives the test set has: with 50 positives every metric is noisy.
+
+Putting it together, work in this order:
+
+<Mermaid chart={`flowchart TD
+  A[Rare class] --> B[Keep the real class mix in validation and test]
+  B --> C[Report precision, recall, PR-AUC or cost]
+  C --> D[Choose the threshold on validation data]
+  D --> E{Good enough?}
+  E -- yes --> F[Ship, and monitor the threshold]
+  E -- no --> G[Try class weights or resampling on training folds only]
+  G --> H[Keep only if it beats the tuned baseline]
+  H --> I[Recalibrate if the probabilities are used]
+  E -- no --> J[Get more positives or better features]`} />
+
+## Notebook
+
+The notebook shows the accuracy trap, compares the five training methods (SMOTE written from scratch in a few lines, so nothing extra to install), repairs the probabilities with Bayes' rule, and chooses a threshold from costs on validation months.
+
+<OpenInColab notebook="notebooks/ml-fundamentals/imbalanced-data.ipynb" />
+
+### Common mistakes
+
+- Reporting accuracy without the always-majority baseline.
+- Resampling before splitting, or rebalancing the test set.
+- Keeping the 0.5 threshold because it is the default.
+- Choosing the threshold on the test set.
+- Using probabilities from a rebalanced model as if they were real risks.
+- Reaching for SMOTE before fixing the metric and the threshold.
+
+## Interview questions
+
+<InterviewQA lesson="2-imbalanced-data" />

@@ -3,10 +3,128 @@ title: "Classification metrics and calibration"
 description: "Choose and explain precision, recall, F1, ROC-AUC, PR-AUC and calibration."
 id: "2-classification-metrics"
 number: "2.6"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 10
+minutes: 30
 difficulty: beginner
 topics: ["Confusion matrix, precision and recall","ROC-AUC vs PR-AUC and when each fits","What calibration means and how to check it","Picking a metric to match the business cost"]
 ---
+
+A classifier's quality is not one number. It ranks cases, it makes yes/no decisions at a threshold, and it gives probabilities, and each of these can be good while another is bad. Interviewers probe all three: "compute precision and recall from this matrix", "ROC-AUC or PR-AUC?", "is your model calibrated?". By the end of this lesson you will be able to:
+
+- compute precision, recall, F1 and the false positive rate from a confusion matrix,
+- explain what ROC-AUC means as a probability, and when PR-AUC tells you more,
+- check calibration with a reliability curve and the Brier score, and fix it,
+- choose a metric, and a threshold, that matches what the mistakes cost.
+
+## Confusion matrix, precision and recall
+
+At a given threshold, every case lands in one of four cells:
+
+| | Predicted positive | Predicted negative |
+|---|---|---|
+| **Actually positive** | True positive (TP) | False negative (FN) |
+| **Actually negative** | False positive (FP) | True negative (TN) |
+
+From those cells:
+
+- **Precision** = TP / (TP + FP): of everything flagged, how much was right.
+- **Recall** (sensitivity, true positive rate) = TP / (TP + FN): of all real positives, how many were found.
+- **False positive rate** = FP / (FP + TN): of all real negatives, how many were wrongly flagged.
+- **F1** = 2 × precision × recall / (precision + recall): their harmonic mean, which stays low if either is low.
+
+A worked example from Chip Huyen's *ML Interviews Book*: a model finds 30 of 50 positives and wrongly flags 5 of 45 negatives. Precision = 30/35 = 0.857, recall = 30/50 = 0.600, F1 = 0.706. The notebook checks these against scikit-learn.
+
+Precision and recall trade off through the threshold. Lower it and you flag more cases: recall rises, precision usually falls. Which matters more depends on the cost of each mistake: missing a tumour is worse than a follow-up test, so screening favours recall; blocking a customer's card is expensive, so fraud blocking favours precision. **F-beta** lets you say how much more recall matters: F2 counts it twice as much as precision. On the churn test set, the F1-best threshold is 0.19 (precision 0.20, recall 0.32) and the F2-best is 0.12 (precision 0.14, recall 0.57).
+
+## ROC-AUC vs PR-AUC and when each fits
+
+Sweep the threshold from "flag everybody" to "flag nobody" and you get a whole curve of operating points.
+
+- The **ROC curve** plots recall against the false positive rate. Its area, **ROC-AUC**, is the probability that a randomly chosen positive gets a higher score than a randomly chosen negative. 0.5 is random, 1 is perfect. In the notebook, ROC-AUC on the churn test set is 0.7756, and in 200,000 random positive-negative pairs the positive scored higher 77.55% of the time.
+- The **precision-recall (PR) curve** plots precision against recall. Its area is summarised by **average precision**. A random model scores the base rate, not 0.5.
+
+StatQuest builds the ROC curve step by step from a small example.
+
+<VideoEmbed id="4jRBRDbJemM" title="ROC and AUC, Clearly Explained!" credit="StatQuest with Josh Starmer" />
+
+The key difference is how they react when positives get rarer. Recall and the false positive rate are each computed within one class, so the ROC curve does not change. Precision mixes the two classes, so it falls. Below, the model separates the two groups equally well throughout. Move **Share of positives** from 10% down to 0.1%: the ROC curve and its area stay put while precision and the PR curve collapse.
+
+<ThresholdExplorer />
+
+The notebook shows the same thing on real data: keep every non-churner and fewer and fewer churners (each row averaged over 50 random draws).
+
+| Share of positives | ROC-AUC | Average precision | Precision of top 100 |
+|---|---|---|---|
+| 4.9% | 0.776 | 0.174 | 0.37 |
+| 2.5% | 0.773 | 0.098 | 0.20 |
+| 1.0% | 0.773 | 0.045 | 0.08 |
+| 0.2% | 0.771 | 0.015 | 0.02 |
+
+So use **ROC-AUC** to compare how well models rank when classes are not extremely unbalanced, or when you need a number comparable across datasets with different base rates. Use **PR-AUC** and precision at the operating point when positives are rare and the cost lies in false alarms: fraud, rare disease, search, ads. The two can rank models differently, because ROC-AUC averages over thresholds you would never use while PR-AUC concentrates on the top of the ranking.
+
+## What calibration means and how to check it
+
+A model is **calibrated** if its probabilities mean what they say: among customers scored 0.2, about 20% churn. Ranking metrics ignore this completely: squash every score towards 0 or 1 and ROC-AUC does not change. Calibration matters whenever the number is used as a probability, in expected-value decisions, prices, bids, risk scores read by people, or when combining models.
+
+Three checks:
+
+- A **reliability curve**: bin the predictions, and plot each bin's average prediction against the fraction that is actually positive. A calibrated model lies on the diagonal.
+- The **Brier score**: the mean squared difference between the predicted probability and the 0/1 outcome. Lower is better.
+- **Log loss**, which punishes confident wrong predictions heavily.
+
+ritvikmath explains reliability curves and how a second model can fix them.
+
+<VideoEmbed id="AunotauS5yI" title="Probability Calibration: Data Science Concepts" credit="ritvikmath" />
+
+On the churn test months (4.9% churn), the notebook compares four models:
+
+| Model | ROC-AUC | Brier | Log loss | Mean predicted |
+|---|---|---|---|---|
+| Logistic regression | 0.776 | 0.0450 | 0.178 | 0.074 |
+| Logistic, class-weighted | 0.775 | 0.1725 | 0.504 | 0.354 |
+| Boosted trees | 0.772 | 0.0450 | 0.177 | 0.074 |
+| Class-weighted + isotonic | 0.775 | 0.0453 | 0.178 | 0.074 |
+
+The class-weighted model ranks as well as the others, but it predicts an average churn of 0.35, about seven times the real rate, and the Brier score and log loss expose it. Wrapping it in `CalibratedClassifierCV` with **isotonic regression** repairs them. The other standard calibrator, **Platt scaling**, fits a logistic curve to the scores: it needs less data but can only fix S-shaped distortions. Either way, the calibrator must be fitted on data the model did not train on.
+
+Notice that every model still predicts about 7.4% churn in a 4.9% period. Churn fell during the year, so probabilities that were calibrated on older months no longer are. Calibration is not a one-off check; monitor it.
+
+## Picking a metric to match the business cost
+
+Start from the decision the model drives, then choose:
+
+| Situation | Metric to report |
+|---|---|
+| Missing a positive is very costly (screening, safety) | Recall at an acceptable precision |
+| A false alarm is very costly (blocking cards, auto-bans) | Precision at an acceptable recall |
+| A team reviews a fixed number of cases | Precision@k |
+| You can put money on both errors | Expected cost at the chosen threshold |
+| Rare positives, comparing models | PR-AUC (average precision) |
+| Comparing ranking quality across datasets | ROC-AUC |
+| The probability itself is used | Log loss, Brier score, reliability curve |
+
+With more than two classes, compute each metric per class and then average. **Macro** averaging treats classes equally, **weighted** averaging weights them by size, and **micro** averaging pools all decisions, which for single-label problems equals accuracy. In the notebook, a plan classifier with 80 basic, 15 standard and 5 premium customers has per-class F1 of 0.93, 0.74 and 0.33: macro F1 is 0.67, micro 0.89. Only macro reveals that premium customers are handled badly.
+
+Offline metrics are a filter, not the final answer: a model that wins on ROC-AUC can lose an online test if the gain is in parts of the ranking nobody acts on, or if its calibration shifted. Lesson 2.7 covers metrics for rankings, and Module 23 covers online experiments.
+
+## Notebook
+
+The notebook computes the confusion-matrix metrics by hand, checks the meaning of ROC-AUC on random pairs, draws ROC and PR curves, shows PR-AUC falling with prevalence, compares F1 and F2 thresholds, calibrates a class-weighted model with isotonic regression, and averages F1 three ways over three classes.
+
+<OpenInColab notebook="notebooks/ml-fundamentals/classification-metrics.ipynb" />
+
+### Common mistakes
+
+- Swapping the denominators of precision and recall.
+- Comparing models by F1 at the default threshold.
+- Reporting only ROC-AUC for a rare-event problem.
+- Comparing PR-AUC across datasets with different base rates.
+- Assuming a high ROC-AUC means good probabilities.
+- Fitting a calibrator on the training data.
+- Reporting micro F1 as if it showed rare-class performance.
+
+## Interview questions
+
+<InterviewQA lesson="2-classification-metrics" />

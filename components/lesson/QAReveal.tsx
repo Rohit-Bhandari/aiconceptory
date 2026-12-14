@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { QAData, QAQuestion } from '@/lib/qa-schema';
 
 const TIER_LABEL: Record<QAQuestion['tier'], string> = {
@@ -17,6 +17,52 @@ const MONTHS = [
 function formatDate(iso: string): string {
   const [y, m, d] = iso.split('-').map(Number);
   return `${d} ${MONTHS[m - 1]} ${y}`;
+}
+
+/**
+ * Answers are plain text: blank lines separate paragraphs, lines starting with "- " form a bullet
+ * list, and ```fenced``` blocks are shown as code.
+ */
+export function AnswerBody({ text }: { text: string }) {
+  const out: ReactNode[] = [];
+  text.split(/(```[a-z]*\n[\s\S]*?```)/g).forEach((part, i) => {
+    const fence = part.match(/^```[a-z]*\n([\s\S]*?)\n?```$/);
+    if (fence) {
+      out.push(
+        <pre key={`code-${i}`} className="overflow-x-auto rounded-md border border-fd-border bg-fd-muted p-3 text-xs">
+          <code>{fence[1]}</code>
+        </pre>,
+      );
+      return;
+    }
+    part
+      .split(/\n\s*\n/)
+      .filter((block) => block.trim())
+      .forEach((block, j) => {
+        // Group consecutive lines into runs of plain text and runs of bullets, keeping their order.
+        const runs: { list: boolean; lines: string[] }[] = [];
+        for (const line of block.trim().split('\n')) {
+          const list = line.startsWith('- ');
+          const last = runs[runs.length - 1];
+          if (last && last.list === list) last.lines.push(list ? line.slice(2) : line);
+          else runs.push({ list, lines: [list ? line.slice(2) : line] });
+        }
+        runs.forEach((run, k) =>
+          out.push(
+            run.list ? (
+              <ul key={`${i}-${j}-${k}`} className="list-disc space-y-1 pl-5">
+                {run.lines.map((l, n) => (
+                  <li key={n}>{l}</li>
+                ))}
+              </ul>
+            ) : (
+              <p key={`${i}-${j}-${k}`}>{run.lines.join(' ')}</p>
+            ),
+          ),
+        );
+      });
+  });
+  return <>{out}</>;
 }
 
 function host(url: string): string {
@@ -60,9 +106,7 @@ function Item({ q }: { q: QAQuestion }) {
         {open ? (
           <>
           <p className="text-fd-muted-foreground">Tests: {q.tests}</p>
-          {q.answer.split(/\n\s*\n/).map((para, i) => (
-            <p key={i}>{para}</p>
-          ))}
+          <AnswerBody text={q.answer} />
           {q.followUps.length > 0 ? (
             <div>
               <p className="font-medium">Follow-up questions</p>

@@ -3,10 +3,110 @@ title: "Regression and ranking metrics"
 description: "Pick the right error metric for regression and ranking problems."
 id: "2-regression-ranking-metrics"
 number: "2.7"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 15
+minutes: 30
 difficulty: beginner
 topics: ["MAE, MSE, RMSE and R-squared","When to prefer one regression metric over another","MRR, MAP and NDCG for ranking","Worked ranking example"]
 ---
+
+Not every model answers yes or no. Some predict a number (a delivery time, next month's spend) and some order a list (search results, a feed, a call list for the retention team). Each needs its own metrics, and the choice quietly decides what the model learns to do well. By the end of this lesson you will be able to:
+
+- explain MAE, MSE, RMSE, R² and MAPE, and which prediction each one rewards,
+- choose a regression metric, and a matching training loss, for a given decision,
+- compute precision@k, MRR, MAP and NDCG, and say what user behaviour each one models,
+- see how the metric you choose changes which ranking looks best.
+
+## MAE, MSE, RMSE and R-squared
+
+For errors $e_i = y_i - \hat{y}_i$:
+
+- **MAE** (mean absolute error) $= \frac{1}{n}\sum |e_i|$. In the target's units and easy to explain: "off by 8 logins on average".
+- **MSE** (mean squared error) $= \frac{1}{n}\sum e_i^2$. Squaring makes large errors count far more. It is smooth, so it is the default training loss, but its units are squared.
+- **RMSE** $= \sqrt{\text{MSE}}$, back in the target's units. RMSE is always at least MAE; a big gap between them means a few large errors.
+- **R²** $= 1 - \frac{\sum e_i^2}{\sum (y_i - \bar{y})^2}$ compares the model with always predicting the mean. 1 is perfect, 0 is no better than the mean, and on new data it can be negative.
+- **MAPE** (mean absolute percentage error) $= \frac{1}{n}\sum |e_i| / |y_i|$. Easy for stakeholders, but it breaks when true values are zero or tiny.
+
+Each metric rewards a different prediction. The single constant that minimises MAE is the **median** of the target; the one that minimises MSE is the **mean**. The notebook predicts next month's app logins for each customer, a skewed count with mean 18 and median 13, and shows this directly:
+
+| Prediction | MAE | RMSE | R² |
+|---|---|---|---|
+| Constant: training mean | 10.99 | 17.33 | −0.01 |
+| Constant: training median | 10.67 | 18.30 | −0.12 |
+| Boosted trees, squared-error loss | 8.41 | 13.75 | 0.37 |
+| Boosted trees, absolute-error loss | 8.20 | 13.79 | 0.36 |
+| Boosted trees, Poisson loss | 8.41 | 13.71 | 0.37 |
+
+The median wins on MAE and the mean wins on RMSE. The same holds for models: training with absolute error gives the best MAE, while the squared-error model beats it on RMSE. **Train with the loss that matches the metric you will be judged on.** The Poisson loss, made for non-negative counts, does best on RMSE here.
+
+Two more lessons from the notebook. A model trained by mistake on doubled labels scores **R² = −1.28**: worse than predicting the test mean, which R² makes obvious. And the R² of even a good model here is only 0.37, because next month's logins are noisy; a low R² does not mean the model is useless if its errors are small enough for the decision.
+
+## When to prefer one regression metric over another
+
+**Outliers.** The notebook adds 300 logins to 1% of the test targets (as if bots or a logging bug). RMSE more than doubles, from 13.8 to 33.2; MAE rises from 8.4 to 11.3. Use RMSE when big misses are disproportionately bad, such as a delivery two hours late. Use MAE when every unit of error costs about the same, or when extremes are junk you do not want to dominate.
+
+**Zeros and percentages.** On customers with at least one login, MAPE is 74%. Include the 0.7% of customers with zero logins and MAPE becomes 2.5 × 10¹⁴, a meaningless number. MAPE also punishes over-forecasts more than under-forecasts, so models tuned on it learn to forecast low. If stakeholders want a percentage, **WAPE** (total absolute error divided by total actual) is safer; to compare series of very different sizes, **MASE** scales the error by that of a naive forecast.
+
+**Quantiles.** If you promise a delivery time and want 90% of deliveries on time, you need the 90th percentile, not the mean or median. **Quantile (pinball) loss** trains for that directly; evaluate it by the share of deliveries later than predicted.
+
+| Decision | Metric | Training loss |
+|---|---|---|
+| Each unit of error costs the same | MAE | Absolute error |
+| Big misses are much worse | RMSE | Squared error |
+| Totals and budgets must add up | RMSE, bias of the total | Squared error, Poisson, Tweedie |
+| Errors matter relative to size | WAPE, RMSLE | Squared error on log(1 + y) |
+| A promise kept q% of the time | Share above the prediction, pinball loss | Quantile loss |
+| Explaining variance to a stakeholder | R², next to MAE or RMSE | Any |
+
+## MRR, MAP and NDCG for ranking
+
+A ranking is judged by where the relevant items land. The simplest metrics treat each item as relevant or not:
+
+- **Precision@k**: the share of the top k that is relevant.
+- **Recall@k**: the share of all relevant items found in the top k. The standard check for a retrieval stage, whose job is not to miss anything.
+- **Reciprocal rank**: 1 / position of the first relevant item. Averaged over queries it is **MRR**, which models a user who needs one good answer.
+- **Average precision**: the mean of precision@i over the positions i of the relevant items. Averaged over queries it is **MAP**, which rewards putting every relevant item high.
+
+When relevance is graded (0 = irrelevant to 3 = perfect), use **NDCG**. Each item contributes a gain (its grade), divided by a discount that grows with position, $\log_2(\text{position} + 1)$, so the top of the list counts most. Summing over the top k gives **DCG@k**. Dividing by the DCG of the ideal order gives **NDCG@k**, between 0 and 1, so queries with many or few relevant items can be averaged fairly. ritvikmath builds it up from a three-item example.
+
+<VideoEmbed id="BvRMAgx0mvA" title="nDCG: the evaluation metric you've (probably) never heard of" credit="ritvikmath" />
+
+The video uses the **exponential gain** $2^{\text{rel}} - 1$, common in search research, which rewards top-grade items much more. scikit-learn's `ndcg_score` and the calculator below use the **linear gain** (the grade itself). Both are valid; always say which one you use, because the numbers differ.
+
+## Worked ranking example
+
+Eight results for one query, in the order the system shows them, with grades from 0 to 3. Move items up and down, change their grades, or change the cut-off k. Start by clicking **Ideal order**, then **Best item last**: the item with grade 3 moving from position 1 to position 8 costs a lot of NDCG, because position 1 has a discount of 1.00 and position 8 only 0.32.
+
+<RankingCalculator />
+
+The starting list gives NDCG@5 = 0.699 and average precision 0.808, the same as scikit-learn's `ndcg_score` and `average_precision_score`, which the notebook checks.
+
+**Which metric you choose changes which ranking wins.** In the notebook, the retention team calls the top 100 customers each month. Ranking by churn risk alone finds more churners, but ranking by risk × monthly charge puts high-value churners first. With value-based grades (premium churner 3, standard 2, basic 1), the two metrics disagree:
+
+| Ranking | Precision@100 | Average precision | NDCG@100 |
+|---|---|---|---|
+| By churn risk | 0.243 | 0.189 | 0.226 |
+| By risk × monthly charge | 0.160 | 0.143 | 0.265 |
+
+Neither is wrong. If the goal is saving the most customers, precision@100 is the honest metric; if it is saving the most revenue, the graded NDCG is. Agree on the metric before comparing models. Module 4 covers how recommenders are evaluated, and Module 23 covers search ranking, click labels and position bias.
+
+## Notebook
+
+The notebook trains three boosted-tree regressors with different losses, shows outliers moving RMSE and zeros breaking MAPE, produces a negative R², writes precision@k, reciprocal rank, average precision and NDCG from scratch and checks them against scikit-learn, and compares two ways of ranking a retention list.
+
+<OpenInColab notebook="notebooks/ml-fundamentals/regression-ranking-metrics.ipynb" />
+
+### Common mistakes
+
+- Reporting MSE in squared units to stakeholders.
+- Training on squared error and then being judged on MAE (or the reverse).
+- Using MAPE on data with zeros or tiny values.
+- Saying R² cannot be negative.
+- Comparing raw DCG across queries.
+- Not saying which NDCG gain, cut-off and tie rule you used.
+- Using one ranking metric for both the retrieval and the ranking stage.
+
+## Interview questions
+
+<InterviewQA lesson="2-regression-ranking-metrics" />
