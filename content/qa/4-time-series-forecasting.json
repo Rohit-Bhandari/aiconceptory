@@ -1,0 +1,387 @@
+{
+  "lesson": "4-time-series-forecasting",
+  "researched": "2026-12-14",
+  "questions": [
+    {
+      "id": "trend-seasonality-stationarity",
+      "tier": "must",
+      "question": "What are trend, seasonality and stationarity? How do you test for stationarity, and how do you make a series stationary?",
+      "tests": "Describing a series and the assumption behind classical models.",
+      "answer": "- **Trend**: long-run increase or decrease in level.\n- **Seasonality**: patterns with a fixed, known period (daily, weekly, yearly); there can be several. **Cycles** are rises and falls without a fixed period, such as business cycles.\n- **Remainder**: noise and one-off events. Decomposition (classical or **STL**) separates these parts; if seasonal swings grow with the level, the parts multiply, and a log transform makes them add.\n\n**Stationarity**: the series' statistical behaviour (mean, variance, autocorrelation) does not depend on time. Weak stationarity requires constant mean and variance, and autocorrelation that depends only on the lag. ARMA and ARIMA models assume it after transformation.\n\n**Testing:**\n- Look: plots, rolling mean and variance, the autocorrelation function (slow decay suggests non-stationarity).\n- **ADF (augmented Dickey-Fuller)**: null hypothesis = unit root (non-stationary); a small p-value suggests stationarity.\n- **KPSS**: null = stationary; use both, since they answer opposite questions.\n\n**Making it stationary:**\n- **Differencing** (yₜ − yₜ₋₁) removes a stochastic trend; **seasonal differencing** (yₜ − yₜ₋ₘ) removes seasonality.\n- **Log or Box-Cox** transforms stabilise variance that grows with the level.\n- Detrending by regression for deterministic trends.\n\nIn this lesson's notebook, daily bike rentals give an ADF p-value of 0.34, and their day-to-day differences give about 10⁻²¹. Tree models do not need stationarity, but they cannot extrapolate beyond the target values they trained on, so trends still need handling.",
+      "followUps": [
+        "What is the difference between a deterministic and a stochastic trend?",
+        "How do you choose the number of differences?",
+        "Why might ADF and KPSS disagree?"
+      ],
+      "mistakes": [
+        "Mixing up the null hypotheses of ADF and KPSS.",
+        "Differencing a series that is already stationary.",
+        "Thinking gradient boosting removes the need to handle trends."
+      ],
+      "reported": [],
+      "sources": [
+        "https://otexts.com/fpp3/arima.html#sec-stationarity",
+        "https://www.statsmodels.org/stable/generated/statsmodels.tsa.stattools.adfuller.html",
+        "https://prachub.com/interview-questions/how-do-you-check-for-stationarity-in-a-time-series-both-visually-and-statistically"
+      ]
+    },
+    {
+      "id": "time-series-cv",
+      "tier": "must",
+      "question": "Why is ordinary k-fold cross-validation wrong for time series? How do you backtest a forecasting model?",
+      "tests": "Validation that respects time.",
+      "answer": "Shuffled k-fold trains on data from both before and after each test point. Neighbouring time points are strongly correlated, so the model effectively interpolates instead of forecasting, and it learns the level and events of the future. Scores come out far too optimistic. In this lesson's notebook, shuffled 5-fold rates a gradient-boosting forecaster at MAE 31, while forward folds give 52.\n\n**Backtesting (time-series cross-validation, rolling-origin evaluation):**\n- Choose several **forecast origins**. For each: train on data up to the origin, forecast the next **horizon**, record the error. Average across origins, and look at the spread.\n- **Expanding window**: train on all history (more data). **Sliding window**: only the most recent stretch (adapts when old data stops being relevant).\n- Match production: the same horizon, forecast time and refit frequency.\n- Add a **gap** between training and test when data arrives with delay or when features use recent windows. scikit-learn's `TimeSeriesSplit(n_splits, test_size, gap, max_train_size)` covers these.\n- Tune hyperparameters **inside** the backtest, with the final test period untouched.\n\nAlso check per-fold errors: one bad fold (a holiday season, an outage) tells you more than the average.",
+      "followUps": [
+        "When is a gap needed?",
+        "How do you choose the number of folds and the horizon?",
+        "Can you ever use k-fold for time series?"
+      ],
+      "mistakes": [
+        "Random splits on time-ordered data.",
+        "Tuning on the final test period.",
+        "Testing at a horizon different from production."
+      ],
+      "reported": [
+        {
+          "company": "Thumbtack",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/forecast-response-rate-trends-with-backtesting"
+        },
+        {
+          "company": "Voleon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/audit-and-extend-a-time-series-ml-pipeline"
+        }
+      ],
+      "sources": [
+        "https://otexts.com/fpp3/toolbox.html#sec-tscv",
+        "https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html",
+        "https://prachub.com/interview-questions/why-is-k-fold-cross-validation-inappropriate-for-time-series-and-what-are-the-risks-of-data-leakage-in-time-series"
+      ]
+    },
+    {
+      "id": "baselines-metrics",
+      "tier": "must",
+      "question": "Which baselines and error metrics would you use for a forecast? What is wrong with MAPE?",
+      "tests": "Honest comparison and metric choice.",
+      "answer": "**Baselines** every model must beat:\n- **Naive**: the last value.\n- **Seasonal naive**: the value one season ago (same hour yesterday, same day last week).\n- **Mean** or **drift** (a line from first to last point).\nThey are often hard to beat at short horizons and show how much a complex model really adds.\n\n**Metrics:**\n- **MAE**: average absolute error in the series' units; robust, easy to explain; the median minimises it.\n- **RMSE**: penalises large errors more; the mean minimises it.\n- **MAPE**: average of |error| / |actual|. Problems: infinite or huge when actuals are zero or near zero; asymmetric (over-forecasts at low values are punished far more than under-forecasts); averaging over series lets small series dominate.\n- **sMAPE**: tries to fix the asymmetry but has its own instabilities near zero.\n- **WAPE** (Σ|error| / Σ|actual|): copes with zeros; weights by volume.\n- **MASE** (Hyndman and Koehler, 2006): MAE divided by the in-sample MAE of a naive or seasonal naive forecast. Scale-free, defined with zeros; below 1 means better than the naive method was in training.\n- **Pinball (quantile) loss** and **CRPS** for probabilistic forecasts.\n\nChoose by decision: if under-forecasting costs more (stockouts), evaluate the quantile you will act on. In this lesson's notebook MAPE is infinite because some hours have zero bike rentals, so MAE, WAPE and MASE are reported.",
+      "followUps": [
+        "Which point forecast minimises MAE, and which minimises RMSE?",
+        "How would you compare accuracy across 10,000 products of very different volume?",
+        "Why can MAPE push forecasts down?"
+      ],
+      "mistakes": [
+        "Using MAPE with zeros in the data.",
+        "Skipping the seasonal-naive baseline.",
+        "Choosing the metric without asking what the forecast is used for."
+      ],
+      "reported": [],
+      "sources": [
+        "https://robjhyndman.com/papers/mase.pdf",
+        "https://otexts.com/fpp3/toolbox.html#sec-accuracy",
+        "https://prachub.com/interview-questions/how-do-you-choose-between-scale-dependent-percentage-and-scaled-error-metrics-for-time-series-of-different-scales"
+      ]
+    },
+    {
+      "id": "lag-features-leakage",
+      "tier": "must",
+      "question": "How do you turn forecasting into a supervised learning problem with lag and rolling features, without leaking the future?",
+      "tests": "Feature engineering for forecasting and its main trap.",
+      "answer": "Each row is a **forecast origin** plus a target time; the label is the value at the target time. Features may use only what is known at the origin.\n\n**Features:**\n- **Lags**: value h, h+1, 2×season ago… where h is the horizon. For a day-ahead hourly forecast made at midnight, the freshest valid lag is 24 hours.\n- **Rolling statistics** (mean, max, standard deviation over a window), computed **after shifting** by the horizon: `y.shift(24).rolling(24).mean()`, never `y.rolling(24).mean()`.\n- **Calendar**: hour, weekday, month, holiday flags, days to events, a time index for trend; cyclical encodings for linear models.\n- **Known-future covariates**: planned prices, promotions, schedules.\n- **Past-only covariates** (weather, traffic): use their forecasts at prediction time, not their actuals.\n- **Static features** for global models: store size, product category.\n\n**Common leaks:** rolling windows that include the target (a centred mean cut the notebook's backtest error from 52 to 17, an error the model would never reach in production); lags shorter than the horizon; scaling or target encoding fitted on the whole series; actual future weather; data that arrives late in production but is \"on time\" in history (use point-in-time joins).\n\n**Model**: gradient-boosted trees (LightGBM, XGBoost, scikit-learn's HistGradientBoosting) are the default for tabular lag features; one global model across many series works well.",
+      "followUps": [
+        "How would features differ for a 1-hour versus 7-day horizon?",
+        "What is a point-in-time join?",
+        "Why can trees struggle with a strong trend?"
+      ],
+      "mistakes": [
+        "Rolling features without shifting.",
+        "Lags shorter than the forecast horizon.",
+        "Training on actual covariates you will only have as forecasts."
+      ],
+      "reported": [
+        {
+          "company": "Nykaa",
+          "year": 2026,
+          "source": "https://leetcode.com/discuss/post/8146616/nykaa-mls2-data-scientist-2-interview-ex-3g5b/"
+        },
+        {
+          "company": "Roblox",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-leakage-free-predictive-maintenance-pipeline"
+        },
+        {
+          "company": "Jain Global",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-and-debug-a-point-in-time-backtest-data-pipeline"
+        }
+      ],
+      "sources": [
+        "https://scikit-learn.org/stable/auto_examples/applications/plot_cyclical_feature_engineering.html",
+        "https://leetcode.com/discuss/post/8146616/nykaa-mls2-data-scientist-2-interview-ex-3g5b/",
+        "https://prachub.com/interview-questions/how-would-you-engineer-lag-rolling-window-and-seasonal-decomposition-features-for-a-time-series-model"
+      ]
+    },
+    {
+      "id": "model-choice",
+      "tier": "often",
+      "question": "ARIMA or exponential smoothing, gradient boosting, deep learning, or a time-series foundation model: how do you choose?",
+      "tests": "Matching the method to the data and the constraints.",
+      "answer": "- **Exponential smoothing (ETS), ARIMA, Theta**: one model per series; capture level, trend and seasonality with few parameters; fast, interpretable, good prediction intervals; strong for a modest number of series with clear structure and short history. Limited with many external features and complex multiple seasonality.\n- **Gradient boosting on lag features**: one **global** model across many related series; uses rich covariates (price, promotions, weather forecasts, holidays); the workhorse in practice; LightGBM-based solutions dominated the M5 competition on Walmart sales. Needs careful feature timing and cannot extrapolate trends unaided.\n- **Deep learning** (N-BEATS, N-HiTS, DeepAR, temporal fusion transformers): large collections of series, probabilistic outputs, multi-horizon; more data, tuning and compute.\n- **Time-series foundation models** (Amazon's Chronos-2, Google's TimesFM, Mistral's Timestral): pretrained on huge collections and forecast zero-shot; in late 2026 they top public benchmarks such as GIFT-Eval. Great as a quick strong baseline and for new or short series, but check on your data, cost and latency, and whether they accept your covariates.\n\n**How to decide**: start with naive and seasonal-naive baselines, add ETS or ARIMA and a gradient-boosting model, add a foundation model as a candidate, and compare them in the **same backtest** on the metric that matches the decision. Also weigh interpretability, maintenance and how many series you must run.",
+      "followUps": [
+        "Why do global models help series with short histories?",
+        "When would you still pick ARIMA?",
+        "How would you test a foundation model fairly against your model?"
+      ],
+      "mistakes": [
+        "Choosing deep learning without beating simple baselines.",
+        "Trusting a benchmark average over your own backtest.",
+        "Ignoring how many series and how often you must forecast."
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/choose-models-for-imbalanced-data-and-time-series-forecasting"
+        },
+        {
+          "company": "Jane Street",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/build-a-time-series-forecasting-model"
+        }
+      ],
+      "sources": [
+        "https://doi.org/10.1016/j.ijforecast.2021.11.013",
+        "https://otexts.com/fpp3/",
+        "https://arxiv.org/abs/2510.15821",
+        "https://huggingface.co/spaces/Salesforce/GIFT-Eval"
+      ]
+    },
+    {
+      "id": "multi-step",
+      "tier": "often",
+      "question": "How do you forecast many steps ahead? Compare recursive, direct and multi-output strategies.",
+      "tests": "Multi-horizon forecasting strategies.",
+      "answer": "- **Recursive (iterated)**: train a one-step model; to forecast h steps, predict step 1, feed it back as a lag, predict step 2, and so on. One model, uses the most recent values, but errors **accumulate** because later steps depend on earlier predictions, and the model was trained on true lags, not its own predictions.\n- **Direct**: train a separate model per horizon (or one model with features at least h steps old). No error feeding and each model is optimised for its horizon; more models, ignores recent values for long horizons, and forecasts across horizons may be inconsistent.\n- **Direct-recursive hybrids**: a model per horizon that also uses earlier horizons' predictions.\n- **Multi-output (MIMO)**: one model predicts the whole horizon vector at once; preserves dependencies between steps; common in neural forecasters.\n\nWhich works best depends on the data; Taieb and colleagues (2012) compared these strategies and found no single winner, so compare them in the backtest. Key detail: evaluate exactly as you will deploy. In this lesson's notebook, a one-step model scored with true recent values looks twice as accurate (MAE 29.8) as the real day-ahead forecasts (recursive 57.6, direct 59.5).",
+      "followUps": [
+        "Why do recursive forecasts drift?",
+        "How do you keep direct forecasts consistent across horizons?",
+        "Which would you use for a 24-hour hourly forecast?"
+      ],
+      "mistakes": [
+        "Evaluating a one-step model as if it were a multi-step forecast.",
+        "Ignoring error accumulation in recursive forecasts.",
+        "Assuming one strategy always wins."
+      ],
+      "reported": [],
+      "sources": [
+        "https://arxiv.org/abs/1108.3259",
+        "https://otexts.com/fpp3/toolbox.html#sec-tscv",
+        "https://scikit-learn.org/stable/auto_examples/applications/plot_cyclical_feature_engineering.html"
+      ]
+    },
+    {
+      "id": "prediction-intervals",
+      "tier": "often",
+      "question": "How do you produce and check prediction intervals for a forecast? How would you forecast stock levels when stockouts and waste have different costs?",
+      "tests": "Probabilistic forecasting tied to a decision.",
+      "answer": "**Producing intervals:**\n- **Model-based**: ETS and ARIMA give analytic intervals (assume correct model and normal errors).\n- **Quantile regression**: train models on the **pinball loss** for each quantile (for example 10th and 90th for an 80% interval); gradient boosting supports this directly.\n- **Simulation / bootstrapped residuals**: sample future paths by adding resampled errors.\n- **Conformal prediction**: take errors on recent held-out data and widen intervals so the right share falls inside; conformalised quantile regression (Romano and colleagues, 2019) combines both.\n- **Probabilistic models**: DeepAR, foundation models that output quantiles.\n\n**Checking:** in backtests, measure **coverage** (share of actuals inside the 80% interval should be about 80%) and **width**, overall and by segment; score full distributions with pinball loss or CRPS. In this lesson's notebook a quantile model's 80% interval covered only 62% of a busier test period; conformal widening raised coverage to 76%.\n\n**Decisions with asymmetric costs** (newsvendor problem): if each unit short costs cᵤ and each unit wasted costs cₒ, the best stock level is the quantile cᵤ / (cᵤ + cₒ) of the demand distribution, for example the 80th percentile when a stockout costs four times as much as waste. Note that sales are **censored** by stock: when you sell out, true demand is unknown, so treat those days carefully.",
+      "followUps": [
+        "Why do intervals under-cover after a shift in demand?",
+        "Derive the newsvendor quantile.",
+        "How do censored sales bias a demand model?"
+      ],
+      "mistakes": [
+        "Reporting only point forecasts for stocking decisions.",
+        "Never checking interval coverage in backtests.",
+        "Training on sales as if they were demand when stock ran out."
+      ],
+      "reported": [
+        {
+          "company": "C3 AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/forecast-food-stocking-needs-under-waste-and-stockout-costs"
+        }
+      ],
+      "sources": [
+        "https://scikit-learn.org/stable/auto_examples/ensemble/plot_gradient_boosting_quantile.html",
+        "https://arxiv.org/abs/1905.03222",
+        "https://otexts.com/fpp3/toolbox.html#prediction-intervals"
+      ]
+    },
+    {
+      "id": "cold-start-forecast",
+      "tier": "often",
+      "question": "How would you forecast demand for a new product, store or site with little or no history?",
+      "tests": "Forecasting without history.",
+      "answer": "- **Global models**: one model trained across many series with static features (category, price band, store size, location, launch season) can forecast a new series from its features plus whatever history exists. This is the main advantage of global gradient-boosting and neural models over per-series ARIMA.\n- **Analogues**: find similar past launches (same category, similar price, similar store) and use their launch curves, scaled by expected size. Clustering on early sales shapes helps.\n- **Hierarchy**: forecast at a level with history (category, region) and allocate down using expected shares.\n- **Foundation models**: zero-shot forecasts from a short history are a reasonable starting point; check them in backtests on past launches.\n- **Judgement and plans**: marketing plans, pre-orders and capacity constraints as inputs or adjustments.\n\n**Update fast**: as the first days arrive, weight the new series' own data more (Bayesian updating or simply retraining often), and widen intervals while history is short. Evaluate the approach by backtesting on **past launches**, treating each as new at its launch date.",
+      "followUps": [
+        "How would you evaluate a cold-start forecasting method?",
+        "What static features would you use for a new store?",
+        "When does a new site's own data start to dominate?"
+      ],
+      "mistakes": [
+        "Using a per-series model that needs long history.",
+        "Not widening intervals for new series.",
+        "Evaluating on old series instead of past launches."
+      ],
+      "reported": [
+        {
+          "company": "Nykaa",
+          "year": 2026,
+          "source": "https://leetcode.com/discuss/post/8146616/nykaa-mls2-data-scientist-2-interview-ex-3g5b/"
+        },
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/forecast-storage-demand-across-100-data-centers"
+        }
+      ],
+      "sources": [
+        "https://doi.org/10.1016/j.ijforecast.2021.11.013",
+        "https://arxiv.org/abs/2510.15821",
+        "https://leetcode.com/discuss/post/8146616/nykaa-mls2-data-scientist-2-interview-ex-3g5b/"
+      ]
+    },
+    {
+      "id": "exogenous-variables",
+      "tier": "often",
+      "question": "How do you use external variables such as weather, prices, promotions and holidays in a forecast? What is the difference between covariates known in advance and covariates only observed?",
+      "tests": "Covariates and their timing.",
+      "answer": "- **Known in advance** (future-known): calendar, holidays, planned prices and promotions, scheduled events, store opening hours. Their future values are certain or decided, so use them directly for every horizon.\n- **Observed only up to now** (past-only): weather, traffic, competitor prices, macro data. For the future you have at best **forecasts** of them, with their own errors, or only their past values as lags.\n- **Static**: store size, product category, location.\n\n**Rules:**\n- Train with the inputs you will have at prediction time: if production uses a weather forecast, train on historical weather forecasts (or add matching noise), not on actual weather. In this lesson's notebook, adding actual future weather improved the backtest MAE from 59.5 to 52.4, a gain the model cannot deliver in production.\n- Encode events well: days before and after holidays, promotion depth and type, overlapping events.\n- Beware **causality vs correlation** for decisions: if you will use the model to choose prices, you need the effect of price, which observational data may confound (promotions run when demand is high).\n- Dynamic regression (regression with ARIMA errors) is the classical way; gradient boosting and models such as Chronos-2 accept covariates directly.",
+      "followUps": [
+        "How would you build a model that uses weather forecasts for a 7-day horizon?",
+        "Why might the coefficient on price have the wrong sign?",
+        "How do you encode overlapping promotions?"
+      ],
+      "mistakes": [
+        "Training on actual values of covariates you will only have as forecasts.",
+        "Treating promotions as random when they were planned for busy periods.",
+        "Ignoring days around holidays."
+      ],
+      "reported": [
+        {
+          "company": "Two Sigma",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/predict-citi-bike-demand-at-a-specific-nyc-station"
+        },
+        {
+          "company": "Two Sigma",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-would-you-forecast-bike-demand"
+        }
+      ],
+      "sources": [
+        "https://otexts.com/fpp3/dynamic-regression.html",
+        "https://scikit-learn.org/stable/auto_examples/applications/plot_cyclical_feature_engineering.html",
+        "https://arxiv.org/abs/2510.15821"
+      ]
+    },
+    {
+      "id": "hierarchical",
+      "tier": "senior",
+      "question": "You must forecast daily volume for every country and industry segment, and the forecasts must add up to the global total. How would you do it?",
+      "tests": "Hierarchical and grouped forecasting with reconciliation.",
+      "answer": "Forecasting every level independently gives numbers that do not add up (the countries' sum differs from the global forecast), which breaks planning.\n\n**Approaches:**\n- **Bottom-up**: forecast the lowest level (country × segment) and sum. Keeps detail, but bottom series are noisy and sparse.\n- **Top-down**: forecast the total and split by historical or forecast proportions. Stable totals, but loses bottom-level dynamics.\n- **Middle-out**: forecast an intermediate level, sum up and split down.\n- **Optimal reconciliation (MinT)**: forecast every level with any model, then adjust all forecasts together so they add up, using the forecast error covariance (Wickramasuriya, Athanasopoulos and Hyndman, 2019). Usually more accurate than any single-level approach and keeps coherence.\n\n**Design details:**\n- Define the hierarchy (geography) and groupings (industry), which can cross; the summing matrix encodes both.\n- Global models across the bottom series with features for country and segment help sparse series.\n- Probabilistic coherence: intervals should also add up (sample paths reconciled).\n- Evaluate at every level with scale-free metrics (MASE), weighted by business importance, in a rolling backtest.\n- Handle new countries or segments (cold start), currency effects and outliers (large one-off transactions).",
+      "followUps": [
+        "Why does reconciliation often improve accuracy?",
+        "How would you handle a segment with mostly zeros?",
+        "How do you reconcile prediction intervals?"
+      ],
+      "mistakes": [
+        "Forecasting levels independently and ignoring that they do not add up.",
+        "Only knowing bottom-up.",
+        "Evaluating only the total."
+      ],
+      "reported": [
+        {
+          "company": "Stripe",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-hierarchical-forecast-for-transactions"
+        },
+        {
+          "company": "Freddie Mac",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-hierarchical-mf-delinquency-forecasting-system"
+        }
+      ],
+      "sources": [
+        "https://otexts.com/fpp3/hierarchical-forecasting.html",
+        "https://robjhyndman.com/papers/mint.pdf",
+        "https://doi.org/10.1016/j.ijforecast.2021.11.013"
+      ]
+    },
+    {
+      "id": "design-forecasting-system",
+      "tier": "senior",
+      "question": "Design a demand-forecasting system at scale, for example storage demand for 100 data centres or ride requests per area every minute.",
+      "tests": "End-to-end forecasting system design.",
+      "answer": "**1. Clarify the decision**: what is bought, staffed or priced with the forecast, the **horizon** (next minute versus next quarter), granularity (per area, per site), update frequency, latency, and the cost of under- versus over-forecasting.\n\n**2. Data**: history per series, calendar, known-future plans (launches, migrations, price changes), external signals (weather, events), with **point-in-time** storage so backtests see only what was known.\n\n**3. Baselines then models**: seasonal naive; ETS or ARIMA per series where series are few and long; a **global gradient-boosting model** with lags, rolling statistics, calendar and static features across all series; foundation models as candidates. For minute-level ride demand, recent lags and real-time features dominate; for quarterly capacity, trend, growth plans and scenario analysis do.\n\n**4. Probabilistic output**: quantiles tied to the decision (capacity at the 95th percentile, drivers at a cost-based quantile); calibrate with conformal methods.\n\n**5. Backtesting**: rolling-origin evaluation at the production horizon, per series and aggregated, with MASE or WAPE and pinball loss; separate evaluation for new sites.\n\n**6. Hierarchy and coherence**: reconcile site, region and global forecasts.\n\n**7. Serving and operations**: scheduled batch jobs for long horizons, a streaming feature pipeline for minute-level forecasts; monitoring of errors, coverage and input drift; retraining cadence; fallbacks (seasonal naive) when inputs are missing; human overrides with audit logs.\n\n**8. Cold start**: new data centres or areas forecast from similar ones plus planned capacity.",
+      "followUps": [
+        "How does the design change between a 1-minute and a 90-day horizon?",
+        "What fallback would you serve if the feature pipeline fails?",
+        "How would you include planned migrations in a storage forecast?"
+      ],
+      "mistakes": [
+        "Not asking what decision the forecast drives.",
+        "No baselines or backtest.",
+        "Point forecasts only for capacity decisions."
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/forecast-storage-demand-across-100-data-centers"
+        },
+        {
+          "company": "Lyft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/forecast-next-minute-ride-requests-per-geohash-at-each-price-multiplier"
+        },
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-robust-traffic-forecasting-pipeline"
+        }
+      ],
+      "sources": [
+        "https://doi.org/10.1016/j.ijforecast.2021.11.013",
+        "https://otexts.com/fpp3/toolbox.html#sec-tscv",
+        "https://scikit-learn.org/stable/auto_examples/applications/plot_cyclical_feature_engineering.html"
+      ]
+    },
+    {
+      "id": "drift-structural-breaks",
+      "tier": "senior",
+      "question": "A forecast was accurate for a year, then a shock (a pandemic, an outage, a new pricing policy) broke it. How do you detect drift, handle structural breaks and decide when to retrain?",
+      "tests": "Operating forecasts over time.",
+      "answer": "**Detect:**\n- Monitor forecast error against baselines on a rolling basis (MAE, MASE, bias = mean signed error), and interval coverage. Alert when error or bias exceeds thresholds for several periods, not one.\n- Monitor inputs: distribution shifts in features, missing or late data.\n- Statistical change-point detection (CUSUM, Bayesian change points) on residuals or the series.\n\n**Handle the break:**\n- **Mark it**: flag the shock period as an event feature, or exclude it from training if it will not recur.\n- **Re-weight recent data** (sliding windows, exponential decay) or retrain more often so the model adapts to the new level.\n- **Model the new regime**: add features that explain it (new price levels, policy flags); for permanent level shifts, intervention variables in classical models.\n- **Widen intervals** and lean on human judgement and scenarios while data is scarce.\n- Keep a **fallback** (seasonal naive on recent weeks) ready.\n\n**Retraining policy**: scheduled (daily or weekly) plus triggered by monitoring; validate every new model in a backtest that includes the recent period before promoting it (champion vs challenger). Also evaluate whether a paid or vendor forecast still adds value over simple transparent baselines.",
+      "followUps": [
+        "How do you tell a temporary shock from a permanent level shift?",
+        "Would you drop 2020 from training data?",
+        "How would you show a vendor forecast is worth paying for?"
+      ],
+      "mistakes": [
+        "Retraining blindly on the shock period.",
+        "Monitoring only the point error, not bias or coverage.",
+        "No fallback forecast."
+      ],
+      "reported": [
+        {
+          "company": "Weiss Asset Management",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/evaluate-and-monitor-a-paid-electricity-price-forecast"
+        },
+        {
+          "company": "Voleon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/audit-and-extend-a-time-series-ml-pipeline"
+        }
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/how-do-you-detect-concept-drift-in-a-time-series",
+        "https://otexts.com/fpp3/",
+        "https://doi.org/10.1016/j.ijforecast.2021.11.013"
+      ]
+    }
+  ]
+}

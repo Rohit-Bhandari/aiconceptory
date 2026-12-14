@@ -1,0 +1,391 @@
+{
+  "lesson": "4-recommender-systems",
+  "researched": "2026-12-14",
+  "questions": [
+    {
+      "id": "content-vs-collaborative",
+      "tier": "must",
+      "question": "Explain content-based filtering and collaborative filtering, including user-based and item-based methods. When would you use each?",
+      "tests": "The two families of recommenders and their trade-offs.",
+      "answer": "**Content-based filtering** describes items by their features (genre, text, category, price, creator) and recommends items similar to what the person liked, often by building a profile of the person in the same feature space.\n- Works for brand-new items the moment their features exist, and recommendations are easy to explain.\n- Limited to \"more of the same\", and only as good as the features.\n\n**Collaborative filtering** ignores what items are and uses everyone's behaviour: people who behaved alike before will behave alike again.\n- **User-based**: find people similar to this person (cosine or Pearson similarity over their interaction vectors) and recommend what they liked.\n- **Item-based**: find items similar to the ones this person chose, where two items are similar if the same people chose both, for example cosine similarity = (people who chose both) / √(nᵢ · nⱼ). Amazon described this in 2003. Item similarities change slowly, can be precomputed, scale well and give explanations such as \"because you bought X\". It is usually preferred over user-based.\n- **Model-based**: matrix factorisation and neural models learn latent vectors for people and items.\n- Finds non-obvious connections, but suffers from cold start (no interactions, no signal), sparsity, and popularity bias.\n\n**In practice** systems are hybrid: collaborative signals where there is history, content features for new items and people, all fed into one ranking model. In this lesson's notebook, item-to-item similarity alone reaches recall@10 of 0.117 on MovieLens, against 0.073 for recommending the most popular films.",
+      "followUps": [
+        "How would you compute item-item similarity for 100 million items?",
+        "Why is item-based usually more stable than user-based?",
+        "When would association rules be enough?"
+      ],
+      "mistakes": [
+        "Saying collaborative filtering needs item features.",
+        "Forgetting the cold-start weakness of collaborative filtering.",
+        "Ignoring that real systems combine both."
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-collaborative-filtering-approaches"
+        },
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/employ-collaborative-filtering-for-personalized-recommendation-lists"
+        }
+      ],
+      "sources": [
+        "https://www.cs.umd.edu/~samir/498/Amazon-Recommendations.pdf",
+        "https://developers.google.com/machine-learning/recommendation",
+        "https://prachub.com/interview-questions/how-does-item-based-or-user-based-nearest-neighbor-recommendation-work"
+      ]
+    },
+    {
+      "id": "matrix-factorisation",
+      "tier": "must",
+      "question": "How does matrix factorisation work for recommendations? Write the objective, and compare training with ALS and with SGD.",
+      "tests": "The core latent-factor model.",
+      "answer": "Give each person u a vector pᵤ and each item i a vector qᵢ of k latent factors. With the global mean μ and biases bᵤ (generous raters) and bᵢ (well-liked items), the predicted rating is\n\nr̂ᵤᵢ = μ + bᵤ + bᵢ + pᵤ · qᵢ\n\nFit it on the **observed** ratings only, with L2 regularisation:\n\nmin Σ₍ᵤ,ᵢ₎ observed (rᵤᵢ − r̂ᵤᵢ)² + λ (‖pᵤ‖² + ‖qᵢ‖² + bᵤ² + bᵢ²)\n\nWhy only observed cells: plain SVD needs a full matrix, and filling missing cells with zeros would teach the model that \"not rated\" means \"hated\". The factors become directions of taste (action vs romance, light vs dark) that nobody labelled. Koren, Bell and Volinsky made this approach famous in the Netflix Prize.\n\n**Training:**\n- **SGD**: for each observed rating, compute the error e and update pᵤ ← pᵤ + η(e·qᵢ − λpᵤ), and similarly qᵢ. Simple, flexible with any loss, but needs a learning rate and many passes.\n- **ALS (alternating least squares)**: with item vectors fixed, each person's vector has a closed-form ridge solution, pᵤ = (QᵤᵀQᵤ + λI)⁻¹ Qᵤᵀ rᵤ, using only the items they rated; then fix people and solve each item. Each step cannot increase the loss, every row is solved independently (easy to parallelise, as in Spark MLlib), and it handles implicit feedback, where every cell has a weight, efficiently.\n\n**Choosing k and λ**: by validation on a time-based split. Too many factors with little regularisation memorise the training ratings; too much regularisation shrinks everyone to the average.",
+      "followUps": [
+        "What changes for implicit feedback?",
+        "How would you add side features (user age, item genre)?",
+        "Why might the learned factors be hard to interpret?"
+      ],
+      "mistakes": [
+        "Running plain SVD on a matrix with zeros for missing values.",
+        "Forgetting biases.",
+        "Tuning k and λ on the test set."
+      ],
+      "reported": [],
+      "sources": [
+        "https://doi.org/10.1109/MC.2009.263",
+        "https://developers.google.com/machine-learning/recommendation/collaborative/matrix",
+        "https://prachub.com/interview-questions/how-does-matrix-factorization-underpin-recommendation-systems"
+      ]
+    },
+    {
+      "id": "cold-start",
+      "tier": "must",
+      "question": "How do you handle cold start for new users and for new items?",
+      "tests": "Practical strategies when there is no interaction history.",
+      "answer": "**New items** (no interactions, so no collaborative signal):\n- **Content features**: describe the item by text, image, category, price, creator. Use content similarity, or an item tower that maps features into the same embedding space as known items, so it can be retrieved like any other item. In this lesson's notebook, mapping genres into the learned space lets people rank 150 \"new\" films with an AUC of 0.66, and adding release year raises it to 0.70; the same films with real interactions reach 0.94.\n- **Exploration**: guarantee new items some impressions (a boost in re-ranking, a dedicated slot, or bandits such as Thompson sampling) so interactions arrive quickly.\n- **Creator or seller priors**: a new video from a popular creator starts from that creator's history.\n\n**New users** (no history):\n- Start from **popularity**, conditioned on what you know: country, language, device, referral source, time of day.\n- **Onboarding**: ask for a few interests or show a picker.\n- **Session-based** models that update from the first few clicks within minutes.\n- **Exploration** over diverse content to learn tastes fast, then shift weight to personalised models as history grows.\n\n**Design points**: measure cold-start performance separately (new users and items often behave differently), set a threshold (for example 5 interactions) where you switch strategies, and plan it from day one: every item and every user starts cold.",
+      "followUps": [
+        "How would you evaluate a cold-start strategy offline?",
+        "How does a two-tower model help with new items?",
+        "How would you personalise the very first TikTok feed?"
+      ],
+      "mistakes": [
+        "Only saying 'use popularity'.",
+        "Forgetting exploration.",
+        "Not measuring new users and items separately."
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-ranking-cold-start-strategies"
+        },
+        {
+          "company": "Yelp",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-cold-start-aware-recommender"
+        },
+        {
+          "company": "TikTok",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/tiktok-cold-start-using-ai-to-personalize-a-brand-new-viewers-first-feed"
+        },
+        {
+          "company": "Instacart",
+          "year": 2026,
+          "source": "https://www.glassdoor.com/Interview/How-would-you-design-a-personalization-algorithm-for-Instacart-s-product-recommendation-carousel-Walk-through-feature-engi-QTN_8966416.htm"
+        }
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/creator-cold-start",
+        "https://developers.google.com/machine-learning/recommendation",
+        "https://cloud.google.com/blog/products/ai-machine-learning/scaling-deep-retrieval-tensorflow-two-towers-architecture"
+      ]
+    },
+    {
+      "id": "evaluate-recommender",
+      "tier": "must",
+      "question": "How do you evaluate a recommender system offline and online? Which metrics would you use?",
+      "tests": "Choosing metrics and protocols that reflect what users experience.",
+      "answer": "**Offline**, on logged interactions:\n- **Split by time**: train on the past and test on later interactions (per user or globally). Random splits let the model learn from the future and inflate scores.\n- **Ranking metrics over the top k**, because users see a list: recall@k and precision@k, MAP, **NDCG@k** (rewards hits near the top), MRR, hit rate.\n- **Rank against the full catalogue**, not against a handful of sampled negatives: sampled metrics are inflated and can reorder models (Krichene and Rendle, 2020).\n- **Beyond accuracy**: catalogue coverage, diversity within lists, novelty, popularity concentration, and performance per segment (new users, niche items).\n- **Rating error (RMSE)** only if you really predict ratings: a lower RMSE does not mean better lists.\n\n**Online:**\n- **A/B tests** on the business goal: click-through, watch time or purchases per user, plus longer-term metrics (retention, return visits) and guardrails (diversity, creator exposure, complaints, latency).\n- **Interleaving** to compare two rankers with far less traffic.\n- Expect gaps: offline data reflects what the old system chose to show (exposure bias) and where it showed it (position bias), so offline gains often shrink online.",
+      "followUps": [
+        "Why might offline NDCG improve while online engagement drops?",
+        "How does interleaving work?",
+        "Which metric would you pick for a feed versus a search results page?"
+      ],
+      "mistakes": [
+        "Using a random split.",
+        "Reporting only RMSE or accuracy.",
+        "Trusting offline gains without an A/B test.",
+        "Using sampled-negative metrics as if they were full-catalogue."
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/evaluate-instagrams-short-video-recommender-system-success"
+        },
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-recommendation-system-from-retrieval-to-evaluation"
+        }
+      ],
+      "sources": [
+        "https://dl.acm.org/doi/10.1145/3394486.3403226",
+        "https://prachub.com/interview-questions/precisionatk-and-recallatk-for-recommendations",
+        "https://prachub.com/interview-questions/what-is-hit-rateatk-and-in-what-recommendation-use-cases-is-it-preferred-over-rank-aware-metrics-like-ndcg"
+      ]
+    },
+    {
+      "id": "two-tower",
+      "tier": "often",
+      "question": "What is a two-tower model? How is it trained, and why is it used for retrieval rather than final ranking?",
+      "tests": "Embedding-based retrieval at scale.",
+      "answer": "**Architecture**: a **user (query) tower** maps the person and context (ID, recent history, location, device, time) to a vector u; an **item tower** maps the item (ID, text, image, category, freshness) to a vector v of the same size. The score is the dot product u · v (or cosine). Matrix factorisation is the special case where each tower is an ID lookup.\n\n**Training** on logged positives (clicks, watches, purchases):\n- Treat it as classification over items: a softmax over the true item and a set of negatives, usually the **other items in the same batch** (in-batch negatives), sometimes plus random items from the catalogue.\n- Popular items appear in batches more often and get pushed down too much; subtract log(sampling probability) from each logit (the **logQ correction**, Yi and colleagues, 2019).\n- Hard negatives (items shown but not clicked) sharpen the model but can hurt if they are actually good items.\n\n**Why retrieval**:\n- Item vectors do not depend on the user, so they are precomputed and indexed with **approximate nearest-neighbour** search (FAISS, ScaNN, HNSW); a request computes one user vector and fetches the top few hundred items in milliseconds.\n- The item tower embeds new items from features, which helps cold start.\n\n**Why not final ranking**: the towers never see each other's inputs, so the model cannot learn cross features (this user × this creator, distance between user and restaurant), and the dot product is a weak scoring function. A ranking model with rich cross features re-scores the few hundred candidates.",
+      "followUps": [
+        "Why do in-batch negatives bias against popular items?",
+        "How do you keep item embeddings fresh as the catalogue changes?",
+        "How would you choose the embedding size?"
+      ],
+      "mistakes": [
+        "Using the two-tower score as the final ranking.",
+        "Forgetting the sampling-bias correction.",
+        "Retraining the towers without re-indexing items."
+      ],
+      "reported": [
+        {
+          "company": "Snapchat",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-video-recommender-with-two-tower-retrieval-and-mmoe-ranking"
+        }
+      ],
+      "sources": [
+        "https://dl.acm.org/doi/10.1145/3298689.3346996",
+        "https://cloud.google.com/blog/products/ai-machine-learning/scaling-deep-retrieval-tensorflow-two-towers-architecture",
+        "https://research.google.com/pubs/archive/45530.pdf"
+      ]
+    },
+    {
+      "id": "multi-stage",
+      "tier": "often",
+      "question": "Why do large recommenders use retrieval, ranking and re-ranking stages? What happens in each?",
+      "tests": "The standard architecture and its trade-offs.",
+      "answer": "Scoring every item with a heavy model for every request is impossible: millions or billions of items, a latency budget of about 100 ms. So the work is split into a funnel:\n\n1. **Retrieval (candidate generation)**: several cheap sources run in parallel and return a few hundred to a few thousand candidates: two-tower nearest neighbours, item-to-item co-occurrence from recent history, followed creators or friends, trending and fresh items, location-based lists. Optimised for **recall**: do not miss good items.\n2. **Ranking**: a rich model (gradient-boosted trees or a deep network) scores each candidate with many features, including user × item cross features and real-time context, and often predicts several outcomes (click, watch time, like, share), combined into one score. Optimised for **precision at the top**.\n3. **Re-ranking**: business logic on the final list: diversity (no five videos from one creator), freshness boosts and exploration slots, removing blocked or already-seen items, fairness and policy rules, ads insertion.\n\nEach stage sees fewer items and can afford a more expensive model. The design questions are how many candidates each source returns, how to merge them, and making sure the ranker's training data includes candidates from every source (otherwise it never learns to score what a new source retrieves). Covington and colleagues described this two-stage design for YouTube in 2016.",
+      "followUps": [
+        "How would you add a new candidate source safely?",
+        "Where would you enforce diversity, and why there?",
+        "What latency budget would you give each stage?"
+      ],
+      "mistakes": [
+        "Describing one model that scores everything.",
+        "Forgetting re-ranking and business rules.",
+        "Optimising retrieval for precision instead of recall."
+      ],
+      "reported": [
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-recommendation-system-from-retrieval-to-evaluation"
+        },
+        {
+          "company": "Roblox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-game-recommendation-system"
+        },
+        {
+          "company": "Spotify",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-how-spotify-personalizes-music-recommendations-from-signals-to-ranking"
+        }
+      ],
+      "sources": [
+        "https://research.google.com/pubs/archive/45530.pdf",
+        "https://eugeneyan.com/writing/system-design-for-discovery/",
+        "https://www.youtube.com/watch?v=GncgOIiMII8"
+      ]
+    },
+    {
+      "id": "implicit-feedback",
+      "tier": "often",
+      "question": "How do you learn from implicit feedback such as clicks and plays? How do you choose negative examples?",
+      "tests": "Working with positive-only, noisy signals.",
+      "answer": "Implicit feedback (clicks, plays, watch time, purchases) is plentiful but **one-sided**: you see what people did, not what they disliked. An unobserved item may be disliked, unknown, or never shown.\n\n**Model choices:**\n- **Weighted matrix factorisation (implicit ALS)**, Hu, Koren and Volinsky (2008): predict 1 for every interaction and 0 for everything else, but give observed cells a higher confidence, for example 1 + α · count. ALS handles all the zeros efficiently because their shared term is computed once.\n- **Pairwise ranking (BPR)**: learn that each person prefers an item they chose over a randomly sampled one; optimises ranking directly.\n- **Softmax over items with sampled negatives**, as in two-tower and sequence models.\n\n**Choosing negatives:**\n- **Random** items from the catalogue: cheap, mostly easy.\n- **Popularity-weighted** or **in-batch** negatives: harder and closer to what the model must separate; correct for the sampling probability.\n- **Impressed but not clicked** items: true exposures, the most informative, but biased by the old system's choices and position.\n- Mix easy and hard negatives; too many hard negatives can teach the model to push down items that are actually good.\n\n**Signal quality**: weight by engagement depth (a completed watch counts more than a 2-second skip), remove accidental clicks, and decide what the label means (click? watch past 30 seconds?). In this lesson's notebook, implicit ALS reaches recall@10 of 0.122 on MovieLens, more than three times the model trained to predict star ratings (0.035).",
+      "followUps": [
+        "Why can't you just treat all unobserved items as negatives with equal weight?",
+        "What is the downside of hard negatives?",
+        "How would you define a positive for a short-video app?"
+      ],
+      "mistakes": [
+        "Treating 'not clicked' as 'disliked'.",
+        "Ignoring which items were ever shown.",
+        "Sampling negatives without correcting for popularity."
+      ],
+      "reported": [],
+      "sources": [
+        "http://yifanhu.net/PUB/cf.pdf",
+        "https://arxiv.org/abs/1205.2618",
+        "https://dl.acm.org/doi/10.1145/3298689.3346996"
+      ]
+    },
+    {
+      "id": "rmse-vs-ranking",
+      "tier": "often",
+      "question": "Your new model has lower rating error (RMSE) offline, but its recommendations are worse. How can that happen?",
+      "tests": "Matching the objective to how recommendations are used.",
+      "answer": "RMSE measures how well the model predicts the stars a person gave to items **they chose to rate**. Recommendations ask a different question: among **all** items, which will this person choose and enjoy? Reasons they diverge:\n\n- **Selection bias**: ratings are missing not at random. People rate what they chose, usually liked. A model can predict those ratings well and still score unseen items badly.\n- **Obscure items look great**: a film rated 5 stars by its three fans gets a high predicted rating, so ranking by predicted rating fills lists with obscure items nobody will choose. In this lesson's notebook, ranking by a well-tuned rating model gives recall@10 of 0.035, worse than recommending the most popular films (0.073).\n- **Errors that do not matter**: RMSE treats a miss on a 2-star item the same as on a 5-star item, but only the top of the list matters.\n- **The test does not match use**: RMSE on a random split also rewards learning from the future.\n\nWhat to do: optimise and evaluate a **ranking objective** (implicit feedback, BPR, softmax over items) with recall@k or NDCG@k on a time-based split against the full catalogue, and confirm with an A/B test. Cremonesi and colleagues (2010) showed that models ranked best by RMSE are not the best at top-N recommendation.",
+      "followUps": [
+        "What does 'missing not at random' mean here?",
+        "How would you combine predicted rating and predicted watch probability?",
+        "When is RMSE still the right metric?"
+      ],
+      "mistakes": [
+        "Assuming lower RMSE means better recommendations.",
+        "Ranking items by predicted rating alone.",
+        "Ignoring how items were selected for rating."
+      ],
+      "reported": [],
+      "sources": [
+        "https://dl.acm.org/doi/10.1145/1864708.1864721",
+        "https://doi.org/10.1109/MC.2009.263",
+        "https://arxiv.org/abs/2010.03240"
+      ]
+    },
+    {
+      "id": "bias-feedback-loops",
+      "tier": "often",
+      "question": "What are popularity bias, position bias and feedback loops in recommenders? How do you reduce them?",
+      "tests": "Biases created by the system itself.",
+      "answer": "- **Popularity bias**: popular items get recommended more, so they get more interactions, so they are recommended even more. Niche items and new creators rarely get a chance. In this lesson's notebook, a popularity recommender draws 99.9% of its picks from the top 100 films; implicit ALS 55%.\n- **Position bias**: items shown higher get clicked more regardless of quality, so click logs overstate the quality of whatever the old system ranked first.\n- **Exposure (selection) bias**: you only observe reactions to items that were shown, so a model trained on logs learns the previous system's choices.\n- **Feedback loops**: train on what you recommended, recommend it again; tastes and the catalogue look narrower than they are.\n\n**Reducing them:**\n- **Exploration**: reserve a small share of impressions for uncertain or new items (epsilon-greedy, Thompson sampling); also produces less biased training data.\n- **Debiasing training**: model position as a feature at training time and set it to a fixed value at serving; weight examples by inverse propensity of being shown (Joachims and colleagues, 2017); correct sampling bias in negatives.\n- **Re-ranking for diversity and fairness**: cap exposure per item or creator, mix topics, boost fresh content.\n- **Measure it**: coverage, concentration (share of impressions to the top 1% of items), per-segment metrics, and long-term retention in experiments.\n- **Randomised data**: a small fully random slice of traffic gives unbiased evaluation data.",
+      "followUps": [
+        "How would you estimate position bias from logs?",
+        "What does inverse propensity weighting do?",
+        "How much exploration traffic is enough?"
+      ],
+      "mistakes": [
+        "Treating click-through as unbiased quality.",
+        "Only describing the problem, not mitigations.",
+        "Optimising short-term clicks without guardrails."
+      ],
+      "reported": [],
+      "sources": [
+        "https://arxiv.org/abs/2010.03240",
+        "https://arxiv.org/abs/1608.04468",
+        "https://dl.acm.org/doi/10.1145/3298689.3346997"
+      ]
+    },
+    {
+      "id": "design-recsys",
+      "tier": "senior",
+      "question": "Design a recommendation system end to end, for example a product carousel for a grocery app or a video feed.",
+      "tests": "Structured ML system design for recommenders.",
+      "answer": "**1. Clarify**: surface (home carousel, feed, \"similar items\"), goal (orders, basket value, watch time, retention), scale (users, items, requests per second), latency budget, freshness needs, constraints (stock, store availability, policy).\n\n**2. Metrics**: online north star plus guardrails (diversity, latency, complaints); offline proxies such as recall@k and NDCG@k on a time-based split.\n\n**3. Data and labels**: impressions, clicks, add-to-carts, purchases, dwell; define positives (purchase within the session) and negatives (impressed, not engaged); join features **as of the impression time** to avoid leakage.\n\n**4. Retrieval**: several sources: two-tower nearest neighbours, item-to-item co-purchase (\"bought with\"), buy-again from order history, popular in this store or region, new and promoted items. Retrieve about 500 to 1,000.\n\n**5. Ranking**: gradient-boosted trees or a deep model on user, item, user × item, and context features (time, store, basket so far); predict several outcomes (click, add-to-cart, purchase) and combine them in one score; pointwise, pairwise or listwise losses (listwise or pairwise fit list order better).\n\n**6. Re-ranking**: in stock at the chosen store, diversity across categories, business rules, exploration slots.\n\n**7. Cold start**: popularity by store and segment for new users; content features and exploration for new items.\n\n**8. Serving and freshness**: precomputed item embeddings in an ANN index, a feature store with real-time features, caching; retrain daily and refresh embeddings.\n\n**9. Evaluation and iteration**: offline backtests, A/B tests, monitoring for drift and feedback loops; start with simple baselines (popularity, buy-again) and add complexity only when it earns its keep.",
+      "followUps": [
+        "How would you handle items going out of stock in real time?",
+        "Pointwise, pairwise or listwise: which would you choose and why?",
+        "What would your first version look like in two weeks?"
+      ],
+      "mistakes": [
+        "Jumping to a deep model without metrics, baselines or data.",
+        "Forgetting cold start, freshness or latency.",
+        "Computing features with information from after the impression."
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-recommendation-system-from-scratch"
+        },
+        {
+          "company": "Netflix",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/build-a-recommendation-system-and-conversational-interface-from-scratch"
+        },
+        {
+          "company": "Disney",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-personalized-recommendation-system"
+        },
+        {
+          "company": "Instacart",
+          "year": 2026,
+          "source": "https://www.glassdoor.com/Interview/How-would-you-design-a-personalization-algorithm-for-Instacart-s-product-recommendation-carousel-Walk-through-feature-engi-QTN_8966416.htm"
+        }
+      ],
+      "sources": [
+        "https://eugeneyan.com/writing/system-design-for-discovery/",
+        "https://research.google.com/pubs/archive/45530.pdf",
+        "https://www.glassdoor.com/Interview/How-would-you-design-a-personalization-algorithm-for-Instacart-s-product-recommendation-carousel-Walk-through-feature-engi-QTN_8966416.htm"
+      ]
+    },
+    {
+      "id": "multi-objective-ranking",
+      "tier": "senior",
+      "question": "The ranking model must balance clicks, watch time, likes and shares. How would you build and combine these objectives?",
+      "tests": "Multi-task ranking and turning several predictions into one order.",
+      "answer": "**Why several objectives**: clicks alone reward clickbait; watch time alone favours long videos; likes and shares are sparse but signal satisfaction; some outcomes are negative (hides, reports, skips).\n\n**Modelling options:**\n- **Separate models** per outcome: simple, independent, but no sharing between sparse and dense tasks and more to serve.\n- **Multi-task network**: shared lower layers with one head per outcome. Tasks that conflict can hurt each other, so **MMoE** (multi-gate mixture of experts, Ma and colleagues, 2018) gives each task its own learned mix of shared expert networks; YouTube used it for \"what to watch next\" (Zhao and colleagues, 2019).\n- Correct for **position bias** in the labels, for example with a shallow side tower fed the position, dropped at serving.\n\n**Combining scores:**\n- A weighted sum or product of calibrated predictions, for example score = P(click) · E[watch time] + w₁ · P(like) + w₂ · P(share) − w₃ · P(hide).\n- Weights reflect business value; tune them with online experiments (or offline proxies, then confirm online), not by hand once.\n- Keep predictions **calibrated** (lesson 2.6) so that weights mean the same thing over time.\n\n**Guardrails**: track each outcome and long-term metrics such as retention in A/B tests; a gain in one objective that hurts another, or hurts creators, may not be worth it.",
+      "followUps": [
+        "Why does calibration matter when you combine predictions?",
+        "How would you choose the weights?",
+        "What is negative transfer in multi-task learning?"
+      ],
+      "mistakes": [
+        "Optimising a single proxy such as clicks.",
+        "Adding uncalibrated scores together.",
+        "Tuning weights only offline."
+      ],
+      "reported": [
+        {
+          "company": "Snapchat",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-video-recommender-with-two-tower-retrieval-and-mmoe-ranking"
+        },
+        {
+          "company": "Spotify",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-how-spotify-personalizes-music-recommendations-from-signals-to-ranking"
+        }
+      ],
+      "sources": [
+        "https://dl.acm.org/doi/10.1145/3219819.3220007",
+        "https://dl.acm.org/doi/10.1145/3298689.3346997",
+        "https://research.google.com/pubs/archive/45530.pdf"
+      ]
+    },
+    {
+      "id": "ids-histories-generative",
+      "tier": "senior",
+      "question": "How do you handle huge ID vocabularies, long user histories and new items in embedding-based recommenders? Where do generative recommenders fit?",
+      "tests": "Scaling embeddings and sequence modelling, and the current direction of the field.",
+      "answer": "**Huge ID vocabularies** (billions of users and items):\n- Embedding tables dominate memory. Use the **hashing trick** (several hash functions to limit collisions), frequency thresholds (rare IDs share a bucket), mixed-dimension embeddings (smaller vectors for rare IDs), and distributed embedding tables.\n- Combine IDs with **content features** so rare and new items still get meaningful vectors.\n\n**Long histories**:\n- Summaries (averages of recent item embeddings, counts by category) are cheap but lose order.\n- **Sequence models** (attention over the last few hundred events, or transformers) capture order and intent; keep long-term interests via clustering a person's history into several interest vectors, or retrieving the relevant part of a long history for each candidate.\n\n**New items**: content towers, exploration, and creator priors (see cold start).\n\n**Generative recommenders**: since 2024 large platforms have modelled the full stream of user actions as a sequence and predicted the next item with transformer-style models. Meta's HSTU (2024) scaled these to very large sizes; **Semantic IDs** (Google's TIGER, 2023) replace arbitrary item IDs with short codes learned by clustering item embeddings, so similar items share prefixes, new items get codes from their content, and the model can generate candidates token by token. Shopify reported in 2026 that an HSTU-based model raised orders by about 1% in an A/B test. They still need the basics: honest time-based evaluation, ranking and business rules, and serving within latency budgets.",
+      "followUps": [
+        "How do hash collisions affect model quality?",
+        "How would you serve a transformer over a 1,000-event history within 50 ms?",
+        "What are Semantic IDs and why do they help cold start?"
+      ],
+      "mistakes": [
+        "Ignoring memory cost of embedding tables.",
+        "Treating a user's history as one average vector only.",
+        "Presenting generative recommenders as replacing evaluation and business logic."
+      ],
+      "reported": [
+        {
+          "company": "Reddit",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/handling-high-cardinality-categorical-features-and-cold-start-items-in-embedding-models"
+        },
+        {
+          "company": "Pinterest",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-user-and-item-embeddings-from-long-histories"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2402.17152",
+        "https://arxiv.org/abs/2305.05065",
+        "https://shopify.engineering/generative-recommendations"
+      ]
+    }
+  ]
+}

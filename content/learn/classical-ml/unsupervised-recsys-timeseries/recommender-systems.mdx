@@ -3,10 +3,146 @@ title: "Recommender systems"
 description: "Explain collaborative filtering, matrix factorisation and two-tower retrieval."
 id: "4-recommender-systems"
 number: "4.4"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 12
+minutes: 30
 difficulty: intermediate
 topics: ["Collaborative filtering basics","Matrix factorisation of ratings","Two-tower models for retrieval","Cold start and evaluation"]
 ---
+
+Your home feed, the "people also bought" row, the next song and the next video are all chosen by **recommender systems**. They decide much of what billions of people see, and they are one of the most common topics in ML interviews: in 2026 alone Meta, LinkedIn, Snapchat, Netflix, Roblox and Instacart asked candidates to design or explain one. By the end of this lesson you will be able to:
+
+- explain content-based and collaborative filtering, and item-to-item similarity,
+- describe matrix factorisation and train it with alternating least squares,
+- sketch the retrieval, ranking and re-ranking stages of a large system, and what a two-tower model does in it,
+- handle cold start, and evaluate a recommender offline and online without fooling yourself.
+
+## What a recommender learns from
+
+Picture a grid with one row per person and one column per item. Each filled cell is an interaction. Most cells are empty: in MovieLens 100k, the dataset in this lesson's notebook, only 6.3% of the person-by-film grid is filled, and real catalogues are far sparser. The job is to guess which empty cells each person would most like filled.
+
+The interactions come in two kinds:
+
+- **Explicit feedback**: people tell you what they think, such as star ratings or thumbs up. Clear, but rare.
+- **Implicit feedback**: what people do, such as clicks, plays, watch time, purchases and skips. Plentiful, but noisy: a click is not the same as liking something, and not clicking may only mean the item was never shown.
+
+Most production systems learn mainly from implicit feedback, and treat "shown but not chosen" and "never shown" differently.
+
+## Collaborative filtering basics
+
+There are two families of ideas:
+
+- **Content-based filtering** describes items by their features (genre, text, price, creator) and recommends items similar to those a person liked. It works for brand-new items but only finds "more of the same", and needs good features.
+- **Collaborative filtering** ignores what items are and uses the patterns in everyone's behaviour: you will probably like what people with similar tastes liked. It finds surprising connections but knows nothing about an item until people interact with it.
+
+The simplest collaborative method is **item-to-item similarity**, the approach Amazon described in 2003. Represent each item by the set of people who interacted with it, and measure how alike two items are with cosine similarity:
+
+$$
+\text{sim}(i, j) = \frac{\text{number of people who chose both } i \text{ and } j}{\sqrt{n_i}\,\sqrt{n_j}}
+$$
+
+where $n_i$ is the number of people who chose item $i$. To recommend, add up the similarities of each candidate to the items the person already chose. Item similarities change slowly, so they can be computed offline, and the results are easy to explain ("because you watched X"). Comparing people instead of items (user-based filtering) works the same way but is less stable, because tastes change faster than items do.
+
+## Matrix factorisation of ratings
+
+Neighbour methods compare raw rows and columns. **Matrix factorisation** goes further: it gives every person a short vector $p_u$ and every item a vector $q_i$ of $k$ numbers (latent factors) so that their dot product explains the observed ratings. With the overall average $\mu$ and biases for generous raters ($b_u$) and popular items ($b_i$):
+
+$$
+\hat r_{ui} = \mu + b_u + b_i + p_u \cdot q_i
+$$
+
+The factors are learned by minimising the squared error on the known ratings plus a penalty that keeps vectors small:
+
+$$
+\sum_{(u,i)\ \text{rated}} \left(r_{ui} - \hat r_{ui}\right)^2 + \lambda \left( \lVert p_u \rVert^2 + \lVert q_i \rVert^2 + b_u^2 + b_i^2 \right)
+$$
+
+Only the known cells count. That is why you cannot simply run the SVD from lesson 1.2: SVD needs a complete matrix, and filling the gaps with zeros would teach the model that unwatched means hated. This idea, popularised by Koren, Bell and Volinsky during the Netflix Prize (a million-dollar contest, won in 2009, to cut rating error by 10%), is still the backbone of many recommenders. Art of the Problem explains why it works:
+
+<VideoEmbed id="n3RKsY2H-NE" title="The Math Behind Recommender Systems" credit="Art of the Problem" start={112} end={435} />
+
+Two ways to train it:
+
+- **Stochastic gradient descent** (lesson 1.7): loop over known ratings and nudge the two vectors involved. Flexible, works with any loss.
+- **Alternating least squares (ALS)**: with the item vectors fixed, each person's best vector is a small ridge regression with a closed-form answer; then fix the people and solve for each item. Alternate until it settles. Each step is easy to parallelise, which made ALS the standard at scale (Spark MLlib ships it).
+
+Train it yourself. Six people, six films, a few ratings held back as a test. Try 1, 2 and 3 factors and different amounts of regularisation:
+
+<RecommenderExplorer />
+
+The widget shows the three regimes you met in lesson 2.3. One factor underfits (test error 1.29): it can only place everyone on a single scale. Two factors with $\lambda = 0.1$ fit well (test error 0.46), and the film map places action opposite romance and light opposite dark films, though nobody told the model about genres. Three factors with tiny $\lambda$ reproduce the training ratings almost exactly and miss the held-back ones: overfitting. Very large $\lambda$ predicts the average for everyone.
+
+For implicit feedback the same model is fitted differently. **Implicit ALS** (Hu, Koren and Volinsky, 2008) fits a 1 for every interaction and a 0 for every other cell, weighting observed cells more heavily; **BPR** (Rendle and colleagues, 2009) learns to rank each person's chosen items above randomly sampled others. In the notebook, implicit ALS beats the star-rating model at ranking by a factor of three.
+
+## The multi-stage system
+
+A large platform has millions to billions of items and must answer in about a hundred milliseconds. No model can carefully score every item for every request, so recommendation is split into stages that trade accuracy for speed:
+
+<Mermaid chart={`flowchart LR
+  A["Catalogue<br/>millions of items"] --> B["Retrieval<br/>several cheap sources<br/>(two-tower ANN, item-to-item,<br/>followed creators, trending)"]
+  B -->|"about 1,000 candidates"| C["Ranking<br/>a rich model scores each one<br/>(predicted click, watch time, like)"]
+  C -->|"about 100 scored"| D["Re-ranking<br/>diversity, freshness, fairness,<br/>business rules, already seen"]
+  D -->|"10 to 50 shown"| E["The feed"]`} />
+
+- **Retrieval (candidate generation)** casts a wide, cheap net. Several sources run in parallel and their results are merged.
+- **Ranking** uses many features, including ones that compare the person with the item directly (have they watched this creator before? how far away is this restaurant?), and often predicts several outcomes at once, combined into one score.
+- **Re-ranking** adjusts the final list: mix topics, boost new items so the system can learn about them, remove what the person blocked or already saw.
+
+Hello Interview walks through why the stages exist and how embeddings and vector search make retrieval fast:
+
+<VideoEmbed id="GncgOIiMII8" title="Recommendation System Infra Basics 1" credit="Hello Interview" start={120} end={541} />
+
+## Two-tower models for retrieval
+
+A **two-tower model** is matrix factorisation with features. One neural network (the user or query tower) turns the person and their context (ID, recent history, country, device, time of day) into a vector; a second network (the item tower) turns each item (ID, text, image, category, age) into a vector of the same size. The score is their dot product. Plain matrix factorisation is the special case where each tower is just an ID lookup.
+
+Why it suits retrieval:
+
+- Item vectors do not depend on the person, so they are computed ahead of time and stored in an **approximate nearest-neighbour (ANN) index** (FAISS, ScaNN, HNSW in a vector database). At request time you compute one user vector and fetch the nearest few hundred items in milliseconds.
+- The item tower can embed a brand-new item from its features before anyone has interacted with it.
+
+How it is trained: from logged pairs (person, item they engaged with), usually with a softmax over the true item and the **other items in the same training batch** as negatives. Popular items appear in batches more often and get pushed down too much, so a correction that subtracts the log of each item's sampling probability is standard (Yi and colleagues at Google, 2019). Its limit: the two towers never see each other's features, so the model cannot learn interactions such as "this person likes this creator only in the evening". That is why a ranking model with cross features follows it.
+
+## Cold start
+
+New people and new items have no history:
+
+- **New items**: use content features (the item tower), and **explore**: show new items to some people on purpose to collect interactions quickly. In the notebook, pretending 150 known films are brand new and mapping their genres into the learned space lets each person rank them with an AUC of 0.66 (0.50 is guessing); adding release year lifts it to 0.70. The same films with their real interactions reach 0.94, which is why collecting interactions matters more than clever features.
+- **New people**: start from popularity, adjusted for whatever you know at sign-up (country, language, device, how they arrived), ask a few onboarding questions, and update from their first clicks within the session.
+- **Exploration** in general: bandit methods such as epsilon-greedy or Thompson sampling spend a small share of slots on uncertain items, trading a little short-term engagement for learning.
+
+## Evaluation
+
+**Offline**, on logged data:
+
+- **Split by time.** Train on the past and test on later interactions. A random split lets the model learn from a person's later behaviour: in the notebook it makes matrix factorisation's error look 10% better than on a time split (0.91 against 1.01).
+- **Measure the ranking, not the rating.** Use recall@k, precision@k, MAP and NDCG@k (lesson 2.7) over each person's top k. In the notebook the model with the best star-rating error ranks worse than plain popularity (recall@10 0.035 against 0.073), while item-to-item similarity reaches 0.117 and implicit ALS 0.122.
+- **Rank against the whole catalogue.** "Hit rate against 100 sampled negatives" is cheaper but inflated: 0.45 to 0.64 in the notebook, against full-catalogue recall of 0.07 to 0.12. Sampled metrics can even change which model looks best (Krichene and Rendle, 2020).
+- **Look beyond accuracy**: catalogue coverage, diversity, novelty, and how concentrated recommendations are on popular items. Popularity recommends from the top 100 films 99.9% of the time; implicit ALS 55%.
+
+**Online**, offline numbers are only a proxy. Logged data only contains what the old system chose to show (exposure bias), and items shown higher get clicked more regardless of quality (position bias). The final judge is an **A/B test** (lesson 1.5) on the outcomes the business cares about: clicks, watch time, purchases, and longer-term signals such as retention, with guardrails for diversity and creator health. Watch for feedback loops: a model trained on what it recommended will keep recommending it.
+
+## Where the field is going
+
+Since 2024 large platforms have moved towards **generative recommenders**, which treat a person's history as a sequence of events and predict the next one with transformer models (Module 7), sometimes generating short "semantic ID" codes for items instead of scoring a fixed list. Shopify reported in 2026 that such a model, built on Meta's HSTU architecture, raised orders by about 1% in an A/B test. The fundamentals in this lesson, implicit feedback, retrieval then ranking, cold start and honest evaluation, still apply to them. Module 23 returns to multi-stage funnels, feedback loops and a full feed design as system-design cases.
+
+## Notebook
+
+The notebook works with MovieLens 100k, split by time. It predicts star ratings with biases and a from-scratch ALS matrix factorisation, compares random and time-based splits, then ranks films with popularity, item-to-item similarity, explicit and implicit matrix factorisation, measuring recall and NDCG at 10. It shows the sampled-metric and popularity-bias traps, handles cold-start films with a small genre-to-vector "item tower", and retrieves top-10 lists for everyone with a dot product.
+
+<OpenInColab notebook="notebooks/unsupervised-recsys-timeseries/recommender-systems.ipynb" />
+
+### Common mistakes
+
+- Splitting interactions randomly instead of by time, so the model learns from the future.
+- Optimising rating error (RMSE) when users see a ranked list; evaluate with ranking metrics.
+- Treating every unobserved item as a confirmed dislike, or ignoring which items were ever shown.
+- Reporting metrics against a few sampled negatives instead of the full catalogue.
+- Judging only accuracy and shipping a system that shows the same popular items to everyone.
+- Expecting offline gains to carry over online without an A/B test.
+- Forgetting cold start: new items and new people need a plan from day one.
+
+## Interview questions
+
+<InterviewQA lesson="4-recommender-systems" />

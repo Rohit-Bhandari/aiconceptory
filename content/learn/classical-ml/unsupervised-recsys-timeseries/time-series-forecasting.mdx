@@ -3,10 +3,146 @@ title: "Time-series forecasting"
 description: "Forecast a time series with sound features and honest backtesting."
 id: "4-time-series-forecasting"
 number: "4.5"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 11
+minutes: 30
 difficulty: intermediate
 topics: ["Trend, seasonality and stationarity","Lag features and GBDT forecasting","Backtesting without leaking the future","Common forecasting mistakes"]
 ---
+
+How many bikes, drivers, servers or loaves of bread will be needed tomorrow? Forecasting turns the past of a series into numbers for its future, and planning, staffing, stock and pricing all depend on it. Interviewers test it in two ways: concepts (stationarity, metrics, backtesting) and design cases, such as Lyft forecasting ride requests per area, Apple forecasting storage across 100 data centres, or Two Sigma forecasting demand at a bike station. By the end of this lesson you will be able to:
+
+- describe a series by its trend and seasonality, and say what stationarity means and when it matters,
+- set baselines and pick an error metric that does not break,
+- forecast with lag features and gradient boosting,
+- backtest without leaking the future, and spot the leaks that make forecasts look too good.
+
+## Trend, seasonality and stationarity
+
+A time series is a sequence of values in time order, such as hourly bike rentals. Its parts:
+
+- **Trend**: the long-run level going up or down. Rentals in 2012 were higher than in 2011.
+- **Seasonality**: patterns that repeat with a fixed period: daily (commuter peaks), weekly (weekends differ) and yearly (summer is busier). A series can have several at once.
+- **Noise**: what is left. Sometimes there are also **cycles** of irregular length and one-off events such as holidays and storms.
+
+Decomposition methods such as **STL** (seasonal-trend decomposition using LOESS) split a series into trend, seasonal and remainder parts, which helps you see what a model must capture. If the seasonal swings grow with the level, the parts multiply rather than add; taking logs turns that into the additive case.
+
+A series is **stationary** when its behaviour (mean, variance, how values relate to earlier values) does not depend on when you look. Classical models such as ARIMA assume stationarity, so you transform first: **differencing** (each value minus the previous one) removes a changing level, **seasonal differencing** (minus the value one season ago) removes a repeating pattern, and logs stabilise growing variance. The augmented Dickey-Fuller (ADF) test checks for a random-walk-like trend; a small p-value is evidence of stationarity. In the notebook, daily rentals give p = 0.34 (not stationary) and their day-to-day differences give p ≈ 10⁻²¹. Aric LaBarr explains the idea:
+
+<VideoEmbed id="aIdTGKjQWjA" title="What is Stationarity" credit="Aric LaBarr" start={2} end={296} />
+
+Tree-based models do not need stationarity, but they cannot predict values outside the range they were trained on, so a strong trend needs handling: give the model trend features and recent levels, or model the differences or ratios instead of raw values.
+
+## Baselines and metrics
+
+Every forecast must beat simple rules:
+
+- **Naive**: tomorrow equals today.
+- **Seasonal naive**: the same value one season ago, such as the same hour last week.
+- **Mean or drift**: the average, or the line between the first and last points.
+
+They are surprisingly hard to beat on short horizons, and they tell you how much a complex model really adds.
+
+| Metric | What it is | Watch out for |
+|---|---|---|
+| MAE | Average absolute error, in the series' units | Not comparable across series of different size |
+| RMSE | Square root of the average squared error | Dominated by a few large misses |
+| MAPE | Average absolute percentage error | Infinite when an actual value is zero; punishes over-forecasts at low values far more than misses at high ones |
+| WAPE | Total absolute error divided by total actuals | Hides which series or hours are bad |
+| MASE | MAE divided by the in-sample MAE of a naive (or seasonal naive) forecast | Below 1 means better than that naive rule was in training |
+
+In the notebook's day-ahead bike forecast, MAPE is infinite because some hours have zero rentals, so the lesson reports MAE, WAPE and MASE instead. Pick the metric from the decision: if under-stocking costs more than over-stocking, forecast a high quantile rather than the mean.
+
+## Lag features and GBDT forecasting
+
+Forecasting becomes ordinary supervised learning (lesson 2.1) once each row describes "the moment you make the forecast" and the label is the value you want to predict. The features:
+
+- **Lags**: the value 1, 24 or 168 hours ago, and **rolling statistics** such as the mean of the last day.
+- **Calendar**: hour, weekday, month, holidays, and a time index for the trend.
+- **Covariates known in advance**: planned promotions, prices, scheduled events.
+- **Covariates known only up to now**: weather, traffic. For the future you only have forecasts of them.
+
+The rule that decides every feature: **at the moment you make the forecast, would you know this value?** For a forecast made at midnight for every hour of tomorrow, the most recent value you know for 3 p.m. tomorrow is from 3 p.m. today, so all lags must be at least 24 hours old.
+
+<Mermaid chart={`flowchart LR
+  A["History up to the<br/>forecast origin<br/>(midnight)"] --> B["Features<br/>lags of 24 h or more,<br/>calendar, known plans"]
+  B --> C["Model<br/>gradient boosting"]
+  C --> D["Forecast for every<br/>hour of tomorrow"]
+  E["Not allowed:<br/>tomorrow's actual weather,<br/>values after midnight"] -.-x B`} />
+
+Gradient-boosted trees (lesson 3.5) with lag features are the workhorse of practical forecasting. One **global model** trained across many related series (stores, products, stations) learns shared patterns and helps series with little history; LightGBM-based solutions dominated the M5 competition, which forecast Walmart sales for 30,000 product-store series. In the notebook, on four months of held-out bike rentals:
+
+| Forecast | MAE (bikes per hour) |
+|---|---|
+| Same hour yesterday | 80.4 |
+| Same hour last week | 72.4 |
+| Gradient boosting, calendar features only | 67.9 |
+| Gradient boosting, calendar + lags | 59.5 |
+| Same, plus each hour's actual weather (a leak) | 52.4 |
+
+The last row looks best and is useless: at midnight you know tomorrow's weather forecast, not tomorrow's weather. Train and test with the inputs you will really have.
+
+## Backtesting without leaking the future
+
+A single train/test split gives one number from one period. A **backtest** repeats it: pick several forecast origins, train on everything before each one, forecast the following horizon, and average the errors. Rob Hyndman, co-author of the standard forecasting textbook, shows the idea:
+
+<VideoEmbed id="OGpENuxjRWM" title="Forecasting: Principles and Practice, 5.10 Time series cross-validation" credit="Rob J Hyndman, OTexts" start={1} end={124} />
+
+Choices to make:
+
+- **Expanding or sliding window**: train on all history, or only the most recent stretch when old data stops being relevant.
+- **Horizon**: test on the horizon you will forecast in production (here, the next 24 hours).
+- **Gap**: if your data arrives late (yesterday's sales land at noon), leave a gap between the end of training and the first forecast, as happens for real. scikit-learn's `TimeSeriesSplit` has `test_size`, `gap` and `max_train_size` for all three.
+- **Refit or not**: refit at every origin if you will retrain that often in production.
+
+Shuffled k-fold is wrong for forecasting: it trains on data from both before and after each test point. Try it below. Three simple rules forecast a series with a weekly pattern and a slow monthly swing; one of them, "fill in from neighbours", draws a line between the nearest training days on each side, which is only possible when it can see the future:
+
+<BacktestExplorer />
+
+With shuffled folds the leaky rule looks best. With forward folds it drops to joint last place with "last value", and "same day last week" wins. The notebook shows the same thing at scale: shuffled 5-fold cross-validation rates the gradient-boosting model at MAE 31, while honest forward folds give 52. Features can leak too: a rolling mean centred on the target hour, which quietly includes the value being predicted, cuts the backtest error to 17.
+
+## Multi-step forecasts and uncertainty
+
+To forecast many steps ahead you can:
+
+- **Recursive**: train a one-step model and feed each prediction back in as the next step's lag. One model, but early errors feed later steps.
+- **Direct**: train with lags at least as old as the horizon (as above), or one model per horizon. No error feeding, but it ignores the most recent values.
+- **Multi-output**: one model predicts the whole horizon at once (common in neural forecasters).
+
+In the notebook, recursive and direct day-ahead forecasts end up close (MAE 57.6 and 59.5). A one-step model scored with true recent values looks twice as good (29.8), but that is not a forecast you can make at midnight.
+
+A point forecast hides uncertainty, and decisions need ranges. Gradient boosting can learn quantiles directly with the **pinball loss**, giving, say, the 10th and 90th percentiles as an 80% interval. Check its coverage in the backtest: in the notebook the 80% interval covered only 62% of the busier autumn of 2012. **Conformal prediction** widens intervals using errors on recent data the model did not train on, which lifted coverage to 76%. Intervals, like forecasts, need monitoring.
+
+## Choosing a model
+
+| Approach | Good for | Watch out for |
+|---|---|---|
+| Naive, seasonal naive | Baselines; very short horizons | Ignore everything except recent values |
+| Exponential smoothing (ETS), ARIMA, Theta | Single series with clear trend and seasonality; small data; fast | One model per series; few external features |
+| Gradient boosting with lag features | Many related series, rich features, known covariates | Needs careful feature timing; cannot extrapolate a trend on its own |
+| Deep learning (N-BEATS, transformers) | Large collections of series | Data hungry, harder to tune and explain |
+| Time-series foundation models | A strong zero-shot start for new or many series | Check on your own data; may lack your covariates |
+
+Foundation models trained on huge collections of series, such as Amazon's Chronos-2, Google's TimesFM and Mistral's Timestral, top public benchmarks such as GIFT-Eval in late 2026, and they forecast without training on your data. A benchmark average is not your data, though: add them as candidates and judge them with the same backtest. When forecasts are needed at several levels (country, region, store), **hierarchical reconciliation** makes the levels add up.
+
+## Notebook
+
+The notebook forecasts hourly bike rentals in Washington, D.C., a day ahead. It rebuilds timestamps, decomposes the series with STL and tests stationarity, compares baselines and metrics (and shows MAPE breaking on zeros), then trains gradient boosting with lag features. It backtests with forward and shuffled folds, demonstrates weather and rolling-window leaks, compares recursive and direct multi-step forecasts, and checks quantile and conformal prediction intervals.
+
+<OpenInColab notebook="notebooks/unsupervised-recsys-timeseries/time-series-forecasting.ipynb" />
+
+### Common mistakes
+
+- Shuffling rows for cross-validation, or random train/test splits, on time-ordered data.
+- Features that peek: rolling windows that include the target, lags shorter than the horizon, statistics computed on the whole series, or actual values of covariates you will only have as forecasts.
+- Skipping naive and seasonal-naive baselines.
+- Using MAPE on data with zeros or near-zeros, or averaging percentage errors across series of very different size.
+- Testing on a horizon or forecast time that differs from production.
+- Judging a model on one test period instead of several backtest folds.
+- Ignoring uncertainty, or not checking whether prediction intervals cover what they claim.
+- Training once and never retraining, while the series drifts.
+
+## Interview questions
+
+<InterviewQA lesson="4-time-series-forecasting" />
