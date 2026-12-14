@@ -6,6 +6,7 @@ import { OpenInColab } from '@/components/lesson/OpenInColab';
 import { BroadcastExplorer } from '@/components/lesson/BroadcastExplorer';
 import { JoinExplorer } from '@/components/lesson/JoinExplorer';
 import { GradientStepper } from '@/components/lesson/GradientStepper';
+import { WindowExplorer } from '@/components/lesson/WindowExplorer';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -18,6 +19,7 @@ export function getMDXComponents(components?: MDXComponents) {
     BroadcastExplorer,
     JoinExplorer,
     GradientStepper,
+    WindowExplorer,
     ...components,
   } satisfies MDXComponents;
 }

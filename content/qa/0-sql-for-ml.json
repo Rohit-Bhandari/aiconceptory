@@ -1,0 +1,246 @@
+{
+  "lesson": "0-sql-for-ml",
+  "researched": "2026-12-14",
+  "questions": [
+    {
+      "id": "join-types",
+      "tier": "must",
+      "question": "Explain INNER, LEFT, RIGHT and FULL OUTER joins. How do you find customers who have never placed an order?",
+      "tests": "Join semantics and the anti-join pattern, asked in almost every SQL round.",
+      "answer": "An INNER JOIN keeps only rows whose key matches in both tables. A LEFT JOIN keeps every row of the left table and fills the right table's columns with NULL where nothing matched; RIGHT JOIN is the mirror image; FULL OUTER JOIN keeps unmatched rows from both sides. A join can also multiply rows: if a key appears several times on either side, every combination appears.\n\nCustomers with no orders is an anti-join. Either LEFT JOIN orders and keep the rows where the order side is NULL: SELECT c.* FROM customers c LEFT JOIN orders o ON o.customer_id = c.customer_id WHERE o.order_id IS NULL. Or use NOT EXISTS: WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id). Avoid NOT IN here: if the subquery returns even one NULL, NOT IN returns no rows at all.",
+      "followUps": [
+        "Why does WHERE o.order_id IS NULL work, but WHERE o.status = 'paid' breaks the left join?",
+        "What does a CROSS JOIN produce, and when is it useful?"
+      ],
+      "mistakes": [
+        "Using NOT IN on a column that can contain NULL.",
+        "Testing the anti-join on a right-table column that can itself be NULL, instead of its key."
+      ],
+      "reported": [],
+      "sources": [
+        "https://prachub.com/interview-questions/find-customers-with-no-matching-order",
+        "https://www.postgresql.org/docs/current/functions-subquery.html"
+      ]
+    },
+    {
+      "id": "left-join-where-trap",
+      "tier": "must",
+      "question": "You LEFT JOIN users to orders and add WHERE orders.status = 'paid'. Users with no orders disappear. Why, and how do you fix it?",
+      "tests": "The single most common join bug in analytics code.",
+      "answer": "For users with no orders, the LEFT JOIN fills every orders column with NULL, including status. The WHERE clause runs after the join, and NULL = 'paid' is not true, so those rows are removed. The query now behaves like an inner join.\n\nThe fix is to move the condition into the join itself: LEFT JOIN orders o ON o.user_id = u.user_id AND o.status = 'paid'. Now the condition decides which orders attach to each user, and users with no paid orders stay, with NULLs in the order columns. A rule of thumb: conditions about the right table of a left join belong in ON; conditions about the left table, or a deliberate IS NULL check, belong in WHERE.",
+      "followUps": [
+        "How would you count paid orders per user, including users with zero?",
+        "Is the same true for a condition on the left table?"
+      ],
+      "mistakes": [
+        "Putting every filter in WHERE out of habit.",
+        "Counting with COUNT(*) after the fix, which counts the NULL row as 1 for users with no orders; use COUNT(o.order_id)."
+      ],
+      "reported": [],
+      "sources": [
+        "https://www.postgresql.org/docs/current/queries-table-expressions.html",
+        "https://www.tensortonic.com/guides/sql-interview-questions"
+      ]
+    },
+    {
+      "id": "rank-functions",
+      "tier": "must",
+      "question": "What is the difference between ROW_NUMBER, RANK and DENSE_RANK? Return exactly the top 10 users by score when the 10th and 11th are tied.",
+      "tests": "Window ranking functions and deterministic tie handling.",
+      "answer": "All three number rows within a window in the order you give. ROW_NUMBER gives every row a different number, even when values tie, so the order among ties is arbitrary unless you add a tie-breaker. RANK gives tied values the same number and then skips (1, 1, 3). DENSE_RANK gives ties the same number without skipping (1, 1, 2).\n\nFor exactly 10 users, use ROW_NUMBER with a deterministic tie-breaker: WITH r AS (SELECT user_id, score, ROW_NUMBER() OVER (ORDER BY score DESC, user_id) AS rn FROM scores) SELECT * FROM r WHERE rn <= 10. RANK or DENSE_RANK with <= 10 could return 11 or more rows when there is a tie at the cut-off, which may be what the business wants (include everyone tied for 10th), so say which you are choosing and why. The window must be computed in a subquery or CTE, because WHERE runs before window functions.",
+      "followUps": [
+        "How do you get the top 3 per category instead of overall?",
+        "Which function would you use for 'the second-highest distinct salary'?"
+      ],
+      "mistakes": [
+        "Using ROW_NUMBER without a tie-breaker and getting different results on each run.",
+        "Trying to filter on the window function in WHERE."
+      ],
+      "reported": [],
+      "sources": [
+        "https://prachub.com/coding-questions/resolve-ties-for-top-10-users-in-sql-query",
+        "https://www.postgresql.org/docs/current/functions-window.html"
+      ]
+    },
+    {
+      "id": "where-having-order",
+      "tier": "must",
+      "question": "What is the difference between WHERE and HAVING? In what order does SQL logically evaluate a query?",
+      "tests": "Whether you understand why some expressions are allowed in some clauses and not others.",
+      "answer": "WHERE filters individual rows before grouping; HAVING filters groups after aggregation, so it can use aggregates such as HAVING COUNT(*) >= 3.\n\nThe logical order is: FROM and JOINs, then WHERE, then GROUP BY, then HAVING, then the SELECT list (including window functions), then DISTINCT, then ORDER BY, then LIMIT. This explains several rules: you cannot use an aggregate in WHERE; window functions are allowed only in SELECT and ORDER BY (PostgreSQL's documentation says they are forbidden in WHERE, GROUP BY and HAVING because they run after those clauses), so filtering on a rank needs a subquery or CTE; and in most databases a column alias from SELECT cannot be used in WHERE. DuckDB, Snowflake and BigQuery add a QUALIFY clause that filters on window functions directly.",
+      "followUps": [
+        "Can you use a SELECT alias in ORDER BY? In GROUP BY?",
+        "When would you put a condition in HAVING that could also go in WHERE, and why is WHERE usually better?"
+      ],
+      "mistakes": [
+        "Filtering rows in HAVING that could be filtered earlier in WHERE, which does extra work.",
+        "Expecting a window function to work in WHERE."
+      ],
+      "reported": [],
+      "sources": [
+        "https://www.postgresql.org/docs/current/tutorial-window.html",
+        "https://duckdb.org/docs/2.0/sql/query_syntax/qualify"
+      ]
+    },
+    {
+      "id": "null-semantics",
+      "tier": "often",
+      "question": "How does SQL treat NULL in comparisons, COUNT, AVG and NOT IN?",
+      "tests": "Three-valued logic, the source of many silently wrong numbers.",
+      "answer": "NULL means unknown, and any comparison with it, including NULL = NULL, gives unknown rather than true, so WHERE drops the row. Test with IS NULL and IS NOT NULL.\n\nAggregates skip NULLs: COUNT(column) counts non-NULL values while COUNT(*) counts rows, and AVG(column) averages only the non-NULL values, which is not the same as treating them as zero. Use COALESCE(column, 0) when zero is what you mean.\n\nNOT IN is the dangerous one: x NOT IN (1, 2, NULL) can never be true, because x <> NULL is unknown. So WHERE id NOT IN (SELECT user_id FROM orders) returns no rows at all if a single user_id in orders is NULL. NOT EXISTS does not have this problem. GROUP BY puts all NULL keys into one group.",
+      "followUps": [
+        "What does SUM return over zero rows, and how do you get 0 instead?",
+        "How do NULLs sort in ORDER BY?"
+      ],
+      "mistakes": [
+        "Writing WHERE col = NULL.",
+        "Replacing NULLs with zero before averaging when the data really is missing."
+      ],
+      "reported": [],
+      "sources": [
+        "https://www.postgresql.org/docs/current/functions-subquery.html",
+        "https://www.postgresql.org/docs/current/functions-aggregate.html"
+      ]
+    },
+    {
+      "id": "nth-highest",
+      "tier": "often",
+      "question": "Find the second-highest salary in a table. What should happen if several people share the top salary, or if there is no second value?",
+      "tests": "A classic that checks ties, NULL handling and more than one approach.",
+      "answer": "Clarify first: second-highest distinct value, or the salary of the second person in order? Usually it is the distinct value.\n\nOne approach: SELECT MAX(salary) FROM employees WHERE salary < (SELECT MAX(salary) FROM employees). It handles ties at the top and returns NULL when there is no second value. For the general Nth highest, use DENSE_RANK: WITH r AS (SELECT salary, DENSE_RANK() OVER (ORDER BY salary DESC) AS dr FROM employees) SELECT DISTINCT salary FROM r WHERE dr = N, wrapped in a scalar subquery if the answer must be NULL rather than no rows when there is no such value. ROW_NUMBER would be wrong here, because tied top salaries would take positions 1 and 2. ORDER BY salary DESC LIMIT 1 OFFSET 1 also fails with ties unless you add DISTINCT.",
+      "followUps": [
+        "How would you return the second-highest salary per department?",
+        "Why is ROW_NUMBER the wrong function here?"
+      ],
+      "mistakes": [
+        "Using LIMIT 1 OFFSET 1 without DISTINCT, which returns the top salary again when it is tied.",
+        "Returning no rows when the question expects NULL."
+      ],
+      "reported": [],
+      "sources": [
+        "https://www.postgresql.org/docs/current/functions-window.html",
+        "https://www.tensortonic.com/guides/sql-interview-questions"
+      ]
+    },
+    {
+      "id": "running-rolling",
+      "tier": "often",
+      "question": "Compute a running total of revenue by date, and a 7-day rolling average. What can go wrong with the window frame?",
+      "tests": "Window frames, a detail that separates correct answers from almost-correct ones.",
+      "answer": "Running total: SUM(revenue) OVER (ORDER BY day). When a window has ORDER BY, aggregates use a frame that grows from the start of the partition to the current row.\n\nThe trap is the default frame. It is RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW, which includes all rows tied with the current one on the ORDER BY value (its peers). If several rows share a date, they all get the same total, the one for the end of that date. When you mean row by row, write ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW with a unique order.\n\nRolling 7-day average: first aggregate to one row per day, then AVG(revenue) OVER (ORDER BY day ROWS BETWEEN 6 PRECEDING AND CURRENT ROW). That counts the last 7 rows, which equals 7 days only if no day is missing, so join to a calendar table (or generate the dates) to fill missing days with zero first. Some databases also support RANGE with an interval, such as RANGE BETWEEN INTERVAL '6 days' PRECEDING AND CURRENT ROW.",
+      "followUps": [
+        "How would you compute a per-user running total?",
+        "What should the rolling average be for the first six days?"
+      ],
+      "mistakes": [
+        "Relying on the default frame when the order column has ties.",
+        "Using ROWS BETWEEN 6 PRECEDING on data with missing days and calling it a 7-day average."
+      ],
+      "reported": [],
+      "sources": [
+        "https://sqlite.org/windowfunctions.html",
+        "https://www.postgresql.org/docs/current/sql-expressions.html"
+      ]
+    },
+    {
+      "id": "lag-lead",
+      "tier": "often",
+      "question": "Using LAG or LEAD, find users who placed orders on two consecutive days, and compute the days between each user's orders.",
+      "tests": "Comparing a row with its neighbour, the basis of retention, churn and session queries.",
+      "answer": "LAG(col) OVER (PARTITION BY user_id ORDER BY order_date) returns the value from the previous row of the same user; LEAD returns the next one. The first row of each partition gets NULL, or a default you pass as the third argument.\n\nDays between orders: order_date − LAG(order_date) OVER (PARTITION BY user_id ORDER BY order_date), using your database's date arithmetic. Consecutive days: reduce to one row per user per day first (SELECT DISTINCT user_id, order_date), compute the previous date with LAG, and keep users where the difference is exactly 1 day. Deduplicating first matters: with two orders on the same day, the previous row could be the same date and hide a genuine consecutive-day pair.\n\nThe same pattern gives month-over-month change, time since last login, and session splitting (start a new session when the gap exceeds 30 minutes, then take a running SUM of those starts).",
+      "followUps": [
+        "How would you find the longest streak of consecutive active days per user?",
+        "How would you split events into sessions with a 30-minute gap?"
+      ],
+      "mistakes": [
+        "Forgetting PARTITION BY, so one user's previous row comes from another user.",
+        "Not handling the NULL in the first row of each partition."
+      ],
+      "reported": [],
+      "sources": [
+        "https://www.postgresql.org/docs/current/functions-window.html",
+        "https://prachub.com/companies/uber/positions/data-scientist"
+      ]
+    },
+    {
+      "id": "join-fan-out",
+      "tier": "often",
+      "question": "A revenue number is several times too high after you add a join to the query. What is the likely cause, and how do you fix it?",
+      "tests": "Whether you check the grain of each table before joining and aggregating.",
+      "answer": "A one-to-many join repeated rows, and an aggregate then counted them more than once. For example, joining users to orders gives one row per order, so summing a user-level column such as a monthly budget counts each user once per order. Joining two different one-to-many tables to the same user (orders and support tickets) multiplies them against each other.\n\nFix it by knowing the grain of every table (what one row represents) and aggregating each table to the grain you need before joining: compute per-user totals from orders in one CTE and per-user ticket counts in another, then join those one-row-per-user results. Check row counts before and after each join, and use COUNT(DISTINCT ...) only as a deliberate tool, not a patch over an unexplained duplicate.",
+      "followUps": [
+        "How would you test a query for fan-out?",
+        "When is COUNT(DISTINCT) a legitimate fix, and when is it hiding a bug?"
+      ],
+      "mistakes": [
+        "Patching the result with DISTINCT without understanding where the duplicates came from.",
+        "Joining two child tables to the same parent before aggregating either."
+      ],
+      "reported": [],
+      "sources": [
+        "https://prachub.com/learning/sql-for-data-interviews",
+        "https://www.tensortonic.com/guides/sql-interview-questions"
+      ]
+    },
+    {
+      "id": "group-by-vs-window",
+      "tier": "often",
+      "question": "When do you use GROUP BY, and when a window function? Give an example that needs a window function.",
+      "tests": "Choosing the right tool for 'compare a row with its group'.",
+      "answer": "GROUP BY collapses rows: the result has one row per group, with aggregates such as the total per user. A window function keeps every row and adds a value computed over related rows. Use it when each row must be compared with its group or its neighbours.\n\nExamples that need a window function: each order's share of its user's total spend (amount / SUM(amount) OVER (PARTITION BY user_id)); each user's rank within their city; the previous order's date; a running total. You could join a GROUP BY result back to the detail rows to get the same numbers, but a window function is shorter and usually cheaper.",
+      "followUps": [
+        "Can you combine GROUP BY and a window function in one query? In which order do they run?",
+        "How would you find orders larger than their user's average order?"
+      ],
+      "mistakes": [
+        "Using GROUP BY and then joining back to the original table when a window function does it in one step.",
+        "Expecting a window function to reduce the number of rows."
+      ],
+      "reported": [],
+      "sources": [
+        "https://www.postgresql.org/docs/current/tutorial-window.html",
+        "https://www.youtube.com/watch?v=rIcB4zMYMas"
+      ]
+    },
+    {
+      "id": "point-in-time-features",
+      "tier": "senior",
+      "question": "Write the SQL to build training features for a model that predicts whether a user will purchase next month. How do you make sure no future information leaks in?",
+      "tests": "Whether you can build a feature pipeline in SQL that is correct with respect to time.",
+      "answer": "Fix a cut-off date for each training example. Features may only use rows strictly before the cut-off, and the label comes from the period after it. In SQL: a CTE that filters events with event_time < cutoff, aggregated to one row per user (count of orders, total and average spend, days since last order, days since signup), LEFT JOINed from the users table so users with no history still appear with 0 or NULL. Compute the label in a separate CTE over [cutoff, cutoff + 1 month) and join it on.\n\nTo get more training data, repeat this for several cut-off dates and stack the results, joining features to labels on both user and cut-off. Avoid columns that are overwritten over time, such as a user's current status, unless the table keeps history, because their present value describes the future. Use the same SQL, or the same feature store definitions, for training and for serving, so the model sees features computed the same way in both places (avoiding training-serving skew).",
+      "followUps": [
+        "How would you generate features for several cut-off dates in one query?",
+        "What is training-serving skew, and how does computing features in one place prevent it?"
+      ],
+      "mistakes": [
+        "Aggregating a user's entire history without a cut-off.",
+        "Using an INNER JOIN, which silently drops users with no history, often exactly the ones most likely to churn."
+      ],
+      "reported": [],
+      "sources": [
+        "https://prachub.com/resources/machine-learning-coding-interview-questions-numpy-pandas-and-model-implementation",
+        "https://duckdb.org/docs/2.0/sql/functions/window_functions"
+      ]
+    },
+    {
+      "id": "slow-query",
+      "tier": "senior",
+      "question": "A feature query that joins two large tables now takes 40 minutes. How would you investigate and speed it up?",
+      "tests": "Practical query performance thinking, not syntax.",
+      "answer": "Measure before changing anything: run EXPLAIN (EXPLAIN ANALYZE in PostgreSQL, the query profile in Snowflake or BigQuery) to see where the time goes: full table scans, a join that produces far more rows than expected, a large sort, or data spilling to disk.\n\nCommon fixes: filter as early as possible, especially on the date or partition column, so the engine can skip whole partitions; select only the columns you need, which matters a lot in columnar warehouses; aggregate before joining so the join works on fewer rows; make sure join keys have the same type, since a conversion can block indexes; add indexes on join and filter columns in row-based databases such as PostgreSQL; check for an accidental fan-out or cross join; and for huge distinct counts, consider an approximate function. If the same features are recomputed daily, compute them incrementally (only new days) or materialise intermediate tables.",
+      "followUps": [
+        "How does partitioning a table by date help, and when does it not?",
+        "Why can SELECT * be much more expensive in BigQuery than in PostgreSQL?"
+      ],
+      "mistakes": [
+        "Adding indexes or rewriting the query before reading the plan.",
+        "Applying a function to an indexed or partition column in WHERE, which can stop the engine from using it."
+      ],
+      "reported": [],
+      "sources": [
+        "https://www.postgresql.org/docs/current/using-explain.html",
+        "https://prachub.com/companies/amazon/positions/data-scientist"
+      ]
+    }
+  ]
+}

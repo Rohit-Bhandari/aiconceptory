@@ -3,10 +3,162 @@ title: "SQL for ML"
 description: "Write the joins and window-function queries that feature pipelines and interviews need."
 id: "0-sql-for-ml"
 number: "0.5"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 11
+minutes: 30
 difficulty: beginner
 topics: ["Joins and when each type is the right one","Window functions: running totals, ranks, lags","Building a feature table with a query","Typical SQL interview questions"]
 ---
+
+In most companies, the data a model learns from lives in a database or a data warehouse, and the first step of almost every ML project is a SQL query. SQL is also one of the most common interview rounds for ML and data roles, often a live session on joins and window functions. This lesson covers the parts that matter most for both, and the traps that make queries return wrong numbers without any error. By the end you will be able to:
+
+- choose the right join, and find rows that have no match,
+- avoid the three NULL traps that silently drop rows or return nothing,
+- use window functions for ranks, previous values and running totals,
+- build a per-user feature table that only uses data from before the prediction date.
+
+The examples use standard SQL, which runs on PostgreSQL, SQLite, DuckDB, BigQuery and Snowflake with at most small changes. The notebook uses SQLite, which comes with Python, so there is nothing to install.
+
+## How SQL reads a query
+
+You write `SELECT` first, but the database works through a query in a different order:
+
+1. `FROM` and `JOIN`: build the combined rows
+2. `WHERE`: keep some rows
+3. `GROUP BY`: form groups
+4. `HAVING`: keep some groups
+5. `SELECT`: compute the output columns, including window functions
+6. `ORDER BY`: sort
+7. `LIMIT`: cut to the first N rows
+
+That order explains several rules that otherwise feel arbitrary:
+
+- `WHERE` filters **rows** before grouping, so it can't use `COUNT(...)` or other aggregates. `HAVING` filters **groups** after grouping, so it can.
+- Window functions are worked out in the `SELECT` step, after `WHERE`. So you can't filter on them in `WHERE`; wrap the query in a CTE (a `WITH` block) and filter outside it. DuckDB, Snowflake and BigQuery also have a `QUALIFY` clause for this.
+
+## Joins
+
+A join combines two tables on a key. The join type decides which rows survive. It works exactly like pandas' `merge` from lesson 0.3. Try each one:
+
+<JoinExplorer language="sql" />
+
+Two patterns come up constantly:
+
+```sql
+-- Rows with no match (an "anti-join"): customers who never ordered
+SELECT c.*
+FROM customers c
+LEFT JOIN orders o ON o.customer_id = c.customer_id
+WHERE o.order_id IS NULL;
+
+-- The same thing with NOT EXISTS
+SELECT c.* FROM customers c
+WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id);
+```
+
+## Three NULL traps
+
+`NULL` means "unknown". Comparing anything with an unknown value gives *unknown*, not true, and `WHERE` keeps only rows where the condition is true. That one rule causes three of the most common SQL bugs.
+
+**1. A filter in `WHERE` undoes a `LEFT JOIN`.** You want every customer with their *paid* orders:
+
+```sql
+SELECT c.name, o.order_id
+FROM customers c LEFT JOIN orders o ON o.customer_id = c.customer_id
+WHERE o.status = 'paid';                       -- customers with no orders vanish
+
+SELECT c.name, o.order_id
+FROM customers c LEFT JOIN orders o ON o.customer_id = c.customer_id
+                                    AND o.status = 'paid';   -- everyone stays
+```
+
+Customers with no orders get `NULL` in every order column, `NULL = 'paid'` is not true, and the `WHERE` version quietly turns into an inner join. Conditions on the right-hand table of a left join belong in `ON`.
+
+**2. `NOT IN` with a `NULL` returns nothing.** `WHERE id NOT IN (SELECT customer_id FROM orders)` returns **zero rows** if even one `customer_id` in orders is `NULL`, because "not equal to unknown" is never true. Use `NOT EXISTS`.
+
+**3. `COUNT(*)` counts rows; `COUNT(column)` skips `NULL`s.** `AVG(column)` also skips them, which is not the same as treating them as zero. Use `COALESCE(column, 0)` when zero is what you mean, and test for missing values with `IS NULL`, never `= NULL`.
+
+## Window functions
+
+A **window function** computes a value for every row using a set of related rows, its *window*, without collapsing them into one row the way `GROUP BY` does. Its two parts:
+
+```sql
+function(...) OVER (PARTITION BY group_column ORDER BY order_column)
+```
+
+`PARTITION BY` splits the rows into separate windows (here, one per customer), and `ORDER BY` sets the order inside each window. Try the functions you'll use most:
+
+<WindowExplorer />
+
+Maven Analytics' video builds a window function step by step on a table of baby names, ending with the "top 3 per group" query:
+
+<VideoEmbed id="rIcB4zMYMas" title="SQL Window Functions | Clearly Explained | PARTITION BY, ORDER BY, ROW_NUMBER, RANK, DENSE_RANK" credit="Maven Analytics" />
+
+The pattern interviewers ask for most is **top N per group**:
+
+```sql
+WITH ranked AS (
+  SELECT user_id, order_id, amount,
+         ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY amount DESC, order_id) AS rn
+  FROM orders
+)
+SELECT * FROM ranked WHERE rn <= 2;      -- each user's two largest orders
+```
+
+Pick the function for how ties should behave. `ROW_NUMBER` always gives exactly N rows, and a tie-breaker such as `order_id` makes it repeatable. `RANK` and `DENSE_RANK` include everyone tied at the cut-off, so they can return more than N rows.
+
+### The running-total trap
+
+`SUM(amount) OVER (ORDER BY order_date)` is a running total, but its default window is "every row up to the current one **and every row tied with it**". When two orders share a date, both get the same total. [SQLite's documentation](https://sqlite.org/windowfunctions.html) states this default, and PostgreSQL's is the same. When you mean one row at a time, say so:
+
+```sql
+SUM(amount) OVER (ORDER BY order_date, order_id
+                  ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+```
+
+`ROWS BETWEEN 6 PRECEDING AND CURRENT ROW` gives a rolling window of the last 7 rows. That only equals 7 days if every day has exactly one row, so aggregate to one row per day first and fill in missing days.
+
+## Building a feature table
+
+A model that predicts "will this user order next month?" needs one row per user, computed only from data **before** the prediction date:
+
+```sql
+WITH past AS (
+  SELECT * FROM orders
+  WHERE order_date < '2026-04-01' AND status = 'paid'       -- the cut-off
+)
+SELECT u.user_id,
+       COUNT(p.order_id)           AS n_orders,
+       COALESCE(SUM(p.amount), 0)  AS total_spent,
+       AVG(p.amount)               AS avg_order,
+       MAX(p.order_date)           AS last_order
+FROM users u
+LEFT JOIN past p ON p.user_id = u.user_id                    -- keep users with no history
+GROUP BY u.user_id;
+```
+
+The cut-off line is what keeps future information out. Without it, the features would include the very orders the model is meant to predict, and it would look excellent offline and fail in production. The `LEFT JOIN` matters too: an inner join would drop users with no orders, who are often the ones the model most needs to see.
+
+One more trap: **fan-out**. Join a one-row-per-user table to orders (many rows per user) and then `SUM` a user-level column, and each user is counted once per order. Aggregate each table to the level you need *before* joining.
+
+## Try it
+
+The notebook builds a small shop database in SQLite. It shows each trap above with real output, builds the feature table with an April label, and ends with four classic interview queries and their solutions: second-highest value, top spender per city, month-over-month change, and consecutive-day orders.
+
+<OpenInColab notebook="notebooks/setup/sql-for-ml.ipynb" />
+
+### Common mistakes
+
+- Filtering the right-hand table of a `LEFT JOIN` in `WHERE` instead of `ON`.
+- Using `NOT IN` on a column that can contain `NULL`.
+- Writing `= NULL` instead of `IS NULL`.
+- Filtering on a window function in `WHERE`.
+- Using `ROW_NUMBER` without a tie-breaker, so results change between runs.
+- Relying on the default window frame for a running total when the order column has ties.
+- Summing after a one-to-many join and counting values twice.
+- Building features from all of history instead of data before the cut-off date.
+
+## Interview questions
+
+<InterviewQA lesson="0-sql-for-ml" />
