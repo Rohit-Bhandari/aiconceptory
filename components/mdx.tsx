@@ -18,6 +18,8 @@ import { SampleSizeExplorer } from '@/components/lesson/SampleSizeExplorer';
 import { PeekingSimulator } from '@/components/lesson/PeekingSimulator';
 import { EntropyExplorer } from '@/components/lesson/EntropyExplorer';
 import { OptimizerRace } from '@/components/lesson/OptimizerRace';
+import { SplitExplorer } from '@/components/lesson/SplitExplorer';
+import { OverfitExplorer } from '@/components/lesson/OverfitExplorer';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -42,6 +44,8 @@ export function getMDXComponents(components?: MDXComponents) {
     PeekingSimulator,
     EntropyExplorer,
     OptimizerRace,
+    SplitExplorer,
+    OverfitExplorer,
     ...components,
   } satisfies MDXComponents;
 }

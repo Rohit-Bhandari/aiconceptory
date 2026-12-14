@@ -3,10 +3,102 @@ title: "Data splits, cross-validation and leakage"
 description: "Split data correctly and spot the leaks that make a model look better than it is."
 id: "2-splits-cv-leakage"
 number: "2.2"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 14
+minutes: 30
 difficulty: beginner
 topics: ["Train, validation and test sets","k-fold and time-based cross-validation","Common kinds of data leakage","How to detect leakage in a project"]
 ---
+
+A model's score is only as honest as the data it was measured on. Split the data the wrong way and a mediocre model looks brilliant offline, then disappoints in production. This lesson is about getting the split right and catching the leaks that inflate scores. By the end you will be able to:
+
+- explain what the training, validation and test sets are each for, and why the test set is used once,
+- run k-fold, stratified, time-based and grouped cross-validation, and choose between them,
+- name the main kinds of data leakage and measure how much each inflates a score,
+- audit a project for leaks with a short checklist.
+
+## Three sets, three jobs
+
+- **Training set:** the model fits its parameters here.
+- **Validation set:** you compare models and tune settings such as tree depth here. Because you make choices based on its score, that score becomes slightly optimistic.
+- **Test set:** touched **once**, at the end, to estimate how the final model will do on new data. If you look at the test score, change something and look again, you have turned it into a second validation set.
+
+Evaluating on the data you trained on measures memory, not learning. A fully grown decision tree can score perfectly on its training rows and badly on anything new.
+
+The most important rule: **the split should look like production.** If the model will predict next month from past months, split by time. If it will meet customers it has never seen, keep each customer's rows on one side. Google's *Rules of Machine Learning* put it plainly in Rule #33: if you produce a model based on the data until January 5th, test the model on the data from January 6th and after.
+
+## Cross-validation
+
+With limited data, one validation split is noisy: a different random split could give a noticeably different score. **K-fold cross-validation** splits the data into k blocks, trains on k − 1 of them and tests on the remaining one, k times, so every row is tested exactly once. You report the average and the spread. StatQuest shows the idea in a few minutes.
+
+<VideoEmbed id="fSytzGwwBVw" title="Machine Learning Fundamentals: Cross Validation" credit="StatQuest with Josh Starmer" start={69} end={316} />
+
+Plain k-fold assumes rows are independent and interchangeable. Real data often is not, which is why there are several versions:
+
+- **Stratified k-fold** keeps the class balance the same in every fold. With a rare class, a plain split can leave some folds with almost no positives. In the notebook's 300-row sample, plain 5-fold gave fold churn rates from 3.3% to 11.7%; stratified folds stayed between 6.7% and 8.3%.
+- **Time series split** (forward chaining) trains on everything before a cut-off and tests on the block after it, the way the model will be used.
+- **Group k-fold** keeps all rows of one customer (or patient, device, session) in the same fold, so the model is always tested on people it has never seen.
+
+Try them below. Each row is one fold over 24 weeks of data from six customers. Watch how many test weeks plain k-fold lets the model see the future of, and how many customers end up on both sides.
+
+<SplitExplorer />
+
+The choice is about production, not taste. Use a time split when you will predict the future, and a grouped split when you will meet new customers. When both are true, combine them: split by time and also keep customers from the test period out of training.
+
+## Why time matters
+
+In the shared churn dataset, the churn rate falls from 13% in January to 5% in December, because the riskiest customers leave early in the year. A random split mixes all months, so the model is tested on a world with an 8% churn rate. The real future has about 5%. In the notebook the ROC-AUC happens to come out similar both ways (0.770 random, 0.772 by time), but every number that depends on the base rate, such as precision or how many customers the retention team should contact, would be planned for the wrong world. A random split also hides **drift**: it cannot tell you that the model will face something different next month.
+
+## Leakage
+
+**Data leakage** means information that will not be available when the model is used gets into training or evaluation. The offline score is inflated and the model fails quietly in production. It comes in two families.
+
+**Target leakage** is a feature that carries the answer, usually because it is recorded after, or because of, the outcome. Rajistics gives two quick real-world examples in 90 seconds, including a skin-cancer model that learned to look for the ruler doctors put next to worrying tumours.
+
+<VideoEmbed id="NaySLPTCgDM" title="Examples of Data or Target Leakage in Machine Learning" credit="Rajistics" />
+
+In the churn data, `cancel_reason` is filled in only after a customer cancels. Add it as a feature and the model scores a perfect 1.0. Score every feature on its own and it stands out immediately: 1.0, while the best honest feature reaches 0.72.
+
+**Train-test contamination** is test information leaking in through the *process*. The notebook measures three kinds:
+
+| Leak | Leaky score (ROC-AUC) | Honest score |
+|---|---|---|
+| Pick the 20 "best" of 1,000 pure-noise columns using all rows, then cross-validate | 0.79 | about chance (0.40) |
+| Copy each churner ten times, then split | 0.998 | 0.717 (copy only within training) |
+| Random folds when the label belongs to the customer | 0.753 | 0.696 (grouped folds) |
+
+The first one is the most surprising. The columns are pure noise, yet selecting them with the labels of every row, including the rows that will later be test folds, finds noise that happens to line up with those labels. Scaling and imputing on all the data leak too, less dramatically, because they do not use the label.
+
+The fix for contamination is mechanical: **split first, and put every step that learns from data into a `Pipeline`**. Then cross-validation refits the imputer, scaler, encoder, feature selector and model inside each fold, exactly as they will run in production. Nothing protects you from target leakage except thinking about *when* each value becomes known.
+
+## A leakage checklist
+
+When a model looks too good, or does well offline and badly in production, check:
+
+1. **Timing.** Is every feature known at the moment of prediction? Score each feature alone; one that is nearly perfect is almost always a leak.
+2. **The split.** Does it follow time, and keep groups together, the way production will?
+3. **Preprocessing.** Is everything fitted inside the folds, in a pipeline?
+4. **Duplicates and resampling.** Can copies or near-copies of a row land on both sides?
+5. **Drift.** Has the data or the base rate changed since training?
+6. **Training-serving skew.** Are features computed by the same code, from the same sources, online and offline?
+
+## Notebook
+
+The notebook does a proper train, validation and test split with one look at the test set, compares k-fold with stratified k-fold, compares a random split with a time split, and reproduces each leak above with its honest counterpart.
+
+<OpenInColab notebook="notebooks/ml-fundamentals/splits-cv-leakage.ipynb" />
+
+### Common mistakes
+
+- Tuning on the test set, or looking at it after every change.
+- Shuffling time-ordered data before splitting.
+- Letting the same customer, patient or device appear in both training and test when production will meet new ones.
+- Scaling, imputing or selecting features on all the data before splitting.
+- Oversampling before splitting.
+- Using a feature that is recorded after the outcome.
+- Trusting cross-validation to catch a leaky feature. It will not: the leak is in every fold.
+
+## Interview questions
+
+<InterviewQA lesson="2-splits-cv-leakage" />

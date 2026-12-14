@@ -3,10 +3,125 @@ title: "Framing an ML problem"
 description: "Turn a vague business request into a well-defined ML task with a baseline and a success metric."
 id: "2-framing-ml-problem"
 number: "2.1"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 20
 difficulty: beginner
 topics: ["Supervised vs unsupervised and other problem types","Picking a success metric","Why a simple baseline comes first","When ML is the wrong tool"]
 ---
+
+Most ML projects that fail do not fail at the model. They fail earlier, because nobody wrote down exactly what to predict, for whom, when, and how anyone would know it worked. This lesson is about that first step. It is also one of the most common openers in interviews: "How would you use ML to…?" By the end you will be able to:
+
+- turn a business wish into a precise prediction task: the decision, the label, the moment of prediction and the inputs allowed,
+- name the type of problem, such as supervised, unsupervised, classification or regression,
+- pick a success metric that matches what the business will do with the predictions,
+- build baselines before models, and recognise when ML is the wrong tool.
+
+All of Module 2 uses one running example, a subscription business that wants to reduce churn, so each lesson builds on the last.
+
+## From a wish to a task
+
+"Use ML to reduce churn" is a goal, not a task. To make it a task, answer six questions in order:
+
+<Mermaid chart={`flowchart LR
+  A["1. What decision<br/>will we take?"] --> B["2. Who is scored,<br/>and when?"]
+  B --> C["3. What exactly is<br/>the label?"]
+  C --> D["4. Which inputs exist<br/>at that moment?"]
+  D --> E["5. Which metric<br/>matches the decision?"]
+  E --> F["6. What baseline<br/>must we beat?"]`} />
+
+For the churn example:
+
+| Question | Answer |
+|---|---|
+| Decision | The retention team sends a discount offer to the riskiest 10% of active customers each month. |
+| Unit and moment | One active customer, scored on the 1st of each month. |
+| Label | 1 if the customer cancels within the next 30 days, else 0. |
+| Inputs allowed | Only what is known on the 1st: plan, tenure, recent logins, support tickets, failed payments. Not the reason a customer gave when cancelling, which only exists afterwards. |
+| Metric | How many real churners are in the top 10%, and the money saved minus the cost of offers. |
+| Baselines | Contact nobody; contact a random 10%; a rule such as "inactive for 14 days or a failed payment". |
+
+Write the label down precisely, with its time window, before touching any model. "Unhappy customers" is not a label; "cancels within 30 days of the scoring date" is. Vague labels cause most of the trouble you will meet later, including the leakage in lesson 2.2.
+
+The same six questions work for any problem. For fraud detection the decision is to block or review a payment in real time, the label (a confirmed chargeback) arrives weeks later, and missing a fraud costs far more than reviewing a good payment. Those details change the metric, the data split and the threshold.
+
+## What kind of problem is it?
+
+The label decides the family of methods:
+
+| Type | Learns from | Example |
+|---|---|---|
+| **Supervised: classification** | inputs with a category label | churn or not; spam or not; which of 10 products |
+| **Supervised: regression** | inputs with a number label | revenue next month; delivery time |
+| **Ranking** | inputs with relevance or preference | order search results; order customers by risk |
+| **Unsupervised** | inputs only | customer segments; unusual transactions |
+| **Semi-supervised** | a few labels plus many unlabelled inputs | medical images where only some are reviewed |
+| **Self-supervised** | labels made from the data itself | predicting the next word, how language models are pretrained |
+| **Reinforcement learning** | rewards for actions | choosing which offer to show, learning from responses |
+
+The choice is often a design decision rather than a fact about the data. Delivery time is a number, but if the business only acts when an order will be more than 10 minutes late, a classifier of "late or not" may be simpler and more accurate. Churn is a yes/no outcome, but the retention team needs customers *ordered* by risk, so what really matters is how well the model ranks. Lesson 2.7 covers ranking metrics.
+
+## Picking a success metric
+
+Three layers of metrics, from slow and important to fast and convenient:
+
+- **Business metric:** what the company cares about, such as retained revenue. Slow to measure and moved by many things besides your model.
+- **Online metric:** measured in production, usually in an A/B test, such as the churn rate among contacted customers.
+- **Offline metric:** computed on held-out data before launch, such as precision at k or ROC-AUC. You iterate on this one, so it must track the other two.
+
+The offline metric should mirror the decision. The retention team contacts the top 10%, so the metric that matters is **how many real churners land in that 10%**. Put money on it. Suppose an offer costs ₹100, a saved customer is worth ₹3,000, and 40% of contacted would-be churners accept. Each real churner contacted is worth 0.4 × ₹3,000 = ₹1,200, so a contact list pays off only if more than 100 / 1,200 ≈ 8.3% of it is real churners. That break-even point is something accuracy would never tell you.
+
+The notebook runs this campaign on the last three months of the data:
+
+| Approach (top 10% each month) | Share of contacts who were churners | Value over 3 months |
+|---|---|---|
+| Random 10% | 3.8% | −₹32,200 |
+| Rule: inactive 14 days or failed payment | 10.9% | ₹18,200 |
+| Logistic regression | 18.6% | ₹73,400 |
+
+Add **guardrail metrics** that must not get worse, such as the total cost of offers or complaints from customers who feel spammed. Google's *Rules of Machine Learning* put metrics before models: "First, design and implement metrics" (Rule #2), and choose "a simple, observable and attributable metric" for your first objective (Rule #13).
+
+## Baselines first
+
+A baseline gives every later number a meaning. Three levels, from dumb to sensible:
+
+1. **A constant.** Predict the most common class, or the average. scikit-learn's `DummyClassifier` does this.
+2. **A rule an expert would write.** "Inactive for 14 days or a failed payment."
+3. **A simple model.** Logistic regression on a few clean features.
+
+On the test months, "nobody churns" scores 95.1% accuracy, the best of all three, while catching zero churners. That is why accuracy is the wrong metric for a rare outcome (lesson 2.5). The logistic regression at the default 0.5 threshold flags only 15 customers out of nearly 6,000, because churn probabilities are mostly small; the threshold is a business choice (lesson 2.6), and the campaign above uses "top 10%" instead.
+
+Baselines also catch bugs. If a simple model scores almost perfectly, suspect leakage before celebrating. And they tell you whether a complex model is worth its cost: here the rule already captures about a quarter of the model's value with no training, data pipeline or monitoring.
+
+## When ML is the wrong tool
+
+Google's first rule of ML is "Don't be afraid to launch a product without machine learning." Be sceptical when:
+
+- **A rule does nearly as well.** Rules are cheaper to build, explain and maintain. Ship the rule, collect data, and revisit (their Rule #3: move to ML when the heuristic becomes too complex).
+- **There is no label** and no realistic way to get one.
+- **Nobody can act on the prediction.** A churn score with no retention team is only a dashboard.
+- **Every mistake must be explained or is unacceptable,** as in some legal or safety decisions.
+- **The world changes faster than you can retrain.**
+- **An exact algorithm already solves it,** such as sorting, routing or tax rules.
+- **The model's running cost exceeds its value over the baseline.**
+
+## Notebook
+
+The notebook frames the churn problem on the shared Module 2 dataset, shows why `cancel_reason` can never be a feature, builds the three baselines, runs the 10% campaign with the business numbers above, and ends with an exercise to frame fraud detection the same way.
+
+<OpenInColab notebook="notebooks/ml-fundamentals/framing-ml-problem.ipynb" />
+
+### Common mistakes
+
+- Choosing a model before writing down the decision, the label and its time window.
+- Using features that only exist after the outcome, such as a cancellation reason.
+- Reporting accuracy for a rare outcome.
+- Judging a model without a baseline, or only against a trivial one.
+- Treating the 0.5 threshold as fixed instead of a business choice.
+- Optimising an offline metric that does not match how predictions are used.
+- Building a model where a simple rule would capture most of the value.
+
+## Interview questions
+
+<InterviewQA lesson="2-framing-ml-problem" />

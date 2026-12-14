@@ -3,10 +3,116 @@ title: "Feature engineering"
 description: "Prepare raw columns into features a model can use well."
 id: "2-feature-engineering"
 number: "2.4"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 12
+minutes: 30
 difficulty: beginner
 topics: ["Handling missing data","Encoding categorical variables","Scaling and normalising numbers","Creating features from dates and text"]
 ---
+
+On tabular data, good features usually matter more than the choice of model. Feature engineering turns raw columns into inputs that make the pattern easy to learn, and it is also where many leaks and production bugs are born. By the end of this lesson you will be able to:
+
+- investigate *why* values are missing, and choose between dropping, imputing and flagging,
+- encode categories with one-hot, ordinal and target encoding, and avoid target encoding's leak,
+- know which models need scaled features, and why trees do not,
+- build lag, change and rolling-window features without peeking at the future,
+- put every step into one pipeline so training and production match.
+
+Everything here runs on the shared churn dataset, evaluated on a time split: train on January to September, test on October to December.
+
+## Missing values: ask why first
+
+Before choosing a fix, find out why values are missing, because the reason decides the fix:
+
+- **Missing completely at random:** a glitch dropped values, and missingness tells you nothing.
+- **Missing at random:** missingness depends on other columns you have, so they can help fill it in.
+- **Missing not at random:** missingness depends on the value itself or on the outcome. Then *being missing is information.*
+
+In the churn data, login counts are missing for the 17% of rows from customers without the app, and those customers churn at 12% against 7% for everyone else. Age is missing for people who skipped the sign-up field, and that says almost nothing. Same symptom, different meaning.
+
+The options, measured in the notebook with a logistic regression:
+
+| Approach | Test ROC-AUC | Note |
+|---|---|---|
+| Drop rows with any missing value | 0.787 | Looks best, but scores only 76% of customers and cannot score the riskiest group at all |
+| Fill with the median | 0.771 | Throws away the fact that a value was missing |
+| Median plus a "was missing" flag | 0.776 | Lets the model use the missingness signal |
+| Boosted trees, leave the gaps as NaN | 0.772 | scikit-learn's gradient boosting learns which way missing values should go at each split |
+
+Dropping rows is the trap: the score is measured on an easier subset, and in production the model would have no answer for a fifth of customers. Fit any imputer on training data only, inside the pipeline.
+
+## Encoding categories
+
+Models need numbers, so categories must be encoded. Which method depends on the column and the model:
+
+- **One-hot encoding** makes one 0/1 column per category. The safe default for unordered categories with few values, such as payment method. Set `handle_unknown="ignore"` so a category first seen in production does not crash the model.
+- **Ordinal encoding** maps categories to 0, 1, 2. Right for categories with a real order, such as basic, standard and premium plans. For unordered categories it invents a fake order, which misleads linear models.
+- **Target encoding** replaces each category with the average target for that category, shrunk towards the overall average when the category is rare. One column instead of hundreds, which suits **high-cardinality** features such as city, merchant or product ID.
+
+The churn data has 284 cities, and 115 of them have fewer than 20 rows. One-hot encoding them adds 284 mostly empty columns and makes the logistic regression *worse* than leaving city out (ROC-AUC 0.7688 against 0.7756). Target encoding helps (0.7785).
+
+Target encoding has a trap. Done naively, each row's own label is part of its category's average: in a city with two customers, one of whom churned, the churner's city is encoded as 0.5, and the model learns to read its own answer. The notebook measures it: the naive city encoding scores ROC-AUC 0.628 on the training data and 0.554 on the test months. The fix is **cross-fitting**: encode each row using averages computed from the *other* folds only. scikit-learn's `TargetEncoder` does this inside `fit_transform`, and its cross-fitted encoding scores 0.542 on training and 0.554 on test: no false promise. StatQuest walks through one-hot, label, target and k-fold target encoding step by step.
+
+<VideoEmbed id="589nCGeWG1w" title="One-Hot, Label, Target and K-Fold Target Encoding, Clearly Explained!!!" credit="StatQuest with Josh Starmer" start={279} end={878} />
+
+## Scaling: which models care?
+
+**Standardising** a feature means subtracting its mean and dividing by its standard deviation, so every feature has a comparable range. It matters for models that compare features by size:
+
+- **Distance-based models** (k-nearest neighbours, k-means, SVMs): unscaled, the monthly charge in rupees drowns out a count of failed payments. In the notebook, k-nearest neighbours scores 0.730 unscaled and 0.738 scaled.
+- **Regularised linear models**: the penalty sees raw weight sizes (lesson 2.3).
+- **Anything trained by gradient descent**: unscaled features make the loss surface a long, narrow valley (lesson 1.7). The logistic regression's solver needs 447 steps on unscaled churn data and 12 on scaled data.
+
+**Tree models do not care.** Each split compares one feature with a threshold, and rescaling does not change the order of values, so the boosted trees score exactly 0.7718 either way.
+
+For skewed features such as counts and money, a **log transform** (`np.log1p`, which handles zeros) pulls in the long tail. It reduces the skew of logins from 4.1 to about 0, yet here it slightly *lowers* the logistic regression's score (0.772 against 0.776). A transform that "should" help is a hypothesis; check it on validation data like any other change.
+
+## Features from time
+
+Raw columns describe one moment. Often the strongest signal is a **change**: a customer whose logins fell from 30 to 5 is more worrying than one who always logs in 5 times. Three kinds of time features:
+
+- **Lags:** last month's value, computed per customer with `groupby("customer_id").shift(1)`.
+- **Changes:** this month minus last month, or a ratio.
+- **Rolling windows:** support tickets over the last three months.
+
+The rule: **windows must look only backwards** from the moment of prediction. The notebook builds the honest versions, which nudge the boosted trees from 0.7718 to 0.7728 (the simulated customers do not trend much; in real products a drop in usage is one of the signals churn teams watch most). Then it builds a *centred* three-month window, which includes next month's tickets. The score jumps to 0.801, and that jump is a leak: next month's tickets do not exist on the 1st of this month.
+
+Dates themselves give features too: day of week, month, hour, days until a contract renews, time since sign-up. For text, simple counts (length, number of links) and keyword flags are a start; Module 7 covers embeddings.
+
+## One pipeline for everything
+
+Put every step that learns from data into one `Pipeline`, with a `ColumnTransformer` to treat each column type differently:
+
+```python
+pipe = make_pipeline(
+    ColumnTransformer([
+        ("num", make_pipeline(SimpleImputer(strategy="median", add_indicator=True), StandardScaler()), numeric_cols),
+        ("plan", OneHotEncoder(handle_unknown="ignore"), ["plan"]),
+        ("city", TargetEncoder(), ["city"]),   # cross-fitted inside fit_transform
+    ]),
+    LogisticRegression(max_iter=1000),
+)
+```
+
+This does three jobs at once. Cross-validation refits every step inside each fold, so nothing leaks (lesson 2.2). The fitted object carries its preprocessing with it, so production applies exactly the same steps, which prevents **training-serving skew**. And it makes experiments honest: change one step, rerun, compare. With all the engineered features, this pipeline is the best logistic regression in the notebook at 0.780.
+
+## Notebook
+
+The notebook investigates the missing values, compares the four ways of handling them, tries each encoding (including the leaky target encoding next to the correct one), tests scaling with k-nearest neighbours, trees and a gradient-based solver, builds lag and window features with and without the future, and assembles the full pipeline.
+
+<OpenInColab notebook="notebooks/ml-fundamentals/feature-engineering.ipynb" />
+
+### Common mistakes
+
+- Dropping rows with missing values without asking why they are missing.
+- Imputing, scaling or encoding with the whole dataset before splitting.
+- Label-encoding unordered categories for a linear model.
+- One-hot encoding a column with thousands of rare values.
+- Target encoding without cross-fitting, so each row sees its own label.
+- Rolling windows that include the period being predicted.
+- Computing features one way for training and another way in production.
+
+## Interview questions
+
+<InterviewQA lesson="2-feature-engineering" />
