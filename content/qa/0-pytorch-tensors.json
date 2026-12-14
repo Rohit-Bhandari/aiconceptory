@@ -1,0 +1,239 @@
+{
+  "lesson": "0-pytorch-tensors",
+  "researched": "2026-12-14",
+  "questions": [
+    {
+      "id": "how-autograd-works",
+      "tier": "must",
+      "question": "How does PyTorch's autograd work? What happens when you call loss.backward()?",
+      "tests": "Whether you understand the recorded graph and the chain rule, not just the API.",
+      "answer": "When a tensor has requires_grad=True, every operation that uses it is recorded as it runs. The result is a graph built on the fly: the leaves are your inputs and parameters, and each result tensor points back, through its grad_fn, to the operation that produced it. Because the graph is recorded during each forward pass, ordinary Python control flow (if statements, loops of varying length) just works.\n\nloss.backward() walks that graph in reverse, from the loss to the leaves. At each operation it applies the chain rule: it multiplies the gradient arriving from above by that operation's local derivative and passes the result to its inputs. Gradients that reach a leaf are added into its .grad attribute. Formally this is reverse-mode automatic differentiation, computing vector-Jacobian products; for a scalar loss the vector is simply 1.\n\nBy default the graph is freed after backward to save memory, so calling backward a second time on the same graph raises an error unless you pass retain_graph=True.",
+      "followUps": [
+        "Why is the graph rebuilt every forward pass, and what does that buy you?",
+        "What does retain_graph=True do, and when would you need it?"
+      ],
+      "mistakes": [
+        "Describing backward as numerical differentiation; it computes exact derivatives with the chain rule.",
+        "Saying the graph is defined once ahead of time, as in older static-graph frameworks."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/notes/autograd.html",
+        "https://www.youtube.com/watch?v=M0fX15_-xrY"
+      ]
+    },
+    {
+      "id": "why-zero-grad",
+      "tier": "must",
+      "question": "Why do you call optimizer.zero_grad() in a training loop? What happens if you forget it?",
+      "tests": "The most common training-loop bug, and whether you know the behaviour is deliberate.",
+      "answer": "backward() adds new gradients to whatever is already in each parameter's .grad; it does not overwrite. If you never clear them, every step uses the sum of all previous steps' gradients, so updates grow larger and point in a stale direction, and training behaves erratically or diverges.\n\nThe adding is deliberate: it is how gradient accumulation works. To simulate a batch of 128 on a GPU that fits 32, run backward on four batches of 32 (scaling each loss by 1/4), then call optimizer.step() and zero_grad() once.\n\nSince PyTorch 2.0, zero_grad() sets gradients to None by default instead of filling them with zeros, which saves memory. Code that reads param.grad right after zero_grad must handle None.",
+      "followUps": [
+        "Write the loop for gradient accumulation over four micro-batches.",
+        "Does it matter whether zero_grad comes before backward or after step?"
+      ],
+      "mistakes": [
+        "Thinking backward() overwrites .grad.",
+        "Forgetting to scale the loss when accumulating gradients, so the effective learning rate changes."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/generated/torch.optim.Optimizer.zero_grad.html",
+        "https://docs.pytorch.org/docs/stable/notes/autograd.html"
+      ]
+    },
+    {
+      "id": "tensor-vs-ndarray",
+      "tier": "must",
+      "question": "How is a PyTorch tensor different from a NumPy array, and what should you watch for when converting between them?",
+      "tests": "Practical fluency moving data between the two libraries.",
+      "answer": "Both are n-dimensional arrays with similar indexing and broadcasting rules. A tensor adds two things: it can live on a GPU or other accelerator, and it can record operations for autograd.\n\nWhen converting, watch three things. Memory: torch.from_numpy(a) and tensor.numpy() share memory with the original on the CPU, so changing one changes the other, while torch.tensor(a) makes a copy. Type: NumPy defaults to float64 and PyTorch models to float32, so a tensor made from a float64 array can cause dtype mismatches or slower maths. Gradients and device: .numpy() fails on a tensor that requires gradients or lives on a GPU, so use tensor.detach().cpu().numpy().",
+      "followUps": [
+        "Why do deep learning models usually use float32 or lower precision?",
+        "What does .item() do, and why can calling it every step slow down GPU training?"
+      ],
+      "mistakes": [
+        "Assuming torch.from_numpy copies the data.",
+        "Feeding float64 tensors into a float32 model."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/generated/torch.from_numpy.html",
+        "https://docs.pytorch.org/docs/stable/tensors.html"
+      ]
+    },
+    {
+      "id": "no-grad-detach-eval",
+      "tier": "often",
+      "question": "What is the difference between torch.no_grad(), tensor.detach(), torch.inference_mode() and model.eval()?",
+      "tests": "Whether you can tell gradient tracking apart from layer behaviour, which candidates often confuse.",
+      "answer": "torch.no_grad() is a context in which operations are not recorded, so no graph is built. Use it for evaluation and for updating weights by hand. torch.inference_mode() is a stricter, faster version for pure inference; tensors created inside it cannot be used later in computations that autograd records. tensor.detach() returns a tensor that shares the same data but is cut off from the graph, used to stop gradients flowing through one value or to log it.\n\nmodel.eval() is a different thing entirely: it switches layers such as dropout and batch normalisation to their inference behaviour (no dropout; use the running statistics). It does not turn off gradient tracking. Correct evaluation code usually needs both: model.eval() and torch.no_grad() (or inference_mode()). Then call model.train() before training again.",
+      "followUps": [
+        "What goes wrong if you evaluate without model.eval()?",
+        "When would you use detach() inside a training step?"
+      ],
+      "mistakes": [
+        "Believing model.eval() disables gradients.",
+        "Forgetting model.train() after evaluation, so dropout stays off."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/notes/autograd.html",
+        "https://docs.pytorch.org/docs/stable/generated/torch.nn.Module.html"
+      ]
+    },
+    {
+      "id": "grad-is-none",
+      "tier": "often",
+      "question": "After loss.backward(), some_tensor.grad is None. What are the possible reasons?",
+      "tests": "Debugging gradient flow, a daily task when training models.",
+      "answer": "Several causes. The tensor is not a leaf: PyTorch stores .grad only on leaves (tensors you created with requires_grad=True, such as model parameters). For an intermediate result, call .retain_grad() before backward. The tensor never had requires_grad=True. The tensor was not used in computing the loss, or the path was cut, for example by .detach(), .item(), .numpy(), a round trip through NumPy, or a computation inside torch.no_grad(). Or the tensor you are inspecting is a copy rather than the parameter itself: model.weight.to(device) creates a new non-leaf tensor if the model was not moved first.\n\nA common practical case: after optimizer.zero_grad(), gradients are None until the next backward, because zero_grad sets them to None by default.",
+      "followUps": [
+        "How would you check which parameters received no gradient after a backward pass?",
+        "Why does creating a parameter and then calling .to('cuda') on it make it a non-leaf?"
+      ],
+      "mistakes": [
+        "Converting to NumPy in the middle of the forward pass and losing the gradient path.",
+        "Expecting intermediate activations to keep .grad automatically."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/notes/autograd.html",
+        "https://docs.pytorch.org/docs/stable/generated/torch.Tensor.retain_grad.html"
+      ]
+    },
+    {
+      "id": "in-place-autograd",
+      "tier": "often",
+      "question": "Why can an in-place operation break autograd? Give an example and the fix.",
+      "tests": "Whether you know what backward needs from the forward pass.",
+      "answer": "To compute gradients, many operations save tensors from the forward pass. sigmoid saves its output, because its derivative is sigmoid(x) × (1 − sigmoid(x)); multiplication saves both inputs. If you then modify a saved tensor in place, for example s = torch.sigmoid(x); s.mul_(2), the value the backward pass needs has been overwritten.\n\nPyTorch detects this with a version counter on each tensor. Every in-place change bumps the counter, and when backward finds a saved tensor whose version has changed it raises 'one of the variables needed for gradient computation has been modified by an inplace operation'. The fix is the out-of-place version, s = s * 2, which creates a new tensor and leaves the saved one intact. Leaf tensors that require gradients also cannot be modified in place outside torch.no_grad(), which is why manual weight updates are wrapped in it.",
+      "followUps": [
+        "Why is it fine to update weights in place inside torch.no_grad()?",
+        "Are in-place operations ever worth using in a model?"
+      ],
+      "mistakes": [
+        "Silencing the error by detaching, which silently stops gradients.",
+        "Assuming in-place is always faster and therefore better."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-experiences/openai-machine-learning-engineer-interview-experience-prefix-matrix-products-and-streaming-entropy"
+        }
+      ],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/notes/autograd.html",
+        "https://prachub.com/interview-experiences/openai-machine-learning-engineer-interview-experience-prefix-matrix-products-and-streaming-entropy"
+      ]
+    },
+    {
+      "id": "backward-non-scalar",
+      "tier": "often",
+      "question": "Why does calling backward() on a tensor with more than one element raise 'grad can be implicitly created only for scalar outputs'?",
+      "tests": "Whether you know what backward actually computes.",
+      "answer": "backward() computes a vector-Jacobian product: the gradient of some scalar with respect to every input. For a scalar loss the starting vector is just 1, so PyTorch can supply it. For a tensor y with many elements, the gradient of y with respect to the inputs is a whole Jacobian matrix, and PyTorch needs to know which combination of y's elements you want.\n\nThere are two fixes. Usually you meant to reduce to a scalar first, for example y.sum().backward() or a mean loss. Or pass the vector yourself: y.backward(gradient=v) computes the gradient of (v · y). For full Jacobians, torch.autograd.functional.jacobian exists, but it is expensive.",
+      "followUps": [
+        "Why does training only ever need the vector-Jacobian product, never the full Jacobian?",
+        "How does y.sum().backward() differ from y.mean().backward()?"
+      ],
+      "mistakes": [
+        "Passing gradient=torch.ones_like(y) without realising it is the same as summing.",
+        "Computing a full Jacobian when a scalar loss was all that was needed."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/notes/autograd.html",
+        "https://www.youtube.com/watch?v=M0fX15_-xrY"
+      ]
+    },
+    {
+      "id": "view-reshape-contiguous",
+      "tier": "often",
+      "question": "What is the difference between view(), reshape() and contiguous()?",
+      "tests": "Tensor memory layout, which matters for both correctness and speed.",
+      "answer": "A tensor is a block of memory plus a shape and strides, as with NumPy. view() returns a tensor with a new shape over the same memory; it never copies, so it only works when the requested shape can be expressed with the existing strides. After a transpose or permute the memory is no longer laid out row by row, and view() raises an error.\n\nreshape() returns a view when possible and a copy otherwise, so it always works, but you cannot rely on whether it shares memory. contiguous() returns the tensor itself if it is already laid out row by row in memory, and a reordered copy otherwise; x.transpose(0, 1).contiguous().view(...) is the classic pattern. Many fast GPU kernels expect contiguous inputs too.",
+      "followUps": [
+        "Does transpose() copy data?",
+        "Why might reshape silently copy a large tensor, and why does that matter?"
+      ],
+      "mistakes": [
+        "Assuming reshape always shares memory with its input.",
+        "Calling view() on a permuted tensor and being surprised by the error."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/generated/torch.Tensor.view.html",
+        "https://docs.pytorch.org/docs/stable/generated/torch.reshape.html"
+      ]
+    },
+    {
+      "id": "training-loop-steps",
+      "tier": "must",
+      "question": "Write the five steps of a basic PyTorch training loop and say what each one does.",
+      "tests": "Whether you can produce a correct loop from memory and explain the order.",
+      "answer": "For each batch: (1) forward: pred = model(x); (2) loss: loss = loss_fn(pred, y); (3) clear old gradients: optimizer.zero_grad(); (4) backward: loss.backward() fills .grad for every parameter; (5) update: optimizer.step() changes each parameter using its .grad and the optimizer's rule (for plain SGD, w = w − lr × grad).\n\nAround the loop: call model.train() before training and model.eval() with torch.no_grad() for validation; move the model and every batch to the same device; log loss.item(), not the loss tensor, so you do not keep the graph alive. zero_grad can come at the start of the step or after step(); what matters is that gradients are cleared once per update.",
+      "followUps": [
+        "Where would mixed precision and gradient clipping fit into this loop?",
+        "What changes when you accumulate gradients over several batches?"
+      ],
+      "mistakes": [
+        "Calling optimizer.step() before loss.backward().",
+        "Appending the loss tensor to a list for logging, which keeps every step's graph in memory."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/tutorials/beginner/basics/optimization_tutorial.html",
+        "https://www.youtube.com/watch?v=M0fX15_-xrY"
+      ]
+    },
+    {
+      "id": "implement-autograd",
+      "tier": "senior",
+      "question": "Implement a minimal reverse-mode autograd engine supporting add, multiply, matrix multiply, ReLU and sum, and verify it against PyTorch.",
+      "tests": "Whether you understand autograd well enough to build it: graph recording, ordering and gradient accumulation.",
+      "answer": "Wrap each value in a node that stores its data, a gradient buffer initialised to zeros, its parent nodes, and a small backward function. Each operation creates an output node and a closure that pushes the output's gradient to its parents with that operation's local derivative: for a + b both parents receive the gradient unchanged; for a * b (element-wise) a receives b × grad and b receives a × grad; for A @ B, A receives grad @ Bᵀ and B receives Aᵀ @ grad; ReLU passes the gradient only where the input was positive; sum broadcasts the scalar gradient back to the input's shape.\n\nbackward() on the output sets its gradient to 1, sorts the graph topologically with a depth-first search so that every node comes after the nodes it depends on, then calls the backward functions in reverse order. Two details interviewers check: gradients must be added (+=), not assigned, because a tensor used twice receives gradient from both uses; and the order must be topological, or a node can pass its gradient on before it has received all of it.\n\nTo verify, run the same computation in PyTorch with requires_grad=True and compare the gradients with np.allclose, and test one gradient by finite differences. The lesson notebook builds and checks exactly this.",
+      "followUps": [
+        "How would you support broadcasting in addition, where the gradient must be summed back to the smaller shape?",
+        "How would you check your gradients without PyTorch?"
+      ],
+      "mistakes": [
+        "Assigning gradients instead of adding them, which breaks for a tensor used twice.",
+        "Calling backward functions in creation order instead of reverse topological order.",
+        "Forgetting the transposes in the matrix multiplication gradient."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-a-minimal-reverse-mode-autograd-engine-on-pytorch-tensors"
+        }
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/implement-a-minimal-reverse-mode-autograd-engine-on-pytorch-tensors",
+        "https://docs.pytorch.org/docs/stable/generated/torch.autograd.gradcheck.gradcheck.html"
+      ]
+    },
+    {
+      "id": "reverse-vs-forward-mode",
+      "tier": "senior",
+      "question": "Why do deep learning frameworks use reverse-mode differentiation for training rather than forward mode?",
+      "tests": "Whether you can reason about the cost of computing derivatives.",
+      "answer": "Forward mode pushes derivatives forward alongside the values, one input direction at a time, so getting the gradient with respect to n inputs takes about n passes. Reverse mode first runs the forward pass, then propagates derivatives backwards from the output, and gets the gradient of one output with respect to all inputs in a single backward pass, costing roughly the same as a forward pass.\n\nTraining has one scalar output, the loss, and millions or billions of inputs, the parameters. Reverse mode is therefore the right fit: one backward pass per step instead of billions of forward passes. The price is memory, because the backward pass needs values saved from the forward pass, which is why activation memory dominates training and why techniques like gradient checkpointing trade recomputation for memory. Forward mode wins in the opposite case, with few inputs and many outputs, and PyTorch supports it through torch.func.jvp.",
+      "followUps": [
+        "What does gradient checkpointing trade, and when is it worth it?",
+        "When would a Jacobian-vector product (forward mode) be the better choice?"
+      ],
+      "mistakes": [
+        "Saying the two modes cost the same.",
+        "Forgetting that reverse mode's speed comes at the cost of storing activations."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/notes/autograd.html",
+        "https://huggingface.co/docs/transformers/model_memory_anatomy"
+      ]
+    }
+  ]
+}

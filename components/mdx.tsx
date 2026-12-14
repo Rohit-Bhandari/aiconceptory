@@ -5,6 +5,7 @@ import { Mermaid } from '@/components/lesson/Mermaid';
 import { OpenInColab } from '@/components/lesson/OpenInColab';
 import { BroadcastExplorer } from '@/components/lesson/BroadcastExplorer';
 import { JoinExplorer } from '@/components/lesson/JoinExplorer';
+import { GradientStepper } from '@/components/lesson/GradientStepper';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -16,6 +17,7 @@ export function getMDXComponents(components?: MDXComponents) {
     OpenInColab,
     BroadcastExplorer,
     JoinExplorer,
+    GradientStepper,
     ...components,
   } satisfies MDXComponents;
 }

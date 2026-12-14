@@ -3,10 +3,131 @@ title: "PyTorch tensors and autograd"
 description: "Use PyTorch tensors and let autograd compute gradients for you."
 id: "0-pytorch-tensors"
 number: "0.4"
-status: planned
+status: published
 hot: false
 lab: true
-minutes: 25
+minutes: 30
 difficulty: beginner
 topics: ["Tensors vs NumPy arrays and moving to a GPU","How autograd records operations","Calling backward and reading gradients","Lab: fit a line using only tensors and autograd"]
 ---
+
+Training a model means nudging its numbers in the direction that lowers the loss, and that direction is the **gradient**. Working gradients out by hand is fine for one formula and hopeless for a network with millions of parameters. PyTorch does it for you with **autograd**. This lesson shows what a tensor is, how autograd records your calculations and turns them into gradients, and the three mistakes almost everyone makes at first. By the end you will be able to:
+
+- move data between NumPy, PyTorch and a GPU without surprises,
+- explain what `loss.backward()` does, step by step,
+- write the five-step training loop from memory,
+- build a tiny autograd engine yourself, which is a real interview question, in the lab.
+
+## Tensors
+
+A **tensor** is PyTorch's array. It behaves much like a NumPy array, with the same ideas of shape, indexing and broadcasting from lesson 0.2, plus two powers NumPy arrays don't have:
+
+1. it can live on a **GPU** (or an Apple-silicon `mps` device), where large maths runs much faster,
+2. it can **record how it was computed**, so gradients can flow back through it.
+
+```python
+import torch
+
+x = torch.tensor([[1.0, 2.0], [3.0, 4.0]])
+x.shape, x.dtype            # torch.Size([2, 2]), torch.float32
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+x = x.to(device)            # returns a copy on the device
+```
+
+Three things to know when moving between libraries:
+
+| Situation | What happens |
+|---|---|
+| `torch.from_numpy(a)` | Shares memory with the NumPy array: change one and the other changes |
+| `torch.tensor(a)` | Makes an independent copy |
+| Default number types | NumPy uses 64-bit floats, PyTorch models use 32-bit floats; convert with `.float()` |
+| Tensor on a GPU, or one that tracks gradients, to NumPy | Use `t.detach().cpu().numpy()` |
+
+Every tensor in one operation must be on the same device. Adding a CPU tensor to a GPU tensor raises an error about devices, which is the first error most people meet when they start using a GPU.
+
+## Autograd: recording, then replaying backwards
+
+Mark a tensor with `requires_grad=True` and PyTorch records every operation that uses it, building a graph as your code runs. Calling `.backward()` on a single-number result walks that graph in reverse and applies the chain rule at each step. The answer lands in each input's `.grad`.
+
+```python
+x = torch.tensor(2.0, requires_grad=True)
+y = x ** 2 + 3 * x        # y = 10, and y.grad_fn remembers how y was made
+y.backward()              # dy/dx = 2x + 3
+x.grad                    # tensor(7.)
+```
+
+Because the graph is recorded fresh on every run, ordinary Python `if` statements and loops work inside a model. The graph simply follows whatever your code did this time.
+
+Step through one example below. A single squared error, $L = (w \cdot x + b - y)^2$, is split into four small operations. The forward pass has already computed every value. Press **Backward step** to watch the gradient travel from the loss back to the inputs, one operation at a time, and change the numbers to see the gradients change.
+
+<GradientStepper />
+
+Each operation only needs to know its own small rule:
+
+- **Addition** passes the gradient through unchanged to both inputs.
+- **Multiplication** passes the gradient times *the other* input.
+- **Squaring** multiplies the gradient by twice the input.
+
+Chain those local rules together and you get the gradient of the loss with respect to every input. That chaining is the whole of backpropagation, and Module 5 builds on it.
+
+The official PyTorch video walks through the same ideas in a notebook: recording, `backward`, leaf tensors, turning tracking off, and the vector-Jacobian product behind it all.
+
+<VideoEmbed id="M0fX15_-xrY" title="The Fundamentals of Autograd" credit="PyTorch" />
+
+## The training loop
+
+Every PyTorch training loop repeats the same five steps for each batch of data:
+
+```python
+for x, y in batches:
+    pred = model(x)              # 1. forward
+    loss = loss_fn(pred, y)      # 2. loss: one number
+    optimizer.zero_grad()        # 3. clear last step's gradients
+    loss.backward()              # 4. backward: fill .grad for every parameter
+    optimizer.step()             # 5. update the parameters using .grad
+```
+
+The lab writes this loop twice: first by hand with only tensors, then with `nn.Linear` and `torch.optim.SGD`.
+
+## Three classic mistakes
+
+**1. Gradients add up.** `backward()` adds to `.grad`; it does not replace it. Forget `optimizer.zero_grad()` and every step uses the sum of all previous gradients, so training goes wrong without any error. The adding is deliberate: it lets you build up gradients over several small batches when one big batch won't fit in memory.
+
+**2. Gradients on the wrong tensor.** Only **leaf** tensors, the ones you created with `requires_grad=True` (such as model weights), keep `.grad`. Intermediate results don't, unless you call `.retain_grad()`. And anything that leaves the graph loses its gradient: `.item()`, `.numpy()`, `.detach()`, or maths done inside `torch.no_grad()`.
+
+**3. Changing a tensor in place that autograd still needs.** Methods ending in an underscore, such as `mul_()` or `add_()`, change a tensor in place. Some operations save values for the backward pass: `sigmoid` saves its output, for example. Overwrite that output and the gradient would be wrong, so PyTorch stops you with *"one of the variables needed for gradient computation has been modified by an inplace operation"*. The fix is the out-of-place version: `s = s * 2` instead of `s.mul_(2)`.
+
+### Turning tracking off
+
+| Tool | What it does | Use it for |
+|---|---|---|
+| `torch.no_grad()` | Stops recording inside the block | Evaluation, and updating weights by hand |
+| `torch.inference_mode()` | A stricter, faster `no_grad` | Pure inference, such as serving a model |
+| `t.detach()` | Same data, cut off from the graph | Logging values, converting to NumPy |
+| `model.eval()` | Switches dropout and batch norm to inference behaviour | Evaluation, **together with** `no_grad()`; it does not turn off gradients |
+
+That last row is a favourite interview trap: `model.eval()` and `torch.no_grad()` do different jobs, and evaluation needs both.
+
+## Lab: fit a line, then build your own autograd
+
+The notebook has two labs.
+
+1. **Fit a line using only tensors and autograd.** Data comes from $y = 3x - 2$ plus noise. Starting from zero, autograd finds the slope and intercept (about 2.99 and −1.98) in 200 steps. Then the same model is written with `nn.Linear` and an optimizer.
+2. **Build a tiny autograd engine** in about 60 lines of Python and NumPy, supporting addition, multiplication, matrix multiplication, ReLU and sum. Its gradients are checked against PyTorch and against finite differences. Interviewers ask candidates to build exactly this.
+
+<OpenInColab notebook="notebooks/setup/pytorch-autograd.ipynb" />
+
+### Common mistakes
+
+- Forgetting `optimizer.zero_grad()`, so gradients pile up across steps.
+- Calling `.numpy()` or `.item()` inside the forward pass and cutting the gradient path.
+- Expecting intermediate tensors to have `.grad`.
+- Changing a tensor in place that the backward pass needs.
+- Evaluating with `model.eval()` but without `torch.no_grad()`, or with `no_grad()` but without `model.eval()`.
+- Mixing CPU and GPU tensors in one operation, or `float64` data with a `float32` model.
+- Keeping the loss tensor for logging instead of `loss.item()`, which keeps every step's graph in memory.
+
+## Interview questions
+
+<InterviewQA lesson="0-pytorch-tensors" />
