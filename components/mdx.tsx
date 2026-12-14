@@ -22,6 +22,8 @@ import { SplitExplorer } from '@/components/lesson/SplitExplorer';
 import { OverfitExplorer } from '@/components/lesson/OverfitExplorer';
 import { ThresholdExplorer } from '@/components/lesson/ThresholdExplorer';
 import { RankingCalculator } from '@/components/lesson/RankingCalculator';
+import { LeastSquaresExplorer } from '@/components/lesson/LeastSquaresExplorer';
+import { LogisticExplorer } from '@/components/lesson/LogisticExplorer';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -50,6 +52,8 @@ export function getMDXComponents(components?: MDXComponents) {
     OverfitExplorer,
     ThresholdExplorer,
     RankingCalculator,
+    LeastSquaresExplorer,
+    LogisticExplorer,
     ...components,
   } satisfies MDXComponents;
 }

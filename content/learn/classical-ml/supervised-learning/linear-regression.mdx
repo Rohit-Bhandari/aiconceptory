@@ -3,10 +3,116 @@ title: "Linear regression from scratch"
 description: "Build linear regression in NumPy and understand what it is optimising."
 id: "3-linear-regression"
 number: "3.1"
-status: planned
+status: published
 hot: false
 lab: true
-minutes: 25
+minutes: 30
 difficulty: beginner
-topics: ["The model, loss and normal equation","Fitting with gradient descent","Regularised variants: ridge and lasso","Lab: linear regression in NumPy"]
+topics: ["The model and what its coefficients mean","Least squares and the normal equation","When coefficients mislead: collinearity, duplicates, outliers","Lab: linear regression in NumPy"]
 ---
+
+Linear regression is the first model to try on almost any problem that predicts a number, and it shows up in nearly every ML interview. Its ideas come back everywhere: a neural network's last layer is a linear model, and logistic regression (next lesson) is one with a twist. You have already met its pieces: gradient descent in lesson 1.7, L1 and L2 penalties in lesson 2.3, and regression metrics in lesson 2.7. This lesson puts them together and focuses on what interviewers probe: what the model optimises, how it is solved, and when its coefficients stop meaning what they seem to mean. By the end you will be able to:
+
+- write the model and its loss, and explain what each coefficient says,
+- derive the normal equation and explain why libraries do not invert a matrix,
+- spot collinearity, duplicated data and outliers, and say what each one breaks,
+- list the assumptions, and say which ones matter for prediction and which only for p-values.
+
+## The model
+
+Linear regression predicts a number as a weighted sum of the features plus a constant:
+
+$$
+\hat{y} = w_1 x_1 + w_2 x_2 + \dots + w_d x_d + b = \mathbf{w}^\top \mathbf{x} + b
+$$
+
+"Linear" means linear in the **weights**, not in the raw inputs. You can add $x^2$, $\log x$ or $x_1 x_2$ as extra columns and it is still linear regression, still solved the same way. That is how a linear model fits curves and interactions: you build the features, and the model only learns how much of each to use.
+
+Each weight $w_j$ answers: **if $x_j$ goes up by one unit and every other feature stays the same, how much does the prediction change?** Three things follow from that sentence:
+
+- A weight's size depends on its feature's units. A weight of 0.002 per rupee and 2,000 per lakh are the same effect. Standardise the features if you want to compare weights with each other.
+- "Every other feature stays the same" may be impossible in real data. If two features always move together, the question has no good answer, and the weights become unstable (more below).
+- A weight describes an association in this data, not a cause. Changing $x_j$ in the real world may not change $y$ by $w_j$.
+
+## Least squares
+
+Training picks the weights that make the **sum of squared errors** $\sum_i (y_i - \hat{y}_i)^2$ as small as possible. Why squares? They are smooth, so calculus finds the minimum exactly; they make the loss a single bowl with one lowest point; and minimising them is maximum likelihood when the noise is Gaussian (lesson 1.4). The price is that a point twice as far off costs four times as much, so far-off points pull hard.
+
+In the widget, each error is drawn as an actual square. Least squares finds the line with the smallest total area. Try to beat it, then add an outlier and watch one point dominate.
+
+<LeastSquaresExplorer />
+
+StatQuest walks through the same idea, rotating a line until the sum of squared residuals is smallest, then finding that point with a derivative.
+
+<VideoEmbed id="PaFPbb66DxQ" title="The Main Ideas of Fitting a Line to Data" credit="StatQuest with Josh Starmer" start={29} end={550} />
+
+## Solving it: the normal equation
+
+Stack the training rows into a matrix $X$ (with a column of ones for the intercept) and the targets into $\mathbf{y}$. The loss is $\lVert \mathbf{y} - X\mathbf{w} \rVert^2$. Setting its gradient, $-2X^\top(\mathbf{y} - X\mathbf{w})$, to zero gives the **normal equation**:
+
+$$
+X^\top X\, \mathbf{w} = X^\top \mathbf{y} \qquad\Longrightarrow\qquad \mathbf{w} = (X^\top X)^{-1} X^\top \mathbf{y}
+$$
+
+The left form has a picture. $X^\top(\mathbf{y} - X\mathbf{w}) = 0$ says the vector of errors is at **right angles to every feature column**. So the fitted values $X\mathbf{w}$ are the projection of $\mathbf{y}$ onto the space the features span: the closest point you can reach using only weighted sums of the features (lesson 1.1). Because the column of ones is one of those columns, the errors of a model with an intercept always add up to exactly zero.
+
+Four practical points interviewers like:
+
+- **Do not compute the inverse.** Forming $X^\top X$ squares the condition number, so rounding errors grow, and an explicit inverse is slower and less accurate than solving the system. Libraries use a factorisation: NumPy's `lstsq` uses the SVD, and scikit-learn's `LinearRegression` calls SciPy's least-squares solver.
+- **Cost.** Building $X^\top X$ costs about $n d^2$ operations and solving it about $d^3$. That is fine for thousands of features. With data that does not fit in memory, or very many features, use gradient descent or stochastic gradient descent (lesson 1.7), which reach the same answer because the loss is convex.
+- **When there is no unique answer.** If one column is an exact combination of others (a duplicated feature, or one-hot columns plus an intercept), $X^\top X$ cannot be inverted and infinitely many weight vectors fit equally well. `lstsq` returns the smallest one; ridge regression (below) picks a unique one.
+- **More features than rows** ($d > n$) is the same problem: the data cannot pin down every weight. Regularise.
+
+## When coefficients mislead
+
+The fitted line can predict well while its individual weights mean very little. Three situations come up again and again.
+
+**Collinearity.** When features move together, many weight combinations give almost the same predictions, so small changes in the data swing the weights. In the notebook, on scikit-learn's diabetes data, two cholesterol readings have **variance inflation factors** (VIF) of about 54 and 35. VIF is $1/(1-R^2)$, where $R^2$ comes from predicting one feature from all the others; above 5 to 10 is a common warning. Refitting on bootstrap resamples, one of those weights swings by several hundred and even flips sign in 8.5% of resamples, while the predictions for test patients move by only 6 to 12 points on a target that runs from 25 to 346. Collinearity hurts **interpretation, not prediction**. Fixes: drop or combine the related features, use ridge, or stop reading single coefficients.
+
+**Duplicates.** Copy a feature column and the data only fixes the *sum* of the two weights. Least squares has no unique answer; ridge splits the weight equally between the copies, because $a^2 + b^2$ with $a + b$ fixed is smallest when $a = b$; lasso tends to keep one copy and zero the other. Copy every *row* instead and the fitted line does not change at all, but the textbook standard errors shrink by about $\sqrt{2}$, so every weight looks more significant although nothing new was learned. That is the independence assumption at work.
+
+**Outliers and leverage.** Squared error lets one far-off point pull the whole line, and a point at the edge of the feature range (high **leverage**) pulls hardest. In the notebook, one typo in 331 labels moves the main coefficient by about a fifth. Look at the data, check the residuals, and when bad points are expected use a robust loss: **Huber** loss is squared for small errors and absolute for large ones.
+
+## The assumptions, and which ones matter
+
+The classic list is often remembered as **LINE**:
+
+| Assumption | What it means | If it fails |
+|---|---|---|
+| **L**inearity | $y$ is a weighted sum of the features you gave it, plus noise | Predictions are biased. Add transformed or interaction features, or use a more flexible model |
+| **I**ndependence | Errors of different rows are unrelated | Standard errors and p-values are too optimistic (repeated users, time series, duplicated rows) |
+| **N**ormality | Errors are roughly Gaussian | Matters only for exact p-values and intervals in small samples |
+| **E**qual variance | Error spread is the same everywhere (homoscedasticity) | The fit is still unbiased, but standard errors are wrong. Use robust (HC) standard errors or transform the target |
+
+Add **no perfect multicollinearity** (otherwise there is no unique answer) and the errors being unrelated to the features (otherwise, for example with a missing confounder, the weights are biased).
+
+The key insight for an ML interview: **for prediction, you mostly need linearity and a representative training set**, and you check them with a validation score. Independence, normality and equal variance matter when you report standard errors, p-values or confidence intervals. Note what is *not* on the list: the features do not need to be normally distributed, and neither does $y$ itself.
+
+To check them, plot the residuals against the predictions. A curve means a missing non-linear term; a funnel means unequal spread. In the notebook the spread is about a third larger for the higher predictions: a mild funnel.
+
+## Ridge and lasso, briefly
+
+Lesson 2.3 covered the penalties. Two facts specific to linear regression:
+
+- **Ridge has a closed form**: $\mathbf{w} = (X^\top X + \lambda I)^{-1} X^\top \mathbf{y}$. Adding $\lambda$ to the diagonal makes the matrix invertible even with duplicated or collinear columns, which is why ridge is the standard fix for collinearity. It is also the MAP estimate under a Gaussian prior on the weights.
+- **Lasso has no closed form** (the absolute value has a kink at zero), so it is solved iteratively, usually by coordinate descent. It sets some weights exactly to zero. **Elastic net** mixes both, and handles groups of correlated features better than lasso alone, which tends to pick one of the group at random.
+
+## Lab
+
+The notebook writes a linear regression class with NumPy's `lstsq` and matches scikit-learn to twelve decimal places. It then checks that the errors are at right angles to the features, compares the inverse with a proper solver, and fits the same model by gradient descent. It computes VIFs from scratch and shows collinear weights swinging while predictions hold. Finally it duplicates a column and then every row, corrupts one label to compare least squares with Huber, and reads a residual plot.
+
+<OpenInColab notebook="notebooks/supervised-learning/linear-regression.ipynb" />
+
+### Common mistakes
+
+- Saying "linear" means the model can only fit straight lines.
+- Reading a coefficient as a cause, or without "holding the other features fixed".
+- Comparing the sizes of coefficients whose features are in different units.
+- Inverting $X^\top X$ in code instead of using a solver.
+- Dropping a useful feature because its p-value looks bad when collinearity is the real cause.
+- Believing the features or the target must be normally distributed.
+- Trusting standard errors computed on repeated or duplicated rows.
+
+## Interview questions
+
+<InterviewQA lesson="3-linear-regression" />

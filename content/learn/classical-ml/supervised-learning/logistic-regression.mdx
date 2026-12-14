@@ -3,10 +3,108 @@ title: "Logistic regression from scratch"
 description: "Build logistic regression in NumPy and read its outputs as probabilities."
 id: "3-logistic-regression"
 number: "3.2"
-status: planned
+status: published
 hot: false
 lab: true
 minutes: 30
 difficulty: beginner
-topics: ["Sigmoid and log loss","Gradient of the loss","Decision boundaries and thresholds","Lab: logistic regression in NumPy"]
+topics: ["Sigmoid, log-odds and log loss","Training: the gradient and why there is no formula","Decision boundaries, separable data and regularisation","Lab: logistic regression in NumPy"]
 ---
+
+Logistic regression is the standard first model for yes-or-no questions: will this customer churn, is this transaction fraud, will this user click. It is fast, its probabilities are usually well calibrated, and its weights can be explained to a risk team, which is why banks and ad systems still run it in production. It is also one of the most common "implement this from scratch" interview tasks, and the one-neuron version of every neural network classifier. By the end of this lesson you will be able to:
+
+- explain how a linear score becomes a probability, and read a weight as an odds ratio,
+- write the loss and its gradient, and explain why training has no closed-form formula,
+- explain why the decision boundary is linear and how to make it bend,
+- say what happens on perfectly separable data, and why scikit-learn regularises by default.
+
+Lessons 1.3, 1.4 and 1.6 derived the pieces (the sigmoid's slope, maximum likelihood, cross-entropy). This lesson builds the model from them.
+
+## From a score to a probability
+
+Linear regression on 0/1 labels is a poor classifier: it predicts values like 1.3 or −0.2, which are not probabilities, and a few far-away points tilt the line and move the boundary. Logistic regression keeps the linear score but squashes it into the range 0 to 1 with the **sigmoid**:
+
+$$
+z = \mathbf{w}^\top \mathbf{x} + b, \qquad p = \sigma(z) = \frac{1}{1 + e^{-z}}
+$$
+
+Turn it around and you see what the linear part models: the **log-odds**.
+
+$$
+\log \frac{p}{1 - p} = \mathbf{w}^\top \mathbf{x} + b
+$$
+
+So the model is linear in log-odds, not in probability. That gives the standard way to read a weight: increasing $x_j$ by one unit, holding the others fixed, adds $w_j$ to the log-odds, which **multiplies the odds by $e^{w_j}$** (the **odds ratio**). A weight of 0.7 multiplies the odds by about 2. Odds are not probabilities, though: doubling the odds moves $p$ from 0.50 to 0.67, but from 0.01 to only about 0.02. The same cautions as in lesson 3.1 apply: compare weights only on standardised features, and correlated features make individual weights shaky.
+
+Visually Explained covers the whole idea in under seven minutes: why linear regression fails here, the sigmoid, and why the loss uses logarithms.
+
+<VideoEmbed id="3bvM3NyMiE0" title="Logistic Regression (and why it's different from Linear Regression)" credit="Visually Explained" start={27} end={412} />
+
+## The loss: log loss
+
+Each example is a coin flip with probability $p_i$ of landing on 1. The likelihood of the labels is $\prod_i p_i^{y_i}(1 - p_i)^{1 - y_i}$. Taking the negative log and averaging gives **log loss**, also called binary cross-entropy:
+
+$$
+L(\mathbf{w}, b) = -\frac{1}{n} \sum_i \Big[ y_i \log p_i + (1 - y_i) \log (1 - p_i) \Big]
+$$
+
+So minimising log loss *is* maximum likelihood (lesson 1.4). Log loss charges $-\log$ of the probability the model gave to what actually happened: 0.69 for a 50/50 guess, 2.3 for giving the truth only 10%, and without limit as that probability goes to zero. Confident mistakes are expensive.
+
+Why not squared error, as in linear regression? Lesson 1.6 gave the information-theory answer. The training answer is that squared error through a sigmoid is **not convex** in the weights, and its gradient contains the sigmoid's slope $p(1-p)$, which is nearly zero when the model is confidently wrong. In the notebook, a point the model gives 0.03% gets a push of about 1.0 from log loss but only 0.0007 from squared error. The worst mistakes would be fixed the slowest.
+
+In the widget, each thin line is one student's error, drawn thicker when its log loss is larger. Move the curve by hand, then press Train.
+
+<LogisticExplorer />
+
+## Training: a gradient, but no formula
+
+The gradient of the mean log loss is short, because the sigmoid's slope cancels against the logarithm (lesson 1.3):
+
+$$
+\nabla_{\mathbf{w}} L = \frac{1}{n} X^\top (\mathbf{p} - \mathbf{y}), \qquad \frac{\partial L}{\partial b} = \frac{1}{n}\sum_i (p_i - y_i)
+$$
+
+It has the same shape as linear regression's gradient, with predicted probabilities in place of predicted values. But setting it to zero does not give a formula: the weights sit inside the sigmoid, and the equations cannot be rearranged to isolate them. So logistic regression is always trained iteratively.
+
+The good news is that log loss is **convex** in the weights, so every method reaches the same single best answer:
+
+- **Gradient descent** (lesson 1.7) is what you write in an interview. Scale the features first, or it crawls.
+- **Newton's method**, also called iteratively reweighted least squares (IRLS), also uses the curvature and converges in a handful of steps. Classic statistics packages use it, and so does the widget.
+- **L-BFGS**, an approximation to Newton that never builds the full curvature matrix, is scikit-learn's default. SAG and SAGA suit very large datasets.
+
+A "failed to converge" warning usually means unscaled features, too few iterations, or the separable-data problem below.
+
+## Decision boundaries and thresholds
+
+The model predicts class 1 when $p \geq t$ for a threshold $t$, usually 0.5. Since $p = 0.5$ exactly when $z = 0$, the boundary is the set of points where $\mathbf{w}^\top\mathbf{x} + b = 0$: a straight line in two dimensions, a flat plane (hyperplane) in more. **Logistic regression is a linear classifier.** Other thresholds give parallel boundaries. Lesson 2.6 showed how to choose the threshold from the costs of the two kinds of mistake, without retraining.
+
+To get a curved boundary, do what lesson 3.1 did for curved fits: add features such as $x^2$, $x_1 x_2$, splines or bucketed values, and the boundary is linear in that larger space but curved in the original one. If no hand-made features are enough, that is the signal to try trees (lessons 3.4 and 3.5) or a neural network, which learns its own features. A neural network for binary classification is, in fact, logistic regression on top of learned features.
+
+## Separable data and regularisation
+
+Switch the widget to "Groups do not overlap" and keep training without a penalty. If some line separates the classes perfectly, a steeper sigmoid always fits better: the weights grow on every step, the loss creeps towards zero, and there is no best answer. In the notebook, the weight passes 32 after 100,000 steps and is still climbing. Real data is rarely separable as a whole, but with many features it often is in part, and the same thing happens to those weights: the model becomes overconfident.
+
+A penalty fixes it. With L2 (lesson 2.3), the objective becomes log loss $+ \frac{\lambda}{2}\lVert\mathbf{w}\rVert^2$, which still has a single best answer. The intercept is normally not penalised. This is why **scikit-learn's `LogisticRegression` is regularised by default** (`C = 1.0`, or `alpha = 1.0` from version 1.10, where `alpha = 1/C`), which surprises people who expected plain maximum likelihood and wonder why their coefficients differ from a statistics package. In the notebook, on the breast-cancer data, removing the penalty makes the weights seven times larger. Test accuracy hardly changes, but test log loss nearly doubles. Choose the strength by cross-validation on log loss, not accuracy.
+
+## More than two classes
+
+**Softmax (multinomial) regression** gives each class $k$ its own weight vector and turns the scores into probabilities that add up to 1: $p_k = e^{z_k} / \sum_j e^{z_j}$. The loss is cross-entropy over the classes. With two classes it reduces to the sigmoid. The alternative, **one-vs-rest**, trains one binary model per class and picks the highest score; its probabilities do not naturally add up to 1. scikit-learn fits the softmax version by default.
+
+## Lab
+
+The notebook writes a sigmoid and a log loss that cannot overflow, checks the gradient numerically, trains with gradient descent and matches scikit-learn's weights to about six decimal places. It then reads the weights as odds ratios, compares the gradients of log loss and squared error, and watches weights grow without limit on separable data. It ends with a broken implementation for you to debug, the kind of exercise some interviews now give.
+
+<OpenInColab notebook="notebooks/supervised-learning/logistic-regression.ipynb" />
+
+### Common mistakes
+
+- Computing `log(sigmoid(z))` directly, which gives `-inf` or NaN for large scores. Work with $z$: $\log(1 + e^z) - yz$.
+- Reading a weight as a change in probability rather than in log-odds.
+- Forgetting that scikit-learn's `LogisticRegression` is penalised by default, and that the penalty depends on feature scale.
+- Treating 0.5 as the only threshold.
+- Calling logistic regression a non-linear classifier because the sigmoid is curved.
+- Labels coded as −1 and 1 with a loss written for 0 and 1, or a `y` of shape (n, 1) that broadcasts against predictions of shape (n,).
+
+## Interview questions
+
+<InterviewQA lesson="3-logistic-regression" />
