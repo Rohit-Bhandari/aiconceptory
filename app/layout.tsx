@@ -3,7 +3,7 @@ import { Provider } from '@/components/search/Provider';
 import './global.css';
 import 'katex/dist/katex.min.css';
 import { Instrument_Sans, JetBrains_Mono } from 'next/font/google';
-import { appName } from '@/lib/shared';
+import { appName, siteUrl } from '@/lib/shared';
 
 const instrumentSans = Instrument_Sans({
   subsets: ['latin'],
@@ -20,9 +20,8 @@ const jetbrainsMono = JetBrains_Mono({
 const description = 'A structured journey to understand, build and master artificial intelligence.';
 const tagline = 'From zero to AI engineer.';
 
-// Set NEXT_PUBLIC_SITE_URL once the site has a public address.
 export const metadata: Metadata = {
-  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000'),
+  metadataBase: new URL(siteUrl()),
   title: { default: `${appName}: ${tagline}`, template: `%s | ${appName}` },
   description,
   openGraph: {
