@@ -19,9 +19,29 @@ function formatDate(iso: string): string {
   return `${d} ${MONTHS[m - 1]} ${y}`;
 }
 
+/** Inline formatting inside a line: **bold** and `code`. Everything else stays plain text. */
+function Inline({ text }: { text: string }) {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return (
+    <>
+      {parts.map((part, i) => {
+        if (part.startsWith('**') && part.endsWith('**') && part.length > 4) return <strong key={i}>{part.slice(2, -2)}</strong>;
+        if (part.startsWith('`') && part.endsWith('`') && part.length > 2)
+          return (
+            <code key={i} className="rounded bg-fd-muted px-1 py-0.5 text-[0.85em]">
+              {part.slice(1, -1)}
+            </code>
+          );
+        return part;
+      })}
+    </>
+  );
+}
+
 /**
  * Answers are plain text: blank lines separate paragraphs, lines starting with "- " form a bullet
- * list, and ```fenced``` blocks are shown as code.
+ * list, lines starting with "1. ", "2. " … form a numbered list, ```fenced``` blocks are shown as
+ * code, and **bold** and `code` work inside a line.
  */
 export function AnswerBody({ text }: { text: string }) {
   const out: ReactNode[] = [];
@@ -39,24 +59,40 @@ export function AnswerBody({ text }: { text: string }) {
       .split(/\n\s*\n/)
       .filter((block) => block.trim())
       .forEach((block, j) => {
-        // Group consecutive lines into runs of plain text and runs of bullets, keeping their order.
-        const runs: { list: boolean; lines: string[] }[] = [];
+        // Group consecutive lines into runs of plain text, bullets ("- ") and numbered steps ("1. "),
+        // keeping their order.
+        const runs: { kind: 'p' | 'ul' | 'ol'; start: number; lines: string[] }[] = [];
         for (const line of block.trim().split('\n')) {
-          const list = line.startsWith('- ');
+          const num = line.match(/^(\d+)\. (.*)$/);
+          const kind = line.startsWith('- ') ? 'ul' : num ? 'ol' : 'p';
+          const body = kind === 'ul' ? line.slice(2) : num ? num[2] : line;
           const last = runs[runs.length - 1];
-          if (last && last.list === list) last.lines.push(list ? line.slice(2) : line);
-          else runs.push({ list, lines: [list ? line.slice(2) : line] });
+          if (last && last.kind === kind) last.lines.push(body);
+          else runs.push({ kind, start: num ? Number(num[1]) : 1, lines: [body] });
         }
         runs.forEach((run, k) =>
           out.push(
-            run.list ? (
-              <ul key={`${i}-${j}-${k}`} className="list-disc space-y-1 pl-5">
-                {run.lines.map((l, n) => (
-                  <li key={n}>{l}</li>
-                ))}
-              </ul>
+            run.kind !== 'p' ? (
+              (() => {
+                const items = run.lines.map((l, n) => (
+                  <li key={n}>
+                    <Inline text={l} />
+                  </li>
+                ));
+                return run.kind === 'ul' ? (
+                  <ul key={`${i}-${j}-${k}`} className="list-disc space-y-1 pl-5">
+                    {items}
+                  </ul>
+                ) : (
+                  <ol key={`${i}-${j}-${k}`} start={run.start} className="list-decimal space-y-1 pl-5">
+                    {items}
+                  </ol>
+                );
+              })()
             ) : (
-              <p key={`${i}-${j}-${k}`}>{run.lines.join(' ')}</p>
+              <p key={`${i}-${j}-${k}`}>
+                <Inline text={run.lines.join(' ')} />
+              </p>
             ),
           ),
         );

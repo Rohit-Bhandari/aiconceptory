@@ -1,0 +1,337 @@
+{
+  "lesson": "3-choosing-a-model",
+  "researched": "2026-12-14",
+  "questions": [
+    {
+      "id": "cm-process",
+      "tier": "must",
+      "question": "How do you choose a model for a new problem? Walk me through your process.",
+      "tests": "A structured process, not a favourite algorithm.",
+      "answer": "1. **Frame the problem.** What decision does the prediction drive, what does an error cost, and what metric reflects that? Would a simple rule do? (Google's first rule of ML: don't be afraid to launch without ML.)\n2. **Look at the data.** Type (table, text, image, sequence), number of labelled rows and features, label quality, missing values, categorical cardinality, time ordering, class balance.\n3. **List the constraints.** Latency and throughput, memory or device, training budget and retraining frequency, explainability or regulation, fairness, and who will maintain it.\n4. **Set up evaluation** before modelling: a split that matches deployment (later period for time data, grouped by user if needed), the metric, and a **baseline** (majority class, the current rule).\n5. **Climb a ladder.** A regularised linear or logistic model first; then the strong default for the data type (gradient boosting for tables, a pretrained model for text or images); other models only if there is a reason.\n6. **Compare fairly.** Same splits, similar tuning effort, confidence intervals on the difference, plus latency, size and explainability.\n7. **Choose the simplest model whose gain is worth its cost**, then iterate on data and features, which usually beats changing the model.\n\nFor example, for churn on a table of 20,000 rows: baseline, logistic regression, then LightGBM with early stopping. In the lesson's notebook, boosting beats logistic regression by 0.003 AUC with a confidence interval that includes zero, so logistic regression wins on cost and explainability.",
+      "followUps": [
+        "What would change in your process for an image problem?",
+        "When would you stop at the baseline?",
+        "What are XGBoost's main strengths and weaknesses as a default?"
+      ],
+      "mistakes": [
+        "Naming a model before asking about the data and constraints.",
+        "Skipping the baseline.",
+        "Choosing on one test number without uncertainty."
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-do-you-choose-a-model"
+        },
+        {
+          "company": "Google",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-a-favorite-model-end-to-end"
+        }
+      ],
+      "sources": [
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://scikit-learn.org/stable/machine_learning_map.html",
+        "https://www.reddit.com/r/learnmachinelearning/comments/1rqucy8/questions_for_ml_technical_interview/"
+      ]
+    },
+    {
+      "id": "cm-tabular-constraints",
+      "tier": "must",
+      "question": "Predict flight arrival delay: 500,000 rows, 120 mixed numeric and categorical features with missing values, non-linear interactions, under 100 ms per prediction, and operations needs a reason for each prediction. Linear regression, one decision tree, a random forest or XGBoost?",
+      "tests": "Defending a choice against several constraints.",
+      "answer": "**XGBoost (or LightGBM), with a regularised linear model as the baseline.** Reasoning per constraint:\n\n- **Non-linear interactions** (weather × airport × time of day): rule out a plain linear model as the final choice unless feature engineering captures them; it stays as the baseline.\n- **500,000 rows, 120 features:** plenty for boosting; trains in minutes with histograms.\n- **Mixed types with missing values:** native missing-value handling and categorical support (or target encoding inside the training folds).\n- **Under 100 ms:** a few hundred trees of depth 6 to 8 score in well under a millisecond per row; a large random forest of deep trees is bigger and slower but would also fit.\n- **Reasons per prediction:** TreeSHAP gives exact per-prediction contributions quickly. A single decision tree is readable but much less accurate and unstable; its \"reasons\" would change with small data changes.\n\nPlan:\n1. Leak-free features only (nothing known after departure), and a **time-based split** (train on earlier months, validate and test on later ones).\n2. Baseline (mean delay by route), then ridge regression with sensible features.\n3. XGBoost with early stopping; loss chosen for the target (Huber or absolute error if delays have extreme outliers).\n4. Compare MAE or RMSE with confidence intervals; measure latency in the serving stack.\n5. Deliver SHAP top-3 reasons, translated into operational language, and check them with the operations team.",
+      "followUps": [
+        "How would you handle extreme delays of 10 hours or more?",
+        "Which features would you worry about leaking?",
+        "What if operations insists on rules they can read?"
+      ],
+      "mistakes": [
+        "Choosing a single decision tree because it is explainable, without noting its accuracy and instability.",
+        "Random splits on time-ordered flight data.",
+        "Ignoring the latency check."
+      ],
+      "reported": [
+        {
+          "company": "Capital One",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/choose-and-justify-ml-algorithms-for-tabular-prediction"
+        }
+      ],
+      "sources": [
+        "https://www.nature.com/articles/s42256-019-0138-9",
+        "https://scikit-learn.org/stable/modules/ensemble.html#histogram-based-gradient-boosting",
+        "https://prachub.com/interview-questions/how-do-you-choose-between-a-linear-model-a-tree-based-ensemble-and-a-deep-neural-network-for-a-given-problem"
+      ]
+    },
+    {
+      "id": "cm-85-vs-82",
+      "tier": "must",
+      "question": "Model A has 85% accuracy and model B has 82%. Which do you deploy?",
+      "tests": "Not taking a single number at face value.",
+      "answer": "Not enough information. Questions to ask:\n\n1. **Is accuracy the right metric?** With 90% negatives, both may be worse than predicting \"no\". Look at precision, recall, PR-AUC, calibration, or expected cost, depending on what errors cost.\n2. **Is the gap real?** On 500 test rows, three points is within noise. Compute a confidence interval for the **difference** with a paired bootstrap or McNemar's test on the same test rows. In the lesson's notebook, a 0.003 AUC gap between boosting and logistic regression had a 95% interval from −0.010 to +0.016: not distinguishable.\n3. **Was the comparison fair?** Same split, same features, similar tuning effort, no peeking at the test set during tuning.\n4. **Does it hold across segments and time?** A model better on average can be worse for an important group, or on the most recent month.\n5. **What does each cost?** Latency, memory, training time, monitoring, explainability, maintenance. If A is a 2 GB ensemble and B a logistic regression, three points may not pay for it.\n6. **What does three points mean in the product?** Translate into money, users or risk. In some settings (ads at large scale) tiny gains are worth millions; in others they are not.\n\nThen decide, and if possible confirm online with an A/B test, because offline gains do not always transfer.",
+      "followUps": [
+        "How would you run McNemar's test here?",
+        "What if A is better overall but worse for new users?",
+        "How do you translate an offline metric gain into business value?"
+      ],
+      "mistakes": [
+        "Picking A immediately.",
+        "Ignoring class imbalance.",
+        "Forgetting costs other than accuracy."
+      ],
+      "reported": [],
+      "sources": [
+        "https://prachub.com/interview-questions/choose-between-models-with-85-and-82-accuracy",
+        "https://arxiv.org/abs/1811.12808"
+      ]
+    },
+    {
+      "id": "cm-interpretability-tradeoff",
+      "tier": "must",
+      "question": "What is the trade-off between interpretability and accuracy? When would you choose the simpler, more interpretable model?",
+      "tests": "Judgement about when explainability matters more than a small gain.",
+      "answer": "Flexible models (boosted trees, neural networks) can capture interactions and non-linearities, so they are often more accurate, but their logic is spread across thousands of splits or weights. Simple models (linear, small trees, scorecards, additive models) can be read and checked directly. The trade-off is real but often smaller than people expect: on well-engineered tabular features the gap may be a point of AUC or less, and in the lesson's notebook it is not statistically distinguishable on the churn data.\n\nChoose the simpler model when:\n- the accuracy gain is within noise or too small to matter in money or risk;\n- decisions affect people and need specific reasons (credit, hiring, insurance, medicine), or regulators must validate the model;\n- data is small, so a flexible model would overfit;\n- the system must be debugged and trusted by people who did not build it;\n- latency, memory or edge deployment limits apply.\n\nChoose the flexible model when the gain is large and valuable (California housing in the lesson: R² 0.59 linear versus 0.83 boosted), the use is lower-stakes (ranking items, forecasting demand), and you can support it with post-hoc explanations, monitoring and validation.\n\nMiddle grounds: monotonic constraints on boosted trees, explainable boosting machines, distilling a complex model into a simpler one, or using the complex model to find features for a simple one. Rudin argues the \"trade-off\" is frequently a myth for structured data with good features.",
+      "followUps": [
+        "Give an example where you chose the less accurate model, and why.",
+        "What is an explainable boosting machine?",
+        "Is the interpretability-accuracy trade-off a myth?"
+      ],
+      "mistakes": [
+        "Assuming a black box plus SHAP is as good as an interpretable model for regulated decisions.",
+        "Saying interpretable models are always much less accurate."
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/evaluate-ensemble-models-for-bias-variance-speed-and-interpretability"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1811.10154",
+        "https://prachub.com/interview-questions/what-is-the-tradeoff-between-model-interpretability-and-predictive-performance",
+        "https://prachub.com/interview-questions/why-might-a-regulated-industry-prefer-a-single-interpretable-model-over-a-high-performing-ensemble"
+      ]
+    },
+    {
+      "id": "cm-latency-cost",
+      "tier": "often",
+      "question": "How do latency, memory and cost constraints change which model you choose?",
+      "tests": "Production awareness in model selection.",
+      "answer": "Start from the budget: for example p99 latency under 20 ms per request, 10,000 requests per second, a phone with 50 MB for the model, or a monthly compute bill. Then estimate each model's cost:\n\n- **Linear models:** cost grows with the number of (non-zero) features; microseconds. Tiny on disk.\n- **Tree ensembles:** cost grows with trees × depth; a few hundred trees of depth 6 take well under a millisecond in a compiled runtime. Limit trees and depth, use early stopping, or distil into a smaller model. Symmetric (CatBoost) trees are especially fast.\n- **k-NN:** must search the training set at every prediction, so latency and memory grow with the data; needs approximate nearest-neighbour indexes at scale.\n- **Neural networks:** cost grows with parameters; may need GPUs, batching, quantisation or distillation.\n- **Large language models:** cost per token and latency per token; route easy requests to cheaper, faster models and hard ones to stronger models.\n\nOther levers: precompute features and cache predictions for repeated inputs; batch scoring when real time is not needed; two-stage systems (a cheap model filters, an expensive one ranks the few survivors).\n\nMeasure in the real serving stack, not a notebook: per-call overhead (Python, thread start-up, feature fetching) can dwarf the model's own cost for single rows. Track p50 and p99 latency, cost per 1,000 predictions, and quality, and pick the cheapest model that meets the quality bar.",
+      "followUps": [
+        "How would you choose between a cheaper, slower model and a costlier, faster one per request?",
+        "What is model distillation?",
+        "Why look at p99 latency rather than the average?"
+      ],
+      "mistakes": [
+        "Measuring latency in a notebook loop.",
+        "Ignoring feature computation time, which often dominates.",
+        "Choosing k-NN for low-latency serving at scale without an index."
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/choose-fast-or-cheap-models"
+        },
+        {
+          "company": "Anthropic",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-low-latency-ml-inference-api"
+        }
+      ],
+      "sources": [
+        "https://scikit-learn.org/stable/computing/computational_performance.html",
+        "https://prachub.com/interview-questions/how-do-latency-and-compute-constraints-influence-model-selection"
+      ]
+    },
+    {
+      "id": "cm-small-n-large-p",
+      "tier": "often",
+      "question": "You have 150 samples and 20,000 features (gene expression). How would you build a predictive model?",
+      "tests": "Modelling when features vastly outnumber samples.",
+      "answer": "With p ≫ n almost any flexible model can fit the training data perfectly, so the danger is overfitting and, above all, **leaky evaluation**.\n\nModel choice: strongly regularised **linear models** first: L1 (lasso) or elastic net logistic regression, which select a small set of genes; or ridge, which keeps all with small weights. Simple, stable alternatives: shrunken centroids, linear SVMs. Random forests are a reasonable comparison; gradient boosting and neural networks rarely help at this size.\n\nDimensionality reduction can help: keep genes with high variance (computed without labels), or use PCA, but inside the cross-validation loop.\n\nEvaluation is where most mistakes happen:\n- **Every step that looks at labels** (filtering genes by correlation with the outcome, choosing λ) must happen **inside** each training fold. Selecting genes on all 150 samples and then cross-validating can show 90% accuracy on pure noise.\n- Use **repeated stratified k-fold** or **nested cross-validation** (inner loop to tune, outer loop to estimate); report the spread, not one number.\n- With 150 samples, a 95% interval on accuracy is roughly ±6 to 8 points; say so.\n- Check batch effects (samples processed on different days or machines) and validate on an external cohort if possible.\n\nReport the selected genes with caution: with correlated genes, which ones the lasso picks is unstable; bootstrap the selection to see which are consistently chosen.",
+      "followUps": [
+        "Why is selecting features before cross-validation a leak?",
+        "Lasso or ridge here, and why?",
+        "How would nested cross-validation work in this case?"
+      ],
+      "mistakes": [
+        "Filtering features on the full dataset before cross-validation.",
+        "Reaching for deep learning.",
+        "Reporting one train/test split."
+      ],
+      "reported": [],
+      "sources": [
+        "https://prachub.com/interview-questions/how-would-you-reduce-20-000-gene-expression-features-with-only-150-samples-for-a-predictive-model",
+        "https://scikit-learn.org/stable/auto_examples/model_selection/plot_nested_cross_validation_iris.html",
+        "https://scikit-learn.org/stable/modules/linear_model.html#lasso"
+      ]
+    },
+    {
+      "id": "cm-fair-comparison",
+      "tier": "often",
+      "question": "How do you compare candidate models fairly, so the winner is not just luck or unequal effort?",
+      "tests": "Experimental hygiene in model selection.",
+      "answer": "- **Same data splits.** Every model is trained and evaluated on identical folds or time periods, so differences are paired. Use a split that mimics deployment: time-based for temporal data, grouped by user or entity when rows from one entity are related (lesson 2.2).\n- **Same preprocessing rules.** Anything learned from data (scaling, encoding, imputation, feature selection) is fitted inside each training fold, in a pipeline.\n- **Equal tuning effort.** Give each model a similar search budget, tuned on validation folds only. A tuned boosted model against a default logistic regression tells you about the tuning, not the model.\n- **Untouched test set.** Use it once, at the end, for the final choice and estimate. Repeatedly checking it turns it into a validation set. Nested cross-validation gives an honest estimate when data is small.\n- **Uncertainty.** Report the mean and spread across folds, and a confidence interval for the **paired difference** (paired bootstrap, or a corrected resampled t-test). Treat differences inside the interval as ties.\n- **Same metric, chosen in advance** and matched to the decision, plus secondary checks: calibration, performance by segment, latency, size.\n- **Several seeds** for models with randomness (forests, subsampled boosting, neural networks).\n\nTies go to the simpler, cheaper, more explainable model.",
+      "followUps": [
+        "What is nested cross-validation and when do you need it?",
+        "Why does tuning on the test set bias the estimate?",
+        "How would you compare models on time series data?"
+      ],
+      "mistakes": [
+        "Different splits for different models.",
+        "Selecting the best of many models on the test set and reporting that score.",
+        "Ignoring variance across folds."
+      ],
+      "reported": [],
+      "sources": [
+        "https://arxiv.org/abs/1811.12808",
+        "https://scikit-learn.org/stable/modules/cross_validation.html",
+        "https://scikit-learn.org/stable/auto_examples/model_selection/plot_nested_cross_validation_iris.html"
+      ]
+    },
+    {
+      "id": "cm-no-ml",
+      "tier": "often",
+      "question": "When would you not use machine learning at all, or start with a simple heuristic?",
+      "tests": "Pragmatism, and knowing ML's costs.",
+      "answer": "Start without ML, or with a heuristic, when:\n- **A rule captures most of the value.** \"Flag transactions over £10,000 from a new device\" may catch most fraud today; ship it, measure it, and use it as the baseline.\n- **There is no data or no reliable labels yet.** Launch a simple version to collect them. A heuristic product also creates the logging you need later.\n- **Errors are unacceptable and rules are required.** Some decisions must follow explicit policy.\n- **The problem is deterministic or well understood.** Tax calculation, routing on a known graph, sorting by a business priority.\n- **The cost of ML exceeds the gain.** Models need pipelines, monitoring, retraining and on-call support. Sculley et al. call this hidden technical debt: the model code is a small part of a real ML system.\n- **The volume is tiny.** If ten decisions a week are made, a person may do better.\n\nGoogle's Rules of ML put it as rule 1, \"don't be afraid to launch a product without machine learning\", and rule 3, choose ML over a complex heuristic once the heuristic becomes hard to maintain. A good answer shows both sides: start simple, keep the heuristic as a baseline and a fallback, and move to ML when data exists and the measured gain justifies the cost.",
+      "followUps": [
+        "How would you decide when to replace the heuristic with a model?",
+        "What makes a good first baseline for a recommender?",
+        "What are the hidden costs of an ML system?"
+      ],
+      "mistakes": [
+        "Assuming every problem needs a model.",
+        "Dismissing heuristics as unsophisticated rather than as baselines.",
+        "Not mentioning maintenance and monitoring costs."
+      ],
+      "reported": [],
+      "sources": [
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://papers.nips.cc/paper_files/paper/2015/hash/86df7dcfd896fcaf2674f757a2463eba-Abstract.html"
+      ]
+    },
+    {
+      "id": "cm-imbalance-timeseries",
+      "tier": "often",
+      "question": "Which models would you consider for (a) fraud detection where 0.2% of rows are positive, and (b) forecasting daily marketplace demand? When would you prefer gradient-boosted trees, a random forest or bagging?",
+      "tests": "Choosing models to fit the data's structure.",
+      "answer": "**(a) Fraud, 0.2% positive.** The model family matters less than evaluation and features. Gradient-boosted trees are the usual choice: strong on tabular features, fast, with native missing-value handling. Random forests are a robust check, more forgiving of label noise. Logistic regression is the baseline and is easy to explain to investigators. Handle the imbalance with metrics (PR-AUC, recall at a fixed review capacity, expected cost), not accuracy; keep all positives, optionally down-sample negatives, use class weights only if they help, and recalibrate afterwards. Split by time. With very few labels, add anomaly detection (Module 4) for new attack patterns.\n\n**(b) Demand forecasting.** Start with seasonal naive (same day last week) as the baseline. For a few long series, exponential smoothing or ARIMA. For many related series (products, regions), one gradient-boosted model on lag, rolling, calendar and price features usually wins, and is the backbone of many forecasting competition solutions. But trees **cannot extrapolate a trend** beyond the target range seen in training, so model the change or ratio, or remove the trend first. Validate with rolling-origin backtests, never random splits.\n\n**GBT vs forest vs bagging, in general:** boosting when you can tune it and want the best accuracy; a forest when you want a strong model with little tuning, robustness to noise, or out-of-bag estimates; plain bagging mainly with unstable non-tree models, or as `RandomForestRegressor`'s default, which uses all features per split.",
+      "followUps": [
+        "How would you set the alert threshold for fraud?",
+        "Why can't a boosted model forecast a growing trend?",
+        "What is a rolling-origin backtest?"
+      ],
+      "mistakes": [
+        "Reporting accuracy at 0.2% positives.",
+        "Random cross-validation for forecasting.",
+        "Forgetting the seasonal naive baseline."
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/choose-models-for-imbalanced-data-and-time-series-forecasting"
+        }
+      ],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html",
+        "https://prachub.com/interview-questions/why-do-gradient-boosted-trees-on-lag-features-struggle-to-extrapolate-a-trend-and-how-do-you-address-this"
+      ]
+    },
+    {
+      "id": "cm-design-regression",
+      "tier": "senior",
+      "question": "Walk through building a model to predict daily energy consumption for utility clients, from raw data to production. How do you choose the model?",
+      "tests": "End-to-end design with a justified model choice.",
+      "answer": "**Framing.** Predict next-day consumption per client (and perhaps per hour), to plan purchasing and capacity. The cost of errors may be asymmetric (under-forecasting forces expensive spot purchases), which shapes the loss and metric: MAE or a quantile loss, plus MAPE per client type for reporting.\n\n**Data and features.** Past consumption (lags at 1, 7 and 365 days, rolling means), weather forecasts (temperature drives heating and cooling non-linearly), calendar (weekday, holidays, daylight), client attributes (business type, size, tariff), and known events. Only use weather **forecasts** available at prediction time, not observed weather, or the model will look better offline than it is.\n\n**Validation.** Rolling-origin backtests: train up to a date, forecast the next period, move forward. Compare against a **seasonal naive** baseline (same day last week, adjusted for temperature).\n\n**Model ladder.** Seasonal naive → linear regression with temperature splines and calendar dummies (interpretable, strong for consumption) → one global gradient-boosted model across clients on lag, weather and calendar features (handles non-linear temperature effects and interactions) → quantile boosting for prediction intervals. Deep forecasting models or foundation forecasters only if many related series and the gain is proven. Watch trend: trees cannot extrapolate, so model consumption relative to a client's recent level, or include a linear trend component.\n\n**Production.** Daily batch scoring; monitoring of error by client segment and weather regime; drift checks on inputs (new clients, meter changes); retraining on a schedule and when errors rise; residual analysis to find systematic misses (holidays, heat waves).",
+      "followUps": [
+        "How would you produce prediction intervals?",
+        "How would you handle a new client with no history?",
+        "Why use weather forecasts rather than observed weather as features?"
+      ],
+      "mistakes": [
+        "Using observed weather that is not known at prediction time.",
+        "Random splits.",
+        "Skipping the seasonal naive baseline."
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/build-accurate-energy-consumption-prediction-model-for-utilities"
+        },
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-an-automated-home-price-valuation-model"
+        }
+      ],
+      "sources": [
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://scikit-learn.org/stable/auto_examples/applications/plot_cyclical_feature_engineering.html"
+      ]
+    },
+    {
+      "id": "cm-ctr-model",
+      "tier": "senior",
+      "question": "You are building a click-through or conversion prediction model for ads. Logistic regression, gradient-boosted trees, or a deep model? How do you decide?",
+      "tests": "Model choice at scale with sparse features, calibration and latency.",
+      "answer": "The data shapes the answer: billions of impressions, very sparse high-cardinality features (user, ad, publisher, query IDs and their crosses), rare positives, a need for **calibrated probabilities** (bids are probability × value), and latency of a few milliseconds per auction.\n\n- **Logistic regression** with hashed sparse features and hand-made feature crosses was the industry standard for years: scales to billions of rows with online learning, is fast and naturally calibrated. Its weakness is that interactions must be engineered.\n- **Gradient-boosted trees** capture non-linearities and interactions in dense features (counts, rates, recency) automatically, but handle raw sparse IDs poorly. Facebook's 2014 ads paper combined them: GBDT leaves as features into a logistic regression.\n- **Deep models** (wide-and-deep, DCN, DLRM-style) learn embeddings for IDs and their interactions, and dominate at the largest scale, at the cost of GPUs, engineering and tuning.\n\nHow to decide: start with a trivial baseline (historical CTR per ad), then logistic regression on well-designed features, then GBDT on dense aggregates; move to a deep model when data scale and ID-heavy features justify it. Compare on **log loss** (it rewards calibration), normalised entropy, and calibration plots, plus AUC and PR-AUC; confirm with an online A/B test of revenue and user metrics. Handle imbalance by down-sampling negatives and then **correct the probabilities** for the sampling rate. Keep features leak-free (no post-click information) and train on recent data with frequent retraining, as CTR patterns drift.",
+      "followUps": [
+        "How do you correct predicted probabilities after negative down-sampling?",
+        "Why is log loss preferred to AUC for CTR?",
+        "How would you serve a deep CTR model within a 10 ms budget?"
+      ],
+      "mistakes": [
+        "Optimising AUC and ignoring calibration when bids use the probability.",
+        "Forgetting to correct for down-sampling.",
+        "Proposing a deep model without discussing scale and latency."
+      ],
+      "reported": [
+        {
+          "company": "Reddit",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/build-and-evaluate-click-prediction-models"
+        },
+        {
+          "company": "The Trade Desk",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-cvr-model-for-rtb-bidding"
+        }
+      ],
+      "sources": [
+        "https://dl.acm.org/doi/10.1145/2648584.2648589",
+        "https://arxiv.org/abs/1606.07792"
+      ]
+    },
+    {
+      "id": "cm-automl-tfm",
+      "tier": "senior",
+      "question": "When would you use AutoML or a tabular foundation model such as TabPFN instead of a hand-tuned gradient-boosted model?",
+      "tests": "Awareness of current tools and their trade-offs.",
+      "answer": "**AutoML** (AutoGluon, auto-sklearn, H2O, cloud services) searches over models, hyperparameters and ensembles automatically. Use it:\n- as a **yardstick**: run it for an hour to learn what accuracy is within reach; if your simple model is close, stop there;\n- when you need a strong model quickly and can accept a large ensemble;\n- for many similar problems handled by a small team.\nCosts: large, slow-to-score ensembles, harder debugging and explanation, and the illusion that framing, leakage and validation are taken care of. They are not: AutoML optimises whatever split and metric you give it.\n\n**Tabular foundation models** such as TabPFN are transformers pretrained on millions of synthetic tables. They \"learn\" a new dataset in context, with no training or tuning, in one forward pass. In the TabArena benchmark (2025) they were the best option on small datasets (TabPFNv2 was tested up to 10,000 rows and 500 features); the current TabPFN-3.5 accepts up to 1,000,000 rows and 20,000 features. Use them for small to medium tables, quick strong baselines, and when tuning time is scarce. Limits: they need a GPU for anything but small data (on a CPU about 5,000 rows are practical), prediction is slower than a tree ensemble because the training data is processed at prediction time, and they are newer, so check licensing, deployment and explanation support.\n\nA hand-tuned boosted model remains the right choice when data is large, latency and cost are tight, the team needs full control and debuggability, or the gain from the alternatives is within noise. In all cases, validate on your own split and metric.",
+      "followUps": [
+        "How does TabPFN predict without training on your data?",
+        "What would you check before deploying an AutoML ensemble?",
+        "How would you explain predictions from a foundation model?"
+      ],
+      "mistakes": [
+        "Trusting AutoML to handle leakage and the validation design.",
+        "Using TabPFN on a CPU with a large dataset.",
+        "Ignoring serving cost."
+      ],
+      "reported": [],
+      "sources": [
+        "https://arxiv.org/abs/2506.16791",
+        "https://github.com/PriorLabs/TabPFN",
+        "https://auto.gluon.ai/"
+      ]
+    }
+  ]
+}

@@ -3,10 +3,140 @@ title: "Gradient boosting"
 description: "Explain how boosting builds a model and why it wins on tabular data."
 id: "3-gradient-boosting"
 number: "3.5"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 11
+minutes: 30
 difficulty: intermediate
-topics: ["Boosting as fitting residuals step by step","XGBoost, LightGBM and CatBoost compared","The main hyperparameters","Why boosting beats deep learning on many tables"]
+topics: ["Boosting as fitting residuals step by step","The main hyperparameters and early stopping","XGBoost, LightGBM and CatBoost compared","Why boosting wins on many tables, and when it does not"]
 ---
+
+Gradient-boosted trees (XGBoost, LightGBM, CatBoost and scikit-learn's own versions) are the model most teams reach for first on tabular data: fraud, credit risk, churn, ranking, demand. They are also one of the most asked-about topics in ML interviews, from "how is it different from a random forest?" to "derive XGBoost's split gain". By the end of this lesson you will be able to:
+
+- explain boosting as fitting the remaining errors one small tree at a time, and why it is called *gradient* boosting,
+- tune the few hyperparameters that matter, with early stopping,
+- compare XGBoost, LightGBM and CatBoost,
+- say when boosting is the right default, and when it is not.
+
+## Boosting: each tree fixes what is left
+
+A random forest (lesson 3.4) grows many deep trees **independently** and averages them to cut variance. Boosting does the opposite: it grows many *small* trees **one after another**, and each new tree tries to correct the mistakes of all the trees before it. Each tree is weak on its own; the sum is strong. Boosting mainly reduces **bias**.
+
+For regression with squared error, the recipe is short:
+
+1. Start with a constant prediction: the average of the target.
+2. Compute the **residuals**, actual minus predicted, for every training row.
+3. Fit a small regression tree to the residuals (typically 2 to 6 levels, or 8 to 64 leaves).
+4. Add that tree's prediction, scaled by a **learning rate** ν (for example 0.1), to the model.
+5. Repeat from step 2, for hundreds or thousands of rounds.
+
+After M rounds the model is a sum:
+
+$$
+F_M(x) = F_0 + \nu \, h_1(x) + \nu \, h_2(x) + \dots + \nu \, h_M(x)
+$$
+
+The learning rate matters because a full-size step overshoots: the first tree would chase noise as eagerly as signal. Many small steps generalise better, at the cost of needing more trees. This idea of **shrinkage** comes from Jerome Friedman, who introduced gradient boosting in 2001.
+
+StatQuest builds a gradient-boosted model by hand on six people's heights, colours and weights, including the learning rate:
+
+<VideoEmbed id="3CC4N4z3GJc" title="Gradient Boost Part 1 (of 4): Regression Main Ideas" credit="StatQuest with Josh Starmer" start={332} end={912} />
+
+Try it below. The lower panel shows the residuals and the next tree, fitted to them. Add trees and watch the residuals shrink. Then set the learning rate to 1.0 and the depth to 3: the training error reaches zero within a few dozen trees, while the test error is lowest after just 2 trees and gets worse from there.
+
+<BoostingExplorer />
+
+## Why "gradient"
+
+Residuals are what you fit for squared error. Gradient boosting generalises this to **any differentiable loss**: each tree is fitted to the **negative gradient** of the loss with respect to the current predictions, called the **pseudo-residuals**:
+
+$$
+r_i = - \frac{\partial L(y_i, F(x_i))}{\partial F(x_i)}
+$$
+
+For squared error, $L = \tfrac{1}{2}(y - F)^2$, the negative gradient is $y - F$: the ordinary residual. For binary classification with log loss, the model adds trees in **log-odds**, $p = \sigma(F)$, and the negative gradient is simply $y - p$. So each tree learns "how far, and in which direction, is each row's probability off". Note that even for classification these are **regression** trees: they output numbers added to the log-odds, not classes. Libraries then set each leaf's value with a Newton step, which for log loss is $\sum (y - p) / \sum p(1 - p)$ over the rows in the leaf.
+
+Seen this way, boosting is **gradient descent in function space**: instead of nudging a parameter vector downhill, each round adds a small function that points downhill for every training row at once. Swapping the loss gives other tools: absolute error or Huber loss for targets with outliers, quantile loss for prediction intervals, ranking losses (LambdaMART) for search.
+
+ritvikmath shows why fitting the gradient is "literally just gradient descent":
+
+<VideoEmbed id="en2bmeB4QUo" title="Gradient Boosting: Data Science's Silver Bullet" credit="ritvikmath" start={680} end={800} />
+
+AdaBoost (1997), the first practical boosting method, reweights the misclassified rows after each round instead of fitting residuals. It turns out to be gradient boosting with an exponential loss, which is why it is very sensitive to mislabelled examples.
+
+## The main hyperparameters and early stopping
+
+A handful of settings do most of the work. Names differ by library; scikit-learn's are in brackets.
+
+| Setting | What it controls | Typical start |
+|---|---|---|
+| Learning rate, `eta` (`learning_rate`) | Size of each step. Smaller generalises better but needs more trees | 0.05 to 0.1 |
+| Number of trees (`n_estimators`, `max_iter`) | Too few underfits, too many overfits | Large, with early stopping |
+| Tree size: `max_depth` (XGBoost), `num_leaves` (LightGBM) (`max_leaf_nodes`) | How many features can interact in one tree | Depth 3 to 8, or 31 leaves |
+| Minimum leaf size: `min_child_weight`, `min_data_in_leaf` (`min_samples_leaf`) | Stops leaves fitting a few rows; raise it for noisy data | 20 or more rows |
+| Row and column subsampling: `subsample`, `colsample_bytree` | Randomness per tree, as in a forest; reduces variance and speeds up training | 0.7 to 0.9 |
+| L2 penalty on leaf values: `lambda` (`l2_regularization`) | Shrinks extreme leaf values | 1 |
+
+Unlike a random forest, **boosting can overfit by adding trees**: every round fits the training data a bit more closely. So the number of trees is chosen by **early stopping**: track the score on a validation set after each tree and stop when it has not improved for, say, 50 rounds. With time-ordered data, the validation set should be a later period (lesson 2.2), as in the notebook.
+
+The learning rate and the number of trees trade off: halve the rate and you need roughly twice the trees. In the notebook, with depth-3 trees on the churn data, a learning rate of 1.0 peaks after 8 trees and then collapses, while 0.1 peaks after 157 trees and declines slowly. A practical tuning order: fix a smallish learning rate, use early stopping for the number of trees, tune tree size and minimum leaf size, then subsampling and penalties, and finally lower the learning rate and refit.
+
+How boosting compares with a random forest, which interviewers ask about constantly:
+
+| | Random forest | Gradient boosting |
+|---|---|---|
+| Trees | Deep, independent, averaged | Shallow, sequential, summed |
+| Mainly reduces | Variance | Bias |
+| More trees | Never overfits; score levels off | Overfits eventually; needs early stopping |
+| Tuning | Works well with defaults | Needs tuning, especially rate and tree size |
+| Noisy labels | Robust | Can chase them; raise leaf size, lower the rate |
+| Training | Trees in parallel | Rounds in sequence, though each tree's split search is parallel |
+| Typical accuracy | Good | Usually a little better |
+
+## XGBoost, LightGBM and CatBoost
+
+All three are gradient-boosted trees with the same core loop. The differences are in how they grow trees and what they handle for you.
+
+**XGBoost** (Chen and Guestrin, 2016) made boosting fast and regularised. It uses both the gradient $g_i$ and the second derivative $h_i$ of the loss, and adds a penalty $\gamma T + \tfrac{1}{2} \lambda \lVert w \rVert^2$ for the number of leaves T and the leaf values w. That gives a closed form for the best leaf value, $w^* = -G / (H + \lambda)$, and for the gain of a split:
+
+$$
+\text{gain} = \frac{1}{2} \left[ \frac{G_L^2}{H_L + \lambda} + \frac{G_R^2}{H_R + \lambda} - \frac{(G_L + G_R)^2}{H_L + H_R + \lambda} \right] - \gamma
+$$
+
+where G and H are the sums of $g_i$ and $h_i$ in each child. A split is only worth making if its gain beats γ. It grows trees level by level (`max_depth`), learns a default direction for missing values at every split, and uses histograms of binned feature values (`tree_method="hist"`, which the default setting now uses) to find splits quickly.
+
+**LightGBM** (Microsoft, Ke et al., 2017) is built for speed on large data. It grows trees **leaf-wise**: always split the leaf with the largest gain, wherever it is. That reaches a lower loss with fewer leaves but can overfit small data, so limit `num_leaves` and `min_data_in_leaf`. It adds two tricks: GOSS keeps the rows with large gradients and samples the rest, and EFB bundles sparse features that are never non-zero together. It splits categorical features natively.
+
+**CatBoost** (Yandex, Prokhorenkova et al., 2018) is built for **categorical** data. It encodes categories with target statistics computed in a random order, so a row's encoding never uses its own label (which would leak it). **Ordered boosting** applies the same idea to the residuals. Its trees are **symmetric**: every node at the same depth uses the same split, which regularises and makes prediction very fast. Its defaults are good, so it often needs the least tuning.
+
+scikit-learn's `HistGradientBoostingClassifier` and `HistGradientBoostingRegressor` follow LightGBM's design, handle missing values and categories natively, and switch on early stopping by themselves above 10,000 rows. They are a good default when you want no extra dependency.
+
+In practice the three libraries usually land within a percent or two of each other. In the notebook on California housing, scikit-learn, XGBoost and LightGBM all reach a test R² between 0.84 and 0.85. Good features and a sound validation split matter far more than the library.
+
+## Why boosting wins on many tables, and when it does not
+
+On tables of mixed, heterogeneous features, boosted trees have long been the model to beat, including against deep learning. A careful 2022 study by Grinsztajn, Oyallon and Varoquaux gave three reasons: neural networks are biased towards overly smooth functions, while real targets often jump at thresholds; they are hurt more by uninformative features; and they treat features as interchangeable directions, while in a table each column has its own meaning. Trees need no scaling, ignore useless features fairly well and handle missing values. They are also cheap: minutes on a CPU, where deep models need GPUs and careful tuning.
+
+The picture has moved, so give a current answer in interviews. The TabArena benchmark (NeurIPS 2025) found that with heavy tuning and ensembling, the best deep tabular models match or beat boosted trees, though CatBoost still ranked first among conventionally tuned models, and boosted trees remain the best accuracy for their training cost. Tabular **foundation models** such as TabPFN, pretrained transformers that predict a new table's labels in a single forward pass with no training, now lead the benchmarks on small tables, and recent versions accept up to a million rows on a GPU. They are slow on a CPU, though, and slower to predict than a tree ensemble. So: boosting is the strong, cheap default; try a foundation model on small tables if you have a GPU; and keep neural networks for images, text, audio, or tables with huge numbers of IDs that need learned embeddings.
+
+Two more limits. Boosting gains little when the true relationship is simple: the churn data in our notebooks was generated by a logistic formula, and boosting beats logistic regression by only 0.003 AUC there, while on California housing it lifts R² from 0.59 to 0.84. And like all trees, boosted models **cannot extrapolate** beyond the target values seen in training (lesson 3.4).
+
+## Notebook
+
+The notebook builds gradient boosting by hand for regression and for classification and matches scikit-learn exactly. It compares learning rates over 600 trees, makes boosting overfit badly, and then stops it early using a validation month. It lets the model handle missing values and a categorical column natively, and ends on California housing, where boosting beats a linear model by a wide margin, with XGBoost and LightGBM side by side.
+
+<OpenInColab notebook="notebooks/supervised-learning/gradient-boosting.ipynb" />
+
+### Common mistakes
+
+- Treating the number of trees as harmless, as in a random forest. Boosting overfits; use early stopping.
+- Using a high learning rate to save time, then wondering why results swing with the number of trees.
+- Early-stopping on the test set. That makes the test score optimistic; use a separate validation set, and a later period for time-ordered data.
+- One-hot encoding high-cardinality categories by reflex, when CatBoost, LightGBM and scikit-learn can split them natively.
+- Reading `predict_proba` as a calibrated probability, especially after class weighting or resampling. Check calibration (lesson 2.6).
+- Assuming boosting beats a well-built linear model. Measure it: on simple relationships it may not.
+- Comparing libraries with defaults and declaring a winner. Defaults differ (XGBoost's learning rate is 0.3, LightGBM's is 0.1).
+
+## Interview questions
+
+<InterviewQA lesson="3-gradient-boosting" />

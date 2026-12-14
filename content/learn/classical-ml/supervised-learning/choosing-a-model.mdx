@@ -3,10 +3,106 @@ title: "Choosing a model"
 description: "Pick a sensible model for a new problem using a practical decision guide."
 id: "3-choosing-a-model"
 number: "3.7"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 25
 difficulty: beginner
 topics: ["Questions to ask about your data and constraints","A default order to try models in","Trade-offs: accuracy, speed, explainability","Avoiding over-engineering"]
 ---
+
+You now know the main supervised models: linear and logistic regression, k-NN, Naive Bayes, SVMs, trees, forests and boosting. "Which model would you use, and why?" is one of the most common interview questions, usually with a scenario attached: 500,000 rows, a 100-millisecond latency budget, and a regulator who wants reasons for every decision. There is no single right model. There is a right **process**, and interviewers are listening for it. By the end of this lesson you will be able to:
+
+- ask the questions about data and constraints that narrow the choice,
+- follow a default order of models, simplest first,
+- weigh accuracy against speed, size and explainability with real numbers,
+- recognise when extra complexity is not worth it.
+
+## Questions to ask first
+
+Before naming a model, ask about the problem (lesson 2.1 covers framing in depth):
+
+- **Is ML needed at all?** Google's *Rules of Machine Learning* start with "don't be afraid to launch a product without machine learning". If a simple rule gets most of the value, ship the rule and collect data.
+- **What does an error cost?** The metric and the decision threshold follow from it (lessons 2.5 to 2.7).
+- **What kind of data?** A table of mixed columns, text, images or audio, or values over time. This one answer rules out most models.
+- **How many labelled rows, and how many features?** Hundreds of rows call for simple, regularised models; millions allow flexible ones. Few rows and many features (genomics, for example) call for strong regularisation.
+- **Is the data ordered in time?** Then validate on a later period, and remember that trees cannot extrapolate trends.
+- **How fast, how small, how often?** Latency per prediction, memory (a phone or a server?), training budget, and how often the model must be retrained.
+- **Must each prediction be explained?** Credit, hiring and insurance decisions often need specific reasons by law. Debugging and trust need explanations too.
+- **Who will maintain it?** A model the team cannot debug at 3 a.m. is a liability.
+
+## A default order to try models in
+
+Climb a ladder: start with the simplest thing that could work, measure, and take the next step only if the gain on validation data is worth its cost.
+
+<Mermaid chart={`flowchart LR
+  A["Baseline:<br/>majority class, average,<br/>or the current rule"] --> B["Simple model:<br/>regularised linear<br/>or logistic regression"]
+  B --> C["Strong default:<br/>gradient boosting for tables,<br/>pretrained models for text and images"]
+  C --> D{"Gain worth<br/>the cost?"}
+  D -- yes --> E["Keep it, and try<br/>the next step"]
+  D -- no --> F["Ship the simpler model,<br/>improve data and features"]`} />
+
+The **baseline** tells you whether the model learns anything: a churn model with 95% accuracy is worthless if 95% of customers stay anyway. A **linear model** is fast, small and readable, and it sets the bar every complex model must clearly beat. For **tables**, gradient boosting (lesson 3.5) is the strong default. For **text, images and audio**, start from a pretrained model rather than training a network from scratch.
+
+The guide below turns this into a starting ladder for your situation. Change the answers and watch the order change:
+
+<ModelChooser />
+
+## Trade-offs: accuracy, speed and explainability
+
+The notebook climbs the ladder on the churn data and records what a product team would care about (timings from one laptop; the ratios matter, not the numbers):
+
+| Model | Test AUC | Training | Score 5,985 rows | Saved size |
+|---|---|---|---|---|
+| Majority class | 0.500 | instant | under 1 ms | 1 kB |
+| Logistic regression | 0.771 | 0.03 s | about 2 ms | 2 kB |
+| k-NN, k = 100 | 0.725 | 0.05 s | about 1 s | 1.8 MB |
+| Random forest, 300 trees | 0.763 | 1.1 s | about 180 ms | 16 MB |
+| Gradient boosting, 300 trees | 0.774 | 1.2 s | about 60 ms | 0.3 MB |
+
+Boosting wins by 0.003 AUC. Is that real? A **paired bootstrap** resamples the test rows 1,000 times and recomputes both scores on each resample. The 95% interval for the difference is −0.010 to +0.016: it includes zero, so on this data we cannot tell the two models apart. Then the simpler model wins on every other column: about 30 times faster to score, over 100 times smaller, and explained by eight coefficients that are the same for every customer.
+
+Some rules of thumb for the speed column. A linear model's cost grows with the number of features. A tree ensemble's grows with trees × depth, which is why low-latency systems cap both, or distil a big ensemble into a smaller one. k-NN must compare each new row with the stored training rows, so it gets slower as the data grows. Training cost matters too when a model is retrained every day.
+
+On explainability: linear models and small trees are interpretable by design; boosted models need SHAP (lesson 3.6), whose explanations are approximate and differ row by row. When reasons are required by law, a slightly less accurate model you can defend is often the right choice.
+
+## Avoiding over-engineering
+
+Which model is best depends on the data, so measure instead of assuming. The notebook trains on growing subsets of two datasets:
+
+| Training rows | Churn: logistic AUC | Churn: boosting AUC | Housing: linear R² | Housing: boosting R² |
+|---|---|---|---|---|
+| 300 | 0.742 | 0.697 | 0.54 | 0.67 |
+| 1,000 | 0.764 | 0.721 | 0.58 | 0.74 |
+| 3,000 | 0.771 | 0.747 | 0.59 | 0.80 |
+| All (20,039 and 15,480) | 0.771 | 0.774 | 0.59 | 0.83 |
+
+On the churn data, generated by a logistic formula, logistic regression wins at every size and only ties at the end. On California housing, where price depends on location in a very non-linear way, boosting wins from 300 rows and the gap grows. Neither result could have been predicted from the model names. This is the practical meaning of the **no free lunch** theorem: no model is best for every problem.
+
+Complexity has costs that a leaderboard does not show: longer training and slower predictions, more hyperparameters to tune and retune, harder debugging, more ways to break silently, and more to monitor. Google's paper on *hidden technical debt* in ML systems found that the model code is a small fraction of a real ML system; everything around it grows with its complexity. Habits that help:
+
+- **Compare on the same splits, with uncertainty.** Use the same folds or time periods for every model, and look at paired differences with a confidence interval, not one number each.
+- **Give each model the same tuning effort.** A tuned boosted model against a default linear model is not a fair test.
+- **Decide what gain is worth it before you look.** A 0.3% lift can be worth millions in ads at Google's scale and nothing for a weekly internal report.
+- **Spend effort on data first.** Better labels, more relevant features and a leak-free split usually beat a fancier model.
+- **Use automated tools as a yardstick, not a crutch.** AutoML systems and tabular foundation models (lesson 3.5) give a quick estimate of the accuracy within reach. If your simple model is close, stop there.
+
+## Notebook
+
+The notebook climbs a ladder of five models on the churn data, measuring AUC, training time, scoring time and model size. A paired bootstrap shows that boosting's small lead over logistic regression could be luck. It reads logistic regression's coefficients as odds ratios, and draws learning curves on the churn and California housing data to show the winner changing with the data.
+
+<OpenInColab notebook="notebooks/supervised-learning/choosing-a-model.ipynb" />
+
+### Common mistakes
+
+- Naming a favourite model before asking about the data, the metric and the constraints.
+- Skipping the baseline, so nobody knows whether the model learned anything.
+- Declaring a winner from one test score, without a confidence interval or a paired comparison.
+- Tuning the complex model hard and leaving the simple one at its defaults.
+- Ignoring latency, memory and retraining cost until deployment.
+- Training a deep network from scratch on a small table or a few thousand images.
+- Choosing a black box for a decision that must be explained, then hoping SHAP will satisfy the regulator.
+
+## Interview questions
+
+<InterviewQA lesson="3-choosing-a-model" />

@@ -1,0 +1,349 @@
+{
+  "lesson": "3-interpretability-shap",
+  "researched": "2026-12-14",
+  "questions": [
+    {
+      "id": "shap-global-local",
+      "tier": "must",
+      "question": "What is the difference between global and local explanations? Which methods would you use for each?",
+      "tests": "Matching the explanation method to the question being asked.",
+      "answer": "A **global** explanation describes the model overall: which features matter most on average, and how predictions change as a feature changes. A **local** explanation describes one prediction: why this applicant was declined, why this customer scores 89% churn risk.\n\nGlobal methods:\n- **Permutation importance** on held-out data: the drop in score when one feature is shuffled.\n- **Partial dependence plots**: the average prediction as one feature varies.\n- **Mean |SHAP|** across many rows, and SHAP beeswarm and dependence plots.\n- For interpretable models, the model itself: coefficients, a short tree.\n\nLocal methods:\n- **SHAP values**: how much each feature moved this prediction away from the average prediction; they add up exactly.\n- **LIME**: a simple linear model fitted to the black box's predictions around one row.\n- **ICE curves**: how this row's prediction changes as one feature varies.\n- **Counterfactuals**: the smallest change that would flip the decision (\"approved if income were £4,000 higher\").\n\nPick by audience: a product team asking \"what drives churn?\" needs a global view; a customer asking \"why me?\" needs a local one; an engineer debugging a strange prediction needs local first, then global to see if it is systematic. And a feature can be globally minor but decisive for a few rows (payment failures in a churn model).",
+      "followUps": [
+        "How would you explain a churn model's drivers to a non-technical stakeholder?",
+        "When would you prefer a counterfactual explanation?",
+        "Can a feature have low global importance but large local effects?"
+      ],
+      "mistakes": [
+        "Using a global importance chart to answer a question about one customer.",
+        "Treating MDI on training data as a global explanation."
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/predict-employee-attrition-from-an-hr-dataset-and-explain-its-drivers"
+        },
+        {
+          "company": "Snapchat",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/optimize-churn-prediction-feature-engineering-and-model-selection"
+        }
+      ],
+      "sources": [
+        "https://christophm.github.io/interpretable-ml-book/",
+        "https://scikit-learn.org/stable/modules/permutation_importance.html",
+        "https://scikit-learn.org/stable/modules/partial_dependence.html"
+      ]
+    },
+    {
+      "id": "shap-what-is",
+      "tier": "must",
+      "question": "What is a SHAP value? Explain it to a non-technical stakeholder, and then precisely.",
+      "tests": "A clear intuition and the precise definition, including the base value.",
+      "answer": "**Plainly:** the model starts from the average prediction across all customers, say a 21% churn risk. For this customer it predicts 70%. SHAP splits the 49-point difference between the features: \"few logins added 32.5 points, a short tenure 7.5, three support tickets 9\". The pieces always add up to the difference.\n\n**Precisely:** SHAP values are Shapley values from cooperative game theory, applied to one prediction (Lundberg and Lee, 2017). The \"players\" are the features and the \"payout\" is the prediction minus the **base value** (the expected prediction over a background dataset). Feature i's value is its average marginal contribution, v(S ∪ {i}) − v(S), over all coalitions S of the other features, weighted by how many orderings produce each coalition. Here v(S) is the expected model output when the features in S are fixed to this row's values.\n\nProperties that make them popular:\n- **Efficiency:** base value + sum of SHAP values = prediction, exactly.\n- **Missingness / dummy:** a feature the model does not use gets zero.\n- **Symmetry:** features that contribute equally get equal values.\n- **Consistency:** if a model changes so a feature contributes more, its value does not go down.\n\nTwo cautions to add: SHAP explains the model, not the world, and for classifiers tree explainers usually work in log-odds, so values are not probability points.",
+      "followUps": [
+        "What is the base value, and how does the choice of background data change it?",
+        "Why are SHAP values for classifiers often in log-odds?",
+        "How is SHAP different from LIME?"
+      ],
+      "mistakes": [
+        "Describing SHAP as a global importance only.",
+        "Leaving out the base value, so the numbers do not add up.",
+        "Calling SHAP values causal effects."
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-shap-and-build-an-ml-project"
+        },
+        {
+          "company": "Point72",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/how-would-you-explain-pca-and-shap"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1705.07874",
+        "https://christophm.github.io/interpretable-ml-book/shap.html",
+        "https://www.youtube.com/watch?v=MQ6fFDwjuco"
+      ]
+    },
+    {
+      "id": "shap-compute-example",
+      "tier": "must",
+      "question": "How is a Shapley value computed? Work through a small example by hand.",
+      "tests": "Whether you can actually compute one, not just name it.",
+      "answer": "Take a model with two features, A and B, and define v(S) = the average prediction when the features in S keep the explained row's values (the others are filled from background data). Suppose:\n- v(∅) = 10 (the base value, the average prediction),\n- v(A) = 30, v(B) = 14,\n- v(A, B) = 40 (this row's prediction).\n\nThere are two orders in which the features can \"join\":\n- A first, then B: A adds 30 − 10 = 20, B adds 40 − 30 = 10.\n- B first, then A: B adds 14 − 10 = 4, A adds 40 − 14 = 26.\n\nAverage over the orders: φ_A = (20 + 26) / 2 = 23, φ_B = (10 + 4) / 2 = 7. Check: 10 + 23 + 7 = 40, the prediction. The interaction (A is worth more when B is present) is shared between them.\n\nThe general formula weights each coalition S without feature i by |S|! (M − |S| − 1)! / M!, which is just the share of the M! orderings in which exactly the features in S come before i. With M features there are 2^M coalitions, so exact computation is exponential. In practice: TreeSHAP computes exact values for tree ensembles in polynomial time; KernelSHAP and permutation sampling approximate them for any model.\n\nThe lesson's widget does this for three features (8 coalitions); its notebook does it for 8 features (256 coalitions) and matches the `shap` library to eight decimal places.",
+      "followUps": [
+        "What weight does a coalition of size 1 get when M = 3?",
+        "How does the number of coalitions grow with the number of features?",
+        "How would you approximate Shapley values for a model with 200 features?"
+      ],
+      "mistakes": [
+        "Averaging over coalitions without the weights.",
+        "Forgetting the empty coalition (the base value).",
+        "Thinking the computation needs retraining the model for each coalition (that is one old variant; SHAP uses background data)."
+      ],
+      "reported": [],
+      "sources": [
+        "https://christophm.github.io/interpretable-ml-book/shapley.html",
+        "https://arxiv.org/abs/1705.07874",
+        "https://github.com/Devinterview-io/explainable-ai-interview-questions"
+      ]
+    },
+    {
+      "id": "shap-importance-types",
+      "tier": "must",
+      "question": "Compare permutation importance, built-in importances (gain, split count, cover) and mean |SHAP|. When would you use each?",
+      "tests": "Knowing what each importance measures and its biases.",
+      "answer": "- **Split count (weight):** how often a feature is used to split. Cheap, but favours continuous and high-cardinality features that offer many thresholds, and ignores how useful the splits were.\n- **Gain:** the total loss reduction from splits on the feature (XGBoost's \"gain\", scikit-learn's impurity importance, MDI). Better, but computed on **training** data, so it rewards features the model used to memorise noise, and also favours high-cardinality features (lesson 3.4).\n- **Cover:** the number of rows passing through splits on the feature. Rarely useful alone.\n- **Permutation importance:** shuffle the feature in **held-out** data and measure the drop in score. Model-agnostic, reflects what helps on new data, and can be negative for useless features. Weak with correlated features (shuffling one leaves its twin) and it creates unrealistic rows.\n- **Mean |SHAP|:** the average size of the feature's contribution to predictions. Consistent, works from local explanations, and shows direction in a beeswarm. It measures how much the feature **moves predictions**, not how much it **improves the score**, so it can rank a feature high that adds little accuracy.\n\nGain and split count can contradict each other: a feature used in hundreds of tiny splits ranks high on count and low on gain.\n\nUse: permutation importance on a validation set to decide what helps; mean |SHAP| to describe how the model behaves; built-in importances only as a quick first look. For feature selection, confirm by retraining without the feature.",
+      "followUps": [
+        "Why can gain and split-count importance give contradictory rankings?",
+        "Can permutation importance be negative, and what does that mean?",
+        "How would you do feature selection with 2,000 candidate features?"
+      ],
+      "mistakes": [
+        "Using split counts as the final word.",
+        "Computing permutation importance on the training set.",
+        "Treating importance as the effect of changing a feature."
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/optimize-xgboost-for-predicting-marketing-outcomes"
+        }
+      ],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/permutation_importance.html",
+        "https://github.com/alexeygrigorev/data-science-interviews/blob/master/theory.md#gradient-boosting",
+        "https://prachub.com/interview-questions/what-is-the-difference-between-gain-cover-and-split-count-feature-importance-in-boosting-libraries"
+      ]
+    },
+    {
+      "id": "shap-correlated",
+      "tier": "often",
+      "question": "Features A and B have correlation 0.98. You fit a logistic regression and a boosted tree. How do VIF, SHAP values and permutation importance behave, and what would you report?",
+      "tests": "Handling collinearity in explanations.",
+      "answer": "**Logistic regression:** VIF for A and B is huge (about 1/(1 − 0.98²) ≈ 25 if they are only correlated with each other; above 5 to 10 is usually a warning). The coefficients become unstable: they can swap size or sign between samples while predictions stay the same (lesson 3.1).\n\n**Boosted tree:** at each split the tree picks whichever of A and B is marginally better, so the model's use of them is arbitrary and can change between runs.\n\n**SHAP:** with interventional SHAP the credit goes to whichever feature the model happened to use, so attributions can split unpredictably or pile on one. Conditional (observational) SHAP tends to spread credit across both. Either way, each looks about half as important as the shared signal. In the lesson's notebook, adding a near-copy of logins splits mean |SHAP| into 0.40 and 0.46 from 0.80.\n\n**Permutation importance** does worse: shuffle A and the model uses B, so **each** looks unimportant. In the notebook each copy drops to a third of the original importance or less.\n\nWhat to report: treat A and B as one concept. Group them (sum their SHAP values, or permute them together), or drop one or combine them before modelling. Check stability by refitting on bootstrap samples. Say clearly that the attribution between A and B is not identifiable from the data.",
+      "followUps": [
+        "What is the difference between interventional and conditional SHAP?",
+        "How do you permute a group of features together?",
+        "Would you drop one of the two features? What could go wrong?"
+      ],
+      "mistakes": [
+        "Reporting A and B as two moderately important features.",
+        "Concluding the signal is weak because each half looks small.",
+        "Using permutation importance without noting the correlation."
+      ],
+      "reported": [
+        {
+          "company": "TikTok",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-shap-vs-vif-under-collinearity"
+        }
+      ],
+      "sources": [
+        "https://scikit-learn.org/stable/auto_examples/inspection/plot_permutation_importance_multicollinear.html",
+        "https://christophm.github.io/interpretable-ml-book/shap.html",
+        "https://prachub.com/interview-questions/how-does-multicollinearity-affect-permutation-importance-and-shap-values-in-tree-based-models"
+      ]
+    },
+    {
+      "id": "shap-not-causal",
+      "tier": "often",
+      "question": "Your SHAP analysis shows that low login counts are the biggest driver of predicted churn. Should the company push customers to log in more?",
+      "tests": "Separating model attribution from causal effect.",
+      "answer": "Not on the strength of SHAP alone. SHAP shows how the **model** uses logins, which reflects an **association** in the data. Low logins may be a symptom of something else: the customer has lost interest, found a competitor, or no longer needs the product. Forcing logins up (reminder emails, a daily check-in reward) changes the symptom, not the cause.\n\nThe lesson's data makes this concrete: churn was generated from a hidden engagement score, and logins never enter the formula. A simulated reminder campaign adding 10 logins to every customer drops the model's average predicted churn from 7.3% to 2.2%, while true churn would not change at all.\n\nWhat to do instead:\n- Treat SHAP results as **hypotheses** about drivers.\n- Test the intervention with a randomised experiment (an A/B test of the reminder campaign, measuring actual churn, lesson 1.5).\n- If experiments are impossible, use causal inference methods with explicit assumptions (confounders, instruments, difference-in-differences), not attributions.\n- Also check for proxies and leakage: a \"driver\" that is really a consequence of the outcome (a cancellation page visit) can dominate SHAP.\n\nFor the stakeholder: \"Customers who log in rarely are at high risk, so we can target them. Whether more logins would keep them is a separate question we can test.\"",
+      "followUps": [
+        "How would you design the experiment?",
+        "Give an example of a feature that would be predictive but harmful to act on.",
+        "When can explanations support causal claims at all?"
+      ],
+      "mistakes": [
+        "Saying 'logins cause churn to drop'.",
+        "Recommending an intervention without an experiment.",
+        "Ignoring that the top feature may be a leak or a proxy."
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/predict-employee-attrition-from-an-hr-dataset-and-explain-its-drivers"
+        }
+      ],
+      "sources": [
+        "https://shap.readthedocs.io/en/latest/example_notebooks/overviews/Be%20careful%20when%20interpreting%20predictive%20models%20in%20search%20of%20causal%20insights.html",
+        "https://christophm.github.io/interpretable-ml-book/shap.html"
+      ]
+    },
+    {
+      "id": "shap-tree-kernel",
+      "tier": "often",
+      "question": "Why is TreeSHAP the usual way to explain a boosted tree ensemble? How does it differ from KernelSHAP, and what is the interventional versus path-dependent choice?",
+      "tests": "Practical SHAP mechanics.",
+      "answer": "**KernelSHAP** is model-agnostic: it samples coalitions, evaluates the model with absent features filled from background data, and fits a weighted linear regression whose coefficients approximate the Shapley values. It needs many model calls per row, is slow, and is approximate, with sampling noise.\n\n**TreeSHAP** (Lundberg et al., 2020) exploits the trees' structure to compute **exact** Shapley values in polynomial time (roughly trees × leaves × depth², times the background size in interventional mode) instead of exponential time. It is fast enough to explain millions of rows and to compute pairwise interaction values. It works for XGBoost, LightGBM, CatBoost and scikit-learn's tree models.\n\nTwo ways to treat an \"absent\" feature:\n- **Interventional** (`feature_perturbation=\"interventional\"` with a background dataset): replace absent features with values from background rows, independent of the present ones. This matches the textbook definition and the model's behaviour exactly; in the lesson's notebook it matches brute force to eight decimal places. Its cost: with correlated features it evaluates the model on unrealistic combinations.\n- **Tree path dependent** (no background data): estimate the expectation from how many training rows went down each branch. Faster and needs no background, but it is an approximation of a conditional expectation and can credit features the model does not directly use.\n\nWhichever you choose, check additivity (base value + SHAP = model output) when you switch model types or library versions.",
+      "followUps": [
+        "How large should the background dataset be?",
+        "What are SHAP interaction values?",
+        "Why can path-dependent TreeSHAP give non-zero credit to an unused feature?"
+      ],
+      "mistakes": [
+        "Using KernelSHAP on a tree model and waiting hours.",
+        "Not knowing which output (log-odds or probability) is explained.",
+        "Mixing values computed with different background sets."
+      ],
+      "reported": [],
+      "sources": [
+        "https://www.nature.com/articles/s42256-019-0138-9",
+        "https://shap.readthedocs.io/en/latest/generated/shap.TreeExplainer.html",
+        "https://prachub.com/interview-questions/why-is-treeshap-the-usual-way-to-explain-predictions-from-a-boosted-tree-ensemble"
+      ]
+    },
+    {
+      "id": "shap-pdp-ice",
+      "tier": "often",
+      "question": "What do partial dependence plots and ICE curves show? When do they mislead?",
+      "tests": "Reading feature-effect plots critically.",
+      "answer": "A **partial dependence plot** (PDP) shows the model's average prediction as one feature is set to each value in turn for every row, holding the other features at their actual values: \"if everyone had 5 logins, the average predicted churn would be X\". It shows the shape of a feature's effect: linear, threshold, saturating.\n\n**ICE** (individual conditional expectation) curves draw the same line for each row separately; the PDP is their average. If the ICE curves are parallel, the feature acts the same way for everyone. If they cross or fan out, it interacts with other features, and the PDP's average can hide opposite effects (rising for half the rows and falling for the other half averages to flat).\n\nWhen they mislead:\n- **Correlated features.** Setting one feature while keeping the others builds impossible rows (40 logins but no login for 60 days). The model's predictions there are extrapolation. **Accumulated local effects (ALE)** plots avoid this by comparing nearby values only.\n- **Sparse regions.** Where there is little data, the curve is unreliable; show the data distribution (a rug plot) under it.\n- **Causality.** The plot shows the model's response, not what would happen in the world if you changed the feature.\n\nSHAP dependence plots (SHAP value against feature value) show a similar shape, with vertical spread that reveals interactions.",
+      "followUps": [
+        "What does it mean if ICE curves cross?",
+        "How does an ALE plot avoid the correlated-feature problem?",
+        "How would you read a two-feature partial dependence plot?"
+      ],
+      "mistakes": [
+        "Reading a flat PDP as 'no effect' without checking ICE curves.",
+        "Trusting the curve in regions with no data.",
+        "Interpreting the plot causally."
+      ],
+      "reported": [],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/partial_dependence.html",
+        "https://christophm.github.io/interpretable-ml-book/pdp.html",
+        "https://prachub.com/interview-questions/how-do-you-read-a-random-forest-partial-dependence-plot-and-why-can-it-mislead-with-correlated-features"
+      ]
+    },
+    {
+      "id": "shap-units-plots",
+      "tier": "often",
+      "question": "For a classifier, what units are SHAP values in? How do you read a waterfall plot and a beeswarm plot?",
+      "tests": "Reading SHAP output correctly.",
+      "answer": "**Units.** SHAP values are in the units of the output being explained. Tree explainers for classifiers usually explain the raw output, the **log-odds**, because that is where the trees add up. So +0.5 means \"raised the log-odds by 0.5\", which multiplies the odds by about 1.65; the change in probability depends on where you start. You can ask for probability-scale explanations (with an interventional background, `model_output=\"probability\"`), but then contributions are less additive in the model's own terms. Always state the units.\n\n**Waterfall plot** (one prediction): starts at the base value E[f(X)] at the bottom, then one bar per feature pushing the prediction up (red) or down (blue), ending at this row's prediction f(x) at the top. Features are sorted by the size of their contribution; the feature's value is printed beside its name. In the lesson's notebook, the highest-risk customer starts at −2.81 log-odds (a 5.7% base rate), three payment failures add +3.63, and the prediction is +2.12 (89%).\n\n**Beeswarm plot** (many predictions): one row per feature, one dot per row of data. Horizontal position is the SHAP value; colour is the feature's value (red high, blue low). Read it as: \"low logins (blue) sit on the right, so few logins push churn risk up\". Wide spread at one colour signals interactions. Rare but strong features (payment failures) show a cluster near zero with a long tail.\n\nThe bar plot of mean |SHAP| summarises the beeswarm as a global importance.",
+      "followUps": [
+        "How would you convert a log-odds SHAP value into something a business user understands?",
+        "Why might you prefer the probability scale for a stakeholder report?",
+        "What does a wide vertical spread in a SHAP dependence plot mean?"
+      ],
+      "mistakes": [
+        "Reading log-odds contributions as percentage points.",
+        "Ignoring the base value.",
+        "Reading beeswarm colour as the SHAP value."
+      ],
+      "reported": [
+        {
+          "company": "Capital One",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/evaluate-models-for-credit-risk-scoring-at-capital-one"
+        }
+      ],
+      "sources": [
+        "https://shap.readthedocs.io/en/latest/generated/shap.plots.waterfall.html",
+        "https://shap.readthedocs.io/en/latest/generated/shap.plots.beeswarm.html",
+        "https://www.youtube.com/watch?v=MQ6fFDwjuco"
+      ]
+    },
+    {
+      "id": "shap-credit-regulated",
+      "tier": "senior",
+      "question": "You build a credit-risk model. Regulators require specific reasons for every declined applicant. Logistic regression, or gradient-boosted trees explained with SHAP? How would you decide and implement it?",
+      "tests": "Interpretability under regulation, with trade-offs.",
+      "answer": "Start from the requirement: in the US, lenders must give applicants the **principal, specific reasons** for adverse decisions, and the regulator has said this applies however complex the model (CFPB circular 2022-03). Fairness laws also require checking for disparate impact. So any model must produce accurate, specific, stable reasons and be validated by model-risk teams.\n\nOptions:\n1. **Logistic regression or a scorecard** (binned features, points per bin). Reasons come straight from the points lost versus a reference. Easy to validate, monotone by construction, and stable. Often within a small margin of boosting on well-engineered credit features.\n2. **Gradient boosting with constraints plus SHAP reason codes.** Add **monotonic constraints** (risk can only rise with utilisation, only fall with income) so explanations make sense; limit interactions; compute TreeSHAP with a fixed, documented background (for example applicants near the approval cut-off); map the top negative contributions to approved reason codes. Validate that reasons are stable under small input changes and agree with domain experts.\n3. **Inherently interpretable but flexible models** such as explainable boosting machines (generalised additive models with boosting), which keep per-feature shape functions.\n\nHow to decide: quantify the gain. If boosting adds, say, 2 points of AUC and that translates into fewer defaults worth more than the validation and governance cost, go with option 2 or 3. If the gain is within noise, choose the scorecard. Rudin's argument applies: for high-stakes decisions, prefer a model you can explain directly over an explanation of a black box. Document either way, and test fairness across protected groups.",
+      "followUps": [
+        "How would you check that SHAP reason codes are stable?",
+        "What does a monotonic constraint do inside a boosted tree?",
+        "How would you test the model for disparate impact?"
+      ],
+      "mistakes": [
+        "Assuming SHAP automatically satisfies the regulation.",
+        "Ignoring fairness testing.",
+        "Choosing the black box without quantifying its gain."
+      ],
+      "reported": [
+        {
+          "company": "Capital One",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/evaluate-models-for-credit-risk-scoring-at-capital-one"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1811.10154",
+        "https://www.consumerfinance.gov/compliance/circulars/circular-2022-03-adverse-action-notification-requirements-in-connection-with-credit-decisions-based-on-complex-algorithms/",
+        "https://xgboost.readthedocs.io/en/stable/tutorials/monotonic.html"
+      ]
+    },
+    {
+      "id": "shap-limits",
+      "tier": "senior",
+      "question": "What are the limits of SHAP and LIME? Can explanations be wrong or manipulated?",
+      "tests": "Critical understanding of post-hoc explanations.",
+      "answer": "Limits of both:\n- **They explain the model, not the world.** Attributions are not causal effects.\n- **Correlated features.** Interventional SHAP, LIME and permutation all evaluate the model on unrealistic combinations; credit between correlated features is arbitrary.\n- **Dependence on choices.** SHAP depends on the background dataset and the output scale; LIME on the neighbourhood size, sampling and kernel. Different reasonable choices give different explanations.\n- **Instability.** LIME's sampling makes repeated explanations of the same row differ. Small input changes can reorder features with similar SHAP values.\n- **Additivity hides interactions.** A single number per feature cannot show that A matters only when B is high; SHAP splits interaction credit between them.\n- **Cost.** Exact Shapley values are exponential; KernelSHAP is slow and noisy.\n\n**Manipulation.** Slack et al. (2020) built classifiers that discriminate on a sensitive attribute for real inputs but behave innocently on the off-distribution samples that LIME and KernelSHAP generate, so the explanations hide the bias. More generally, someone choosing the background set or the explanation method can steer the story. Kumar et al. (2020) also argue that Shapley-based importance does not answer the questions people usually ask of it, such as how to change an outcome.\n\nSafeguards: use explanations for debugging and hypothesis generation; check additivity and stability (repeat with bootstraps and different backgrounds); group correlated features; validate claims with experiments or holdout tests; and for high-stakes uses, prefer interpretable models (Rudin, 2019).",
+      "followUps": [
+        "How exactly does the Slack et al. attack work?",
+        "How would you test whether an explanation is stable?",
+        "Why can't additive attributions show interactions?"
+      ],
+      "mistakes": [
+        "Treating explanations as ground truth.",
+        "Never mentioning the background data or output scale.",
+        "Ignoring correlated features."
+      ],
+      "reported": [
+        {
+          "company": "Point72",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/how-would-you-explain-pca-and-shap"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1911.02508",
+        "https://arxiv.org/abs/2002.11097",
+        "https://arxiv.org/abs/1811.10154",
+        "https://christophm.github.io/interpretable-ml-book/shap.html"
+      ]
+    },
+    {
+      "id": "shap-debugging",
+      "tier": "senior",
+      "question": "Your churn model's recall dropped 15% week over week. How would you use SHAP, along with other checks, to debug it?",
+      "tests": "Using explanations as a monitoring and debugging tool.",
+      "answer": "Work from cheap, likely causes to expensive ones.\n\n1. **Is it real?** Check how recall is measured: label delay (churn labels for last week may be incomplete), a changed threshold, a smaller or different evaluation population, or random variation (confidence interval on a small count of churners).\n2. **Data pipeline.** Compare this week's feature distributions with training: missing-value rates, new categories, unit changes, a field silently set to zero. Population stability index per feature, plus the score distribution.\n3. **Use SHAP to localise the change.** Compute SHAP values for this week and a reference week on the same model. Compare mean |SHAP| per feature and look at the beeswarm: a feature whose contribution collapsed or exploded points to the broken input or the drifted segment. For the missed churners (false negatives), compare their explanations with last week's caught churners: which features failed to push them up? SHAP dependence plots show whether the feature-to-contribution relation moved into a region the model never saw.\n4. **Segment.** Slice recall by app version, country, plan, acquisition channel; a new segment (say, users from a new market) often explains a drop.\n5. **Concept drift.** If inputs look normal but relationships changed (a competitor's promotion), the model is stale: retrain on recent data, consider shorter windows or more frequent retraining.\n6. **Leakage that stopped.** If a feature was leaking the label and the pipeline fixed it, performance \"drops\" to its honest level; SHAP history will show that feature's sudden fall.\n\nLundberg et al.'s TreeSHAP paper shows this use: tracking SHAP-based loss attributions per feature over time to catch a broken feature in deployment.",
+      "followUps": [
+        "How would you set up monitoring so you hear about this before the weekly report?",
+        "What is the difference between data drift and concept drift?",
+        "How do label delays affect churn metrics?"
+      ],
+      "mistakes": [
+        "Retraining immediately without finding the cause.",
+        "Only looking at aggregate metrics, not segments.",
+        "Using SHAP on a different model version than the one in production."
+      ],
+      "reported": [
+        {
+          "company": "Snapchat",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/optimize-churn-prediction-feature-engineering-and-model-selection"
+        },
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-shap-in-an-ml-system"
+        }
+      ],
+      "sources": [
+        "https://www.nature.com/articles/s42256-019-0138-9",
+        "https://shap.readthedocs.io/en/latest/"
+      ]
+    }
+  ]
+}

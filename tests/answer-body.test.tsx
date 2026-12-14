@@ -21,4 +21,21 @@ describe('AnswerBody', () => {
     expect(pre?.textContent).toBe('def a():\n    return 1\n\ndef b():\n    return 2');
     expect(container.querySelectorAll('p')).toHaveLength(2);
   });
+
+  it('renders **bold** and `code` inside lines and list items, and leaves lone asterisks alone', () => {
+    const text = 'The **learning rate** scales each tree; set `max_depth` first.\n- **Bagging:** 2 * 3 trees';
+    const { container } = render(<AnswerBody text={text} />);
+    expect(container.querySelector('p strong')?.textContent).toBe('learning rate');
+    expect(container.querySelector('p code')?.textContent).toBe('max_depth');
+    expect(container.querySelector('li strong')?.textContent).toBe('Bagging:');
+    expect(container.textContent).not.toContain('**');
+    expect(container.querySelector('li')?.textContent).toBe('Bagging: 2 * 3 trees');
+  });
+
+  it('turns consecutive numbered lines into one ordered list', () => {
+    const { container } = render(<AnswerBody text={'Steps:\n1. Fit\n2. **Score**\n3. Stop\nDone.'} />);
+    expect([...container.children].map((el) => el.tagName)).toEqual(['P', 'OL', 'P']);
+    expect(container.querySelectorAll('ol li')).toHaveLength(3);
+    expect(container.querySelector('ol li strong')?.textContent).toBe('Score');
+  });
 });

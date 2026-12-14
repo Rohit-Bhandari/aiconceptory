@@ -3,10 +3,109 @@ title: "Interpretability and SHAP"
 description: "Explain a model prediction with feature importance and SHAP values."
 id: "3-interpretability-shap"
 number: "3.6"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 10
+minutes: 30
 difficulty: beginner
-topics: ["Global vs local explanations","Permutation importance","SHAP values in plain words","Limits of explanations"]
+topics: ["Global vs local explanations","Permutation importance, partial dependence and ICE","SHAP values in plain words","Limits of explanations"]
 ---
+
+A model that scores well still has to answer questions. A product manager asks what drives churn. A customer asks why their loan was declined. An engineer asks why the model suddenly flags every order from one city. Interpretability methods answer these, and SHAP has become the standard tool for tree models. Interviewers ask about it often, and they like to probe its limits. By the end of this lesson you will be able to:
+
+- tell global explanations from local ones, and pick a method for each question,
+- use permutation importance, partial dependence and ICE curves, and know their traps,
+- explain what a SHAP value is, compute one by hand, and read SHAP plots,
+- say what explanations cannot tell you.
+
+## Global and local explanations
+
+A **global** explanation describes the model as a whole: which features matter most on average, and how the prediction changes with a feature. A **local** explanation describes one prediction: why *this* customer got a churn risk of 89%. The two answer different questions, and a feature can matter a lot for a few rows while hardly mattering on average.
+
+| Method | Scope | What it tells you |
+|---|---|---|
+| Coefficients of a linear model | Global and local | The model itself: each feature's effect, the same for everyone |
+| Impurity importance (MDI) | Global | Which features the trees split on; biased, computed on training data (lesson 3.4) |
+| Permutation importance | Global | How much the score drops when a feature is shuffled |
+| Partial dependence (PDP) | Global | The average prediction as one feature varies |
+| ICE curves | Local | The same, for each row separately |
+| LIME | Local | A simple linear model fitted around one prediction |
+| SHAP | Local, averaged to global | How much each feature moved this prediction from the average |
+
+There are two routes to interpretability. Some models are **interpretable by design**: a linear model, a short decision tree, a scorecard. Others are black boxes explained **after the fact** (post hoc) by methods like SHAP. Post-hoc explanations are approximations of the model, so when the stakes are high, first ask whether an interpretable model would be nearly as accurate (lesson 3.7).
+
+## Permutation importance, partial dependence and ICE
+
+**Permutation importance** shuffles one feature's column in held-out data, which breaks its link with the label, and measures the drop in score. It works for any model and reflects what helps on new data. In the notebook, shuffling `logins_30d` costs the boosted churn model 0.18 AUC; no other feature costs more than 0.03. Its weakness is **correlated features**: shuffle one of two near-copies and the model leans on the other, so both look unimportant. It also creates unrealistic rows (a customer with 40 logins but no login for 60 days).
+
+A **partial dependence plot** asks: if every customer had this value of the feature, what would the average prediction be? Sweep the value and plot the average. **ICE** (individual conditional expectation) curves plot the same for each row separately; the PDP is their average. When ICE curves are parallel, the feature acts the same for everyone; when they cross or fan out, it interacts with other features. Both share permutation's trap: with correlated features they average over combinations that never occur. Accumulated local effects (ALE) plots avoid this by only comparing nearby values.
+
+## SHAP values in plain words
+
+SHAP (SHapley Additive exPlanations, Lundberg and Lee, 2017) borrows an idea from game theory. Think of a prediction as a prize won by a team of players, the features, and ask how to share the prize fairly. Lloyd Shapley's answer (1953): a player's share is their **average extra contribution** over every possible order in which the team could have been assembled.
+
+For a model, the "prize" is the gap between this row's prediction and the **base value**, the average prediction over a background dataset. To measure a coalition S of features, keep this row's values for the features in S, fill the others in from background rows, and average the predictions; call it v(S). Feature i's Shapley value is
+
+$$
+\phi_i = \sum_{S \subseteq N \setminus \{i\}} \frac{|S|! \, (M - |S| - 1)!}{M!} \Big[ v(S \cup \{i\}) - v(S) \Big]
+$$
+
+for M features: the change from adding feature i to each coalition without it, weighted by how many orderings produce that coalition. The values have useful properties. They add up exactly: base value + all SHAP values = prediction (**efficiency**). A feature the model never uses gets zero. Two features that contribute equally get equal values.
+
+The widget computes them exactly for a tiny churn model with three features and eight background customers. Change the customer, look at the eight coalitions, and pick a feature to see its four weighted contributions:
+
+<ShapExplorer />
+
+Note what happens with the default customer. The model adds 20 points only when logins are low **and** tenure is short. Neither feature earns that alone, so Shapley splits the credit between them. That is how SHAP handles interactions: fairly, but by sharing.
+
+A Data Odyssey explains how to read SHAP values on a waterfall plot, for regression and for classification:
+
+<VideoEmbed id="MQ6fFDwjuco" title="SHAP values for beginners | What they mean and their applications" credit="A Data Odyssey" start={30} end={270} />
+
+### Computing SHAP in practice
+
+Trying every coalition costs $2^M$ model evaluations per background row, which is impossible for 50 features. The `shap` library offers faster routes:
+
+- **TreeSHAP** (Lundberg et al., 2020) uses the structure of tree ensembles to compute exact values in polynomial time. It is the usual choice for XGBoost, LightGBM, CatBoost and scikit-learn's tree models. With a background dataset (`feature_perturbation="interventional"`) it computes exactly the definition above; in the notebook it matches a brute-force calculation over all 256 coalitions of 8 features to eight decimal places. Without one, a faster "tree path dependent" version estimates the missing features from how many training rows went down each branch, and gives slightly different numbers.
+- **KernelSHAP** works for any model by sampling coalitions and fitting a weighted linear regression. It is slow and approximate.
+- **DeepSHAP** and gradient-based variants serve neural networks.
+
+For classifiers, tree explainers usually explain the **log-odds**, where the trees add up. A SHAP value of +0.5 means "raised the log-odds by 0.5", not "raised the probability by 0.5".
+
+The common plots: a **waterfall** for one prediction; a **beeswarm** for the whole dataset, one dot per row per feature, coloured by the feature's value; a **bar chart** of mean |SHAP| as a global importance; and a **dependence** (scatter) plot of one feature's SHAP values against its values. Mean |SHAP| and permutation importance often disagree, because one measures how much a feature **moves the output** and the other how much it **helps the score**.
+
+How the approximations work, from the same channel:
+
+<VideoEmbed id="b9qqbFudVhI" title="Shapley Values for Machine Learning" credit="A Data Odyssey" start={482} end={625} />
+
+## Limits of explanations
+
+SHAP is reliable about one thing: what *this model* did. It is easy to read more into it than that.
+
+- **Correlated features share credit.** In the notebook, adding a near-copy of `logins_30d` leaves accuracy almost unchanged, but SHAP splits the login credit roughly in half between the copies, and permutation importance makes each look a third as important as before. Group or remove near-duplicates, or report their combined importance.
+- **Important is not causal.** `logins_30d` gets the largest SHAP values, yet in our data generator logins never enter the churn formula: they are a symptom of a hidden engagement score. Simulate a reminder campaign that adds 10 logins to every customer and the model's average predicted churn falls from 7.3% to 2.2%. Real churn would not change. Whether changing a feature changes the outcome needs an experiment (lesson 1.5) or causal inference.
+- **The model's quirks show up too.** For the highest-risk customer in the notebook, `age` adds +0.36 log-odds, although age plays no part in the formula. The model learned some noise; SHAP reports it faithfully. Explanations are a debugging tool for exactly this reason.
+- **The background data matters.** The base value and every SHAP value are relative to the background set. Explaining against "all customers" and against "customers in this city" gives different answers.
+- **Explanations can be gamed and can be unstable.** Researchers built models that discriminate while showing innocent LIME and SHAP explanations (Slack et al., 2020). Small changes to the data can reorder features with similar importance.
+
+For decisions about people (credit, hiring, insurance), regulators often require specific reasons for each adverse decision. Teams either use an interpretable model or pair a constrained boosted model (for example with monotonic constraints) with SHAP-based reason codes, and validate those reasons with domain experts. Cynthia Rudin's argument is worth knowing: for high-stakes decisions, prefer a model that is interpretable by design over explaining a black box.
+
+## Notebook
+
+The notebook trains a boosted churn model and measures permutation importance. It computes exact Shapley values for the highest-risk customer by brute force over all 256 coalitions, matches the `shap` library, and reads the waterfall and beeswarm plots. It compares partial dependence, ICE curves and a SHAP dependence plot, adds a near-duplicate feature to watch the credit split, and simulates a reminder campaign to show that a large SHAP value is not a cause.
+
+<OpenInColab notebook="notebooks/supervised-learning/interpretability-shap.ipynb" />
+
+### Common mistakes
+
+- Reading SHAP values as causal effects ("raise logins and churn will fall").
+- Reading a classifier's SHAP values as probability points when they are in log-odds.
+- Ranking near-duplicate features separately, so a strong signal looks like two weak ones.
+- Explaining with the training data's importances (MDI) instead of held-out permutation importance or SHAP.
+- Forgetting that SHAP values depend on the background dataset, and comparing values computed against different ones.
+- Trusting partial dependence plots in regions with no real data.
+- Not checking additivity (base + SHAP values = prediction) after switching model type or library.
+
+## Interview questions
+
+<InterviewQA lesson="3-interpretability-shap" />

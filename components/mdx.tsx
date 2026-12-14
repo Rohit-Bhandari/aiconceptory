@@ -26,6 +26,9 @@ import { LeastSquaresExplorer } from '@/components/lesson/LeastSquaresExplorer';
 import { LogisticExplorer } from '@/components/lesson/LogisticExplorer';
 import { KNNExplorer } from '@/components/lesson/KNNExplorer';
 import { TreeExplorer } from '@/components/lesson/TreeExplorer';
+import { BoostingExplorer } from '@/components/lesson/BoostingExplorer';
+import { ShapExplorer } from '@/components/lesson/ShapExplorer';
+import { ModelChooser } from '@/components/lesson/ModelChooser';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -58,6 +61,9 @@ export function getMDXComponents(components?: MDXComponents) {
     LogisticExplorer,
     KNNExplorer,
     TreeExplorer,
+    BoostingExplorer,
+    ShapExplorer,
+    ModelChooser,
     ...components,
   } satisfies MDXComponents;
 }
