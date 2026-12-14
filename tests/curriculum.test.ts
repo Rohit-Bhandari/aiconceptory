@@ -108,7 +108,7 @@ describe('curriculum matches the spec appendix', () => {
 
 function fm(file: string): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const line of readFileSync(file, 'utf8').split('---')[1].split('\n')) {
+  for (const line of readFileSync(file, 'utf8').split('---')[1].split(/\r?\n/)) {
     const i = line.indexOf(': ');
     if (i > 0) out[line.slice(0, i)] = line.slice(i + 2);
   }

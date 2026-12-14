@@ -3,10 +3,170 @@ title: "pandas for data wrangling"
 description: "Load, clean, join and summarise tabular data with pandas."
 id: "0-pandas"
 number: "0.3"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 13
+minutes: 25
 difficulty: beginner
 topics: ["DataFrames, selecting and filtering rows","Cleaning missing and messy values","Group-by, merge and pivot","Common pandas traps and how to avoid them"]
 ---
+
+Most ML work starts with tables: users, orders, events, labels. Before any model, someone has to load those tables, fix what is broken, join them and summarise them into one row per thing you want to predict. pandas is the standard Python tool for that. This lesson covers the parts you will use every day, and the traps that produce wrong numbers without any error. By the end you will be able to:
+
+- select and filter rows, and change values the reliable way,
+- clean messy text, numbers, dates and missing values,
+- summarise with `groupby` and join tables with `merge` without losing or multiplying rows,
+- build a per-customer feature table, which the notebook does with real-looking messy data.
+
+This lesson uses **pandas 3**, released in January 2026. Where pandas 2 behaves differently, the lesson says so.
+
+## DataFrames, rows and columns
+
+A **DataFrame** is a table. Each column is a **Series**: one typed array, like the NumPy arrays from the last lesson, plus labels. The labels for rows are the **index**.
+
+```python
+import pandas as pd
+
+orders = pd.read_csv("orders.csv")   # also read_parquet, read_excel, read_sql, ...
+orders.shape          # (rows, columns)
+orders.dtypes         # the type of each column
+orders.head()         # the first 5 rows
+```
+
+There are two ways to pick rows and columns:
+
+```python
+orders.loc[orders["amount"] > 2000, ["order_id", "amount"]]   # by label, and by condition
+orders.iloc[0:5, 0:2]                                          # by position, like a list
+```
+
+To combine conditions, use `&` (and), `|` (or) and `~` (not), and put each condition in brackets. Python's own `and` and `or` don't work on whole columns.
+
+```python
+orders.loc[(orders["city"] == "Mumbai") & (orders["amount"] > 1000)]
+```
+
+## Cleaning messy data
+
+Real exports are messy. Before trusting a table, look at it:
+
+```python
+orders.info()                 # columns, types, non-missing counts
+orders.isna().sum()           # missing values per column
+orders.duplicated().sum()     # fully repeated rows
+orders["city"].value_counts(dropna=False)   # dropna=False shows missing values too
+```
+
+Then fix what you find. Each of these works on a whole column at once:
+
+| Problem | Fix |
+|---|---|
+| Amounts stored as text, like `"1,200"` | `pd.to_numeric(s.str.replace(",", ""), errors="coerce")` turns anything unreadable into a missing value |
+| `" mumbai"`, `"MUMBAI "`, `"Mumbai"` | `s.str.strip().str.title()` |
+| Dates as strings | `pd.to_datetime(s)`, then use `.dt.month`, `.dt.dayofweek` and so on |
+| Exact duplicate rows | `df.drop_duplicates()` |
+| Missing values | Understand why first; then `dropna()`, `fillna(...)`, or keep them and add a "was missing" column |
+
+Two things about missing values surprise people. `value_counts()` and `groupby()` skip missing values unless you pass `dropna=False`. And a missing value never equals anything, not even another missing value, so test with `isna()`, never with `== np.nan`.
+
+When you fill missing values for a model, compute the fill value (a mean or median, say) on the **training** rows only, then reuse it on the test rows. Using the whole dataset leaks test information into training. Module 2 covers leakage in depth.
+
+## Changing values: one `.loc` call
+
+To change some values, select the rows and the column in **one** `.loc` call:
+
+```python
+orders.loc[orders["amount"] > 2000, "size"] = "large"    # works in every pandas version
+orders[orders["amount"] > 2000]["size"] = "large"        # does nothing
+```
+
+The second line is called **chained assignment**. The first bracket makes a new object, the second bracket changes that new object, and `orders` stays the same. In pandas 3 every selection behaves as a copy (a design called Copy-on-Write), so chained assignment never works and pandas warns you with a `ChainedAssignmentError`. In pandas 2 you would see the old `SettingWithCopyWarning`, and the code worked in some cases and not others, which was worse. The [pandas 3 release notes](https://pandas.pydata.org/docs/whatsnew/v3.0.0.html) describe the change.
+
+## Group, aggregate, transform
+
+`groupby` follows a pattern called **split, apply, combine**: split the rows into groups, apply a function to each group, combine the results into a new table.
+
+```python
+per_customer = orders.groupby("customer_id").agg(
+    n_orders=("order_id", "count"),
+    total_spent=("amount", "sum"),
+    last_order=("order_date", "max"),
+)
+```
+
+This is **named aggregation**: each output column gets a name, a source column and a function. The result has one row per customer.
+
+Sometimes you need the group's answer next to every original row instead, for example "what share of this customer's spending was this order?". That is `transform`, which returns one value per original row:
+
+```python
+orders["share"] = orders["amount"] / orders.groupby("customer_id")["amount"].transform("sum")
+```
+
+The codebasics video below walks through split, apply, combine on a small weather table. One update since it was recorded: in pandas 2 and 3, calling `.mean()` on a group that still contains a text column raises an error, so select the number columns first, as in `g[["temperature", "windspeed"]].mean()`.
+
+<VideoEmbed id="Wb2Tp35dZ-I" title="Python Pandas Tutorial 7. Group By (Split Apply Combine)" credit="codebasics" />
+
+## Joining tables with `merge`
+
+`merge` combines two tables on a key column, like a SQL join. The `how=` argument decides which rows survive. Try each one below and watch the row count:
+
+<JoinExplorer />
+
+Read the result table carefully:
+
+- A **left** join keeps every customer. Ben and Dana never ordered, so their order columns are `NaN`.
+- An **inner** join keeps only matches, so Ben and Dana disappear without any message.
+- Order 104 belongs to customer 5, who is not in the customers table. Only **right** and **outer** joins keep it.
+- `order_id` turns into decimals such as `101.0` in a left join, because a missing value forces an integer column to become a float column.
+
+Now tick "Customer 1 (Asha) appears twice". Asha's two orders each match two customer rows, so her rows double. Nothing warns you, and every total computed afterwards is wrong. This is one of the most common data bugs in practice. Three habits prevent it:
+
+```python
+customers["customer_id"].is_unique                      # check keys before joining
+customers.merge(orders, on="customer_id", how="left",
+                validate="one_to_many",                  # raise an error if keys break this
+                indicator=True)                          # add a _merge column: both / left_only / right_only
+```
+
+Compare row counts before and after every merge.
+
+## Reshaping with `pivot_table`
+
+`pivot_table` turns long data into wide data: one row per city, one column per month, revenue in the cells.
+
+```python
+pd.pivot_table(orders, index="city", columns="month", values="amount", aggfunc="sum", fill_value=0)
+```
+
+`melt` does the reverse, from wide to long.
+
+## Speed: avoid row-by-row `apply`
+
+`df.apply(func, axis=1)` calls a Python function once for every row. It is easy to write and very slow on big tables. Whole-column operations run in compiled code, like the NumPy operations from lesson 0.2:
+
+```python
+orders["total"] = orders.apply(lambda r: r["price"] * r["qty"], axis=1)   # slow
+orders["total"] = orders["price"] * orders["qty"]                         # fast
+```
+
+In the notebook, on 200,000 rows, the second line ran over a thousand times faster. For if/else logic use `np.where`, for lookups use `.map` or a merge, and for text and dates use the `.str` and `.dt` methods.
+
+## Try it
+
+The notebook starts from two deliberately messy tables, an online shop's customers and orders. It cleans them, demonstrates the chained assignment and duplicate-key traps, and builds a feature table with one row per customer. It runs on pandas 2 and pandas 3, and ends with three practice tasks.
+
+<OpenInColab notebook="notebooks/setup/pandas-wrangling.ipynb" />
+
+### Common mistakes
+
+- Using `and` / `or` instead of `&` / `|`, or leaving out the brackets around each condition.
+- Changing values with chained assignment (`df[mask]["col"] = x`) instead of one `.loc` call.
+- Joining on a key with duplicates and not noticing that rows multiplied.
+- Using an inner join by habit and silently dropping rows that had no match.
+- Counting categories with `value_counts()` and missing the hidden missing values.
+- Filling missing values with statistics from the whole dataset, test rows included.
+- Writing `apply(axis=1)` or `iterrows()` for work that a column operation can do.
+
+## Interview questions
+
+<InterviewQA lesson="0-pandas" />

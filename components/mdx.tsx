@@ -4,6 +4,7 @@ import { InterviewQA } from '@/components/lesson/InterviewQA';
 import { Mermaid } from '@/components/lesson/Mermaid';
 import { OpenInColab } from '@/components/lesson/OpenInColab';
 import { BroadcastExplorer } from '@/components/lesson/BroadcastExplorer';
+import { JoinExplorer } from '@/components/lesson/JoinExplorer';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -14,6 +15,7 @@ export function getMDXComponents(components?: MDXComponents) {
     Mermaid,
     OpenInColab,
     BroadcastExplorer,
+    JoinExplorer,
     ...components,
   } satisfies MDXComponents;
 }
