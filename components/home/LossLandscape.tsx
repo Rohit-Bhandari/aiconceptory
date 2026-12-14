@@ -50,10 +50,12 @@ function visiblePath(path: Point[]): Point[] {
 }
 
 function pointAt(path: Point[], t: number): Point {
-  const i = Math.floor(t);
-  const a = path[Math.min(i, path.length - 1)];
-  const b = path[Math.min(i + 1, path.length - 1)];
-  const f = t - i;
+  const end = path.length - 1;
+  const clamped = Math.min(Math.max(t, 0), end);
+  const i = Math.floor(clamped);
+  const a = path[i];
+  const b = path[Math.min(i + 1, end)];
+  const f = clamped - i;
   return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
 }
 
@@ -82,7 +84,8 @@ export function LossLandscape() {
     let frame = 0;
     const began = performance.now();
     const tick = (now: number) => {
-      const next = Math.min((now - began) / MS_PER_STEP, last);
+      // rAF's timestamp is the frame's start, which can be slightly before `began`.
+      const next = Math.min(Math.max((now - began) / MS_PER_STEP, 0), last);
       setT(next);
       if (next >= last) {
         setPhase('done');

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { act, render, screen, fireEvent, cleanup } from '@testing-library/react';
 import { LEARNING_RATES, LossLandscape } from '@/components/home/LossLandscape';
 import { ContinueCard } from '@/components/home/ContinueCard';
 import { setLastVisited } from '@/lib/progress';
@@ -71,6 +71,19 @@ describe('LossLandscape', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     expect(screen.getByText('Rolling…')).toBeTruthy();
     expect(screen.queryByText(/settling into the valley/i)).toBeNull();
+  });
+
+  it('survives an animation frame stamped before Play was pressed', () => {
+    // Browsers give rAF the frame's start time, which can be earlier than performance.now() at Play.
+    mockReducedMotion(false);
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    render(<LossLandscape />);
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(() => act(() => frames.at(-1)!(performance.now() - 50))).not.toThrow();
+    expect(screen.getByText('Rolling…')).toBeTruthy();
+    expect(screen.getByText(/^Step 0 /)).toBeTruthy();
   });
 
   it('Reset returns to the still start state and never drops keyboard focus', () => {

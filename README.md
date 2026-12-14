@@ -4,7 +4,7 @@
 
 A structured journey to understand, build and master artificial intelligence.
 
-Live site: coming soon
+Live site: https://aiconceptory.vercel.app
 
 ## What it is
 
