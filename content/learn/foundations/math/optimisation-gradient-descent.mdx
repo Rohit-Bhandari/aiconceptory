@@ -3,10 +3,106 @@ title: "Optimisation and gradient descent"
 description: "Implement gradient descent and its main variants and explain when each works."
 id: "1-optimisation-gradient-descent"
 number: "1.7"
-status: planned
+status: published
 hot: false
 lab: true
-minutes: 25
+minutes: 30
 difficulty: beginner
 topics: ["Convex vs non-convex problems","Gradient descent step by step","Learning rate, momentum and mini-batches","Lab: gradient descent from scratch in NumPy"]
 ---
+
+Lesson 1.3 showed how to compute the gradient of a loss. This lesson is about what to do with it. Almost every model in this course, from linear regression to a large language model, is trained by some form of gradient descent, and most training problems (a loss that will not go down, a loss that jumps to NaN, a model that trains slowly) are optimisation problems. You met plain gradient descent in the Start here lesson; here you will see why it struggles and what the standard fixes do. By the end you will be able to:
+
+- explain the difference between convex and non-convex problems, and why it matters,
+- pick a learning rate sensibly and recognise the signs of one that is too big or too small,
+- explain why feature scaling and mini-batches matter,
+- explain what momentum, RMSProp and Adam add, and when to choose each,
+- write all of them from scratch, which the lab does.
+
+## Convex and non-convex problems
+
+A function is **convex** if the straight line between any two points on its graph never dips below the graph: a bowl, with no hidden valleys. For a convex loss, every local minimum is the global minimum, so gradient descent with a sensible step size reaches the best answer from any starting point. Linear regression, logistic regression and support vector machines all have convex losses.
+
+Neural network losses are **non-convex**. They have many valleys, long flat regions and saddle points (points that curve up in some directions and down in others). Gradient descent finds *a* low point, not necessarily the lowest, and the result depends on the starting weights. In practice this matters less than it sounds: in very high dimensions, most bad stationary points are saddle points rather than poor local minima, and the noise in mini-batch training helps escape them. Many different low valleys also turn out to generalise similarly well.
+
+## Gradient descent, step by step
+
+Starting from some parameters $\theta$, repeat:
+
+$$
+\theta \leftarrow \theta - \eta\, \nabla L(\theta)
+$$
+
+The **learning rate** $\eta$ sets the step size, and it is the single most important hyperparameter:
+
+- **Too small**: the loss falls very slowly.
+- **Too large**: each step overshoots the valley floor, the loss bounces or grows, and eventually becomes NaN.
+- For a quadratic bowl there is an exact limit: gradient descent is stable only if $\eta < 2 / \lambda_{\max}$, where $\lambda_{\max}$ is the largest curvature (the top eigenvalue of the Hessian, from lessons 1.2 and 1.3). The lab finds this limit and shows the loss exploding 5% above it.
+
+That limit explains a big practical problem. When the loss is much steeper in one direction than another (a high **condition number** $\lambda_{\max} / \lambda_{\min}$), the learning rate must be small enough for the steepest direction, so progress along the flattest direction is painfully slow, and the path zigzags across the narrow valley. Features on very different scales cause exactly this. In the lab, one feature in larger units gives a condition number above 11,000; after **standardising** the features it is about 1, and the same 200 steps go from barely moving to fully converged.
+
+## Mini-batches
+
+The full gradient averages over every training example, which is expensive on large datasets. **Stochastic gradient descent** (SGD) estimates it from a small random **mini-batch**, typically 32 to a few thousand examples:
+
+- Each step is far cheaper, so you can take many more steps for the same computation. In the lab, four epochs with batches of 20 get almost to the best possible loss, while four full-batch steps barely start.
+- The estimate is noisy. Its standard deviation falls like $1/\sqrt{\text{batch size}}$ (lesson 1.4). Some noise is useful, helping to escape saddle points and sharp minima; too much makes training erratic.
+- Shuffle the data every **epoch** (one pass through it), so batches differ each time.
+- Batch size and learning rate interact: larger batches give cleaner gradients and usually allow larger learning rates. A common rule of thumb is to scale the learning rate with the batch size, with a warm-up.
+
+## Momentum, RMSProp and Adam
+
+Plain SGD treats every step as a fresh start. The popular improvements all keep a little memory:
+
+**Momentum** keeps a running sum of past gradients, a velocity $v \leftarrow \beta v + g$ (with $\beta$ about 0.9), and steps along it. In a narrow valley, the back-and-forth parts of the gradient cancel out while the steady downhill part builds up speed, so the zigzag smooths out and progress along the valley floor speeds up. The extra speed can also carry it over small bumps.
+
+**RMSProp** keeps a running average of *squared* gradients, $s \leftarrow \rho s + (1 - \rho) g^2$, and divides each parameter's step by $\sqrt{s}$. Parameters with large, steep gradients get smaller steps; parameters with small gradients get larger ones. Each weight effectively gets its own learning rate, which fixes much of the bad-conditioning problem.
+
+**Adam** combines the two: momentum for the direction and RMSProp's scaling for the step size, with a **bias correction** because both averages start at zero and would otherwise be too small in the first steps. Its defaults ($\beta_1 = 0.9$, $\beta_2 = 0.999$) work across a wide range of problems, which is why it is the usual first choice. **AdamW**, the standard for training transformers, changes how weight decay is applied: it shrinks the weights directly instead of adding the decay to the gradient, where Adam's scaling would distort it.
+
+Race them below. On the long, narrow bowl, watch plain SGD zigzag, then scale the learning rates up and watch it blow up while Adam survives. On the two-valley surface, see which optimizers get carried into the deeper valley.
+
+<OptimizerRace />
+
+Which to choose:
+
+- **Adam or AdamW** is the safe default, especially for transformers and when you have little time to tune. It is forgiving about the learning rate and copes with features and layers of very different scales.
+- **SGD with momentum** is still common for training convolutional networks for vision, where with a well-tuned learning-rate schedule it often generalises as well as or better than Adam. It also needs less memory: Adam stores two extra numbers per parameter, which matters for very large models.
+- Whatever you choose, the learning rate and its schedule matter more than the optimizer.
+
+Andrew Ng explains momentum and Adam clearly in two short videos from his deep learning course.
+
+<VideoEmbed id="k8fTYJPd3_I" title="Gradient Descent With Momentum (C2W2L06)" credit="DeepLearningAI (Andrew Ng)" />
+
+<VideoEmbed id="JXQT_vxqwIs" title="Adam Optimization Algorithm (C2W2L08)" credit="DeepLearningAI (Andrew Ng)" />
+
+## Learning-rate schedules
+
+A constant learning rate is a compromise: big steps help early, small steps help settle at the end. Schedules change it during training:
+
+- **Step decay**: divide the learning rate by 10 at fixed epochs.
+- **Cosine decay**: lower it smoothly along a half cosine curve to near zero.
+- **Warm-up**: raise it linearly from near zero over the first few hundred or thousand steps. Large models and Adam need this, because the early statistics are unreliable and early large steps can destabilise training.
+- **Warm-up followed by cosine decay** is the standard recipe for training transformers.
+
+When a loss misbehaves, check the learning rate first: a loss that falls then explodes usually means it is too high; a loss that barely moves usually means it is too low, or that the gradients are not reaching the weights (lesson 1.3).
+
+## Lab
+
+The lab builds everything from scratch in NumPy. It runs gradient descent on a convex and a non-convex function, trains linear regression and checks it against the exact least-squares answer, finds the largest stable learning rate, measures the effect of feature scaling, compares batch sizes, implements momentum, RMSProp and Adam (and checks Adam against PyTorch to many decimal places), builds a warm-up and cosine schedule, and ends by training a logistic regression classifier with every optimizer on badly scaled data, then again after standardising.
+
+<OpenInColab notebook="notebooks/math/optimisation-gradient-descent.ipynb" />
+
+### Common mistakes
+
+- Using one learning rate for every problem instead of trying a few on a log scale (for example 1e-4, 3e-4, 1e-3, 3e-3).
+- Forgetting to scale input features, then blaming the optimizer.
+- Not shuffling the data between epochs, so every epoch sees the same batches in the same order.
+- Changing the batch size without reconsidering the learning rate.
+- Adding L2 weight decay to the loss with Adam and expecting it to behave like AdamW.
+- Comparing optimizers at a single learning rate each, which mostly compares how well each was tuned.
+- Running a learning-rate schedule per epoch when it was written per step, or the other way round.
+
+## Interview questions
+
+<InterviewQA lesson="1-optimisation-gradient-descent" />

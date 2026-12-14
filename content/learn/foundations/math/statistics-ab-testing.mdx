@@ -3,10 +3,102 @@ title: "Statistics and A/B testing"
 description: "Design an A/B test and read its results without fooling yourself."
 id: "1-statistics-ab-testing"
 number: "1.5"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 11
+minutes: 30
 difficulty: beginner
 topics: ["Sampling and confidence intervals","Hypothesis tests and p-values","Statistical power and sample size","Common A/B testing mistakes"]
 ---
+
+A model that scores better offline is not proof that it helps users. The standard way to find out is an **A/B test**: split real users at random, show half the old version and half the new one, and compare. Statistics tells you whether the difference you see is real or just noise, and how many users you need before you can tell. Interviewers love this topic because it is easy to get almost right. By the end you will be able to:
+
+- explain what a confidence interval does and does not promise,
+- state what a p-value means, and the most common ways people misread it,
+- work out how many users a test needs, from the effect you care about,
+- design an A/B test end to end, and avoid the classic mistakes: peeking, many metrics, broken randomisation and more.
+
+## Samples, standard errors and confidence intervals
+
+You never see every user, only a **sample**, and any number you compute from it, such as a conversion rate, would come out a little different with another sample. The **standard error** measures that wobble. For a mean it is $\sigma / \sqrt{n}$, and for a conversion rate $p$ it is $\sqrt{p(1-p)/n}$. As lesson 1.4 showed, it shrinks only with the square root of the sample size.
+
+By the central limit theorem, a sample mean is roughly normal around the true mean, so
+
+$$
+\text{estimate} \pm 1.96 \times \text{standard error}
+$$
+
+is a **95% confidence interval**. The promise is about the method: if you repeated the experiment many times, about 95% of the intervals built this way would contain the true value. It is not quite the same as "a 95% chance that the true value is in this interval", although with lots of data the two readings give similar numbers. For small samples use the $t$ distribution instead of 1.96, and for statistics without a simple formula, such as a median or a 95th-percentile latency, use the **bootstrap**: resample the data with replacement thousands of times and take the middle 95% of the recomputed statistic.
+
+## Hypothesis tests and p-values
+
+A test starts from a **null hypothesis**, $H_0$: the change has no effect. You then ask how surprising the data would be if that were true.
+
+The **p-value** is the probability of seeing a difference at least as large as the one observed, *if the null hypothesis were true*. If it is below a threshold $\alpha$ chosen in advance (usually 0.05), you call the result statistically significant and reject the null.
+
+For conversion rates, the standard tool is the **two-proportion z-test**: divide the difference in rates by its standard error (computed from the pooled rate), and compare with a normal distribution. With 100 conversions out of 1,000 in control and 130 out of 1,000 in treatment, $z \approx 2.10$ and $p \approx 0.036$.
+
+What a p-value is **not**:
+
+- It is not the probability that the null hypothesis is true.
+- It is not the probability that the result is a fluke, or that the treatment works.
+- A small p-value does not mean a large or important effect. With millions of users, a 0.1% lift can be "significant" and still not worth shipping. Always report the effect size with a confidence interval.
+- $p > 0.05$ does not prove there is no effect. The test may simply have been too small to see it.
+
+Two kinds of error are possible. A **false positive** (type I error) declares a winner when there is no real effect; its rate is $\alpha$. A **false negative** (type II error) misses a real effect; its rate is $\beta$. StatQuest explains p-values carefully in this video, including what they cannot tell you.
+
+<VideoEmbed id="vemZtEM63GY" title="p-values: What they are and how to interpret them" credit="StatQuest with Josh Starmer" />
+
+## Power and sample size
+
+**Power**, $1 - \beta$, is the chance that the test detects an effect that really exists. Teams usually aim for 80%. Power grows with the sample size and with the size of the effect, and shrinks with noisier metrics and stricter $\alpha$.
+
+So the question before any test is: what is the smallest effect worth detecting? That is the **minimum detectable effect** (MDE). For a conversion rate going from $p_1$ to $p_2$, the users needed in each group are approximately
+
+$$
+n = \frac{\left(z_{1-\alpha/2}\sqrt{2\bar p(1-\bar p)} + z_{1-\beta}\sqrt{p_1(1-p_1) + p_2(1-p_2)}\right)^2}{(p_2 - p_1)^2}, \qquad \bar p = \frac{p_1 + p_2}{2}
+$$
+
+The key part is the bottom: the effect is squared, so halving the MDE roughly quadruples the users. Detecting a lift from 10% to 11% at $\alpha = 0.05$ and 80% power takes about 14,751 users per group; from 10% to 10.5% it takes about 57,763. Try it:
+
+<SampleSizeExplorer />
+
+If the answer is "months", you have options: test a bolder change, pick a metric with less noise, reduce variance with pre-experiment data (CUPED, a common technique that adjusts each user's metric using their behaviour before the test), or accept that only larger effects can be detected. Decide all of this **before** the test starts. StatQuest's short video on power is a good companion.
+
+<VideoEmbed id="Rsc5znwR5FA" title="Statistical Power, Clearly Explained!!!" credit="StatQuest with Josh Starmer" />
+
+## Designing an A/B test, end to end
+
+1. **Hypothesis and metrics.** Write down what you expect and why. Pick one primary metric that reflects the goal (for example, purchases per user), plus **guardrail metrics** that must not get worse (latency, crashes, unsubscribes).
+2. **Unit of randomisation.** Usually the user, so the same person always sees the same version. Analyse at the same level you randomise.
+3. **Sample size and duration.** From the MDE, $\alpha$ and power. Run for whole weeks, so every weekday is represented, even if the numbers are reached sooner.
+4. **Run it, and check the plumbing.** Before reading any result, check that the groups have the expected sizes (a **sample ratio mismatch** check) and that logging works.
+5. **Analyse once, as planned.** Report the effect, its confidence interval and the p-value, for the primary metric and the guardrails.
+6. **Decide.** Ship only if the effect is both statistically significant and large enough to matter, and the guardrails are fine.
+
+## Common mistakes
+
+**Peeking.** Checking the results every day and stopping as soon as $p < 0.05$ feels harmless, but every look is another chance for random noise to cross the line. The simulator runs A/A tests, where both groups get the same product, so every "win" is false:
+
+<PeekingSimulator />
+
+Checking 10 times turns a promised 5% false-positive rate into about 20%. Either fix the sample size in advance and look once, or use a method designed for continuous monitoring, such as sequential tests (for example, always-valid p-values) or alpha spending, which many experimentation platforms offer.
+
+The other classic mistakes:
+
+- **Many metrics or many segments.** Test 20 independent metrics and there is a 64% chance at least one looks significant by luck. Name one primary metric in advance; correct for multiple comparisons (Bonferroni, or Benjamini–Hochberg) when you must look at many.
+- **Sample ratio mismatch.** A 50/50 split that comes out 50,000 vs 51,500 users signals broken assignment or logging. A chi-square test flags it; do not trust results until it is explained.
+- **Novelty and primacy effects.** Users may click a new design because it is new, or resist it because it is unfamiliar. Look at how the effect changes over time, and run long enough.
+- **Interference between groups.** In marketplaces or social products, treated users affect control users (sharing, shared supply, prices). Randomise by cluster, region or time instead.
+- **Simpson's paradox.** An effect can reverse when data is combined across groups of different sizes, for example if the traffic mix between platforms changes during the test. Keep the split stable and check key segments.
+- **Ratio metrics.** Metrics such as clicks per session, when sessions are not the unit you randomised, need the delta method or a bootstrap at the user level for a correct variance.
+
+## Notebook
+
+The notebook checks that 95% confidence intervals really cover the truth 95% of the time, builds a bootstrap interval for median latency, runs a z-test by hand against SciPy, shows that p-values are uniform under the null, confirms by simulation that the sample-size formula gives 80% power, measures the cost of peeking and of testing many metrics, runs an SRM check, and ends with a full analysis of a finished test.
+
+<OpenInColab notebook="notebooks/math/statistics-ab-testing.ipynb" />
+
+## Interview questions
+
+<InterviewQA lesson="1-statistics-ab-testing" />

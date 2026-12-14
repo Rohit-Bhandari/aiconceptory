@@ -12,6 +12,12 @@ import { MatrixExplorer } from '@/components/lesson/MatrixExplorer';
 import { EigenExplorer } from '@/components/lesson/EigenExplorer';
 import { LowRankExplorer } from '@/components/lesson/LowRankExplorer';
 import { SlopeExplorer } from '@/components/lesson/SlopeExplorer';
+import { BayesGrid } from '@/components/lesson/BayesGrid';
+import { CoinEstimator } from '@/components/lesson/CoinEstimator';
+import { SampleSizeExplorer } from '@/components/lesson/SampleSizeExplorer';
+import { PeekingSimulator } from '@/components/lesson/PeekingSimulator';
+import { EntropyExplorer } from '@/components/lesson/EntropyExplorer';
+import { OptimizerRace } from '@/components/lesson/OptimizerRace';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -30,6 +36,12 @@ export function getMDXComponents(components?: MDXComponents) {
     EigenExplorer,
     LowRankExplorer,
     SlopeExplorer,
+    BayesGrid,
+    CoinEstimator,
+    SampleSizeExplorer,
+    PeekingSimulator,
+    EntropyExplorer,
+    OptimizerRace,
     ...components,
   } satisfies MDXComponents;
 }

@@ -3,10 +3,114 @@ title: "Information theory: entropy, cross-entropy, KL"
 description: "Explain entropy, cross-entropy and KL divergence and why they are used as losses."
 id: "1-information-theory"
 number: "1.6"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 10
+minutes: 25
 difficulty: beginner
 topics: ["Entropy as average surprise","Cross-entropy as a loss function","KL divergence as a distance-like measure","How these connect to classification and LLM training"]
 ---
+
+Every classifier you train and every large language model is trained by minimising **cross-entropy**. Fine-tuning with human feedback adds a **KL divergence** penalty, and decision trees split on **entropy**. These ideas come from information theory, which Claude Shannon founded in 1948 to measure how many bits a message needs. This lesson builds them from one idea, surprise, and connects each to where it appears in ML. By the end you will be able to:
+
+- explain entropy as average surprise and compute it,
+- explain cross-entropy as the cost of using the wrong model, and why it is the classification loss,
+- explain KL divergence, why it is not a distance, and what each direction does,
+- compute perplexity and explain what it means for a language model,
+- compute these losses in a numerically safe way.
+
+## Entropy is average surprise
+
+How surprised should you be by an outcome? Shannon's answer is $-\log_2 p$ **bits** for an outcome with probability $p$. A fair coin landing heads carries 1 bit. Rolling a 6 on a fair die carries about 2.58 bits. A one-in-a-million event carries about 20. Certain events carry 0. Using logs means surprises add up for independent events, just as their probabilities multiply.
+
+**Entropy** is the average surprise under a distribution $p$:
+
+$$
+H(p) = -\sum_i p_i \log p_i
+$$
+
+It measures uncertainty. It is 0 when one outcome is certain, and largest when all outcomes are equally likely: $\log_2 n$ bits for $n$ outcomes. A 90/10 coin has only 0.47 bits of entropy, because it is fairly predictable.
+
+Entropy also has a concrete meaning: it is the fewest bits per symbol any code can use on average (Shannon's source coding theorem). For symbols with probabilities ½, ¼, ⅛, ⅛, the code 0, 10, 110, 111 uses exactly 1.75 bits on average, which is the entropy. A fixed 2-bit code wastes 0.25 bits per symbol.
+
+In ML, entropy picks splits in decision trees (a split is good if it lowers the entropy of the labels, called **information gain**), and measures how uncertain a model's prediction is.
+
+Base 2 gives bits. Natural logs give **nats** ($1 \text{ nat} \approx 1.44$ bits), which is what PyTorch and most papers use. The choice only changes a constant factor.
+
+## Cross-entropy: the cost of the wrong model
+
+Suppose data really comes from $p$, but you predict it, or code it, using a model $q$. The average cost is the **cross-entropy**:
+
+$$
+H(p, q) = -\sum_i p_i \log q_i
+$$
+
+It is never smaller than $H(p)$, and equals it only when $q = p$. The gap is the price of the model being wrong.
+
+### Why it is the classification loss
+
+For one labelled example, the true distribution is **one-hot**: probability 1 on the true class. Then the cross-entropy collapses to a single term:
+
+$$
+H(p, q) = -\log q(\text{true class})
+$$
+
+That is the familiar classification loss, also called log loss, and it is exactly the negative log-likelihood from lesson 1.4. So minimising cross-entropy *is* maximum likelihood. Its shape explains why it works so well: predicting the true class with probability 0.9 costs 0.11 nats, 0.5 costs 0.69, and 0.01 costs 4.6. Confident mistakes are punished hard, and the gradient with respect to the logits is simply "predicted probabilities minus the one-hot target" (lesson 1.3), which does not vanish when the model is badly wrong.
+
+Two practical points:
+
+- **Pass logits, not probabilities.** PyTorch's `F.cross_entropy` applies a log-softmax internally using the log-sum-exp trick. Computing `softmax` and then `log` yourself turns large logits into `log(0) = -inf`.
+- **Never predict exact zeros.** If $q$ gives probability 0 to something that happens, the loss is infinite. Softmax outputs are never exactly 0, which is one reason it is used; label smoothing also helps.
+
+## KL divergence: the extra cost
+
+The **Kullback–Leibler divergence** is the extra cost of using $q$ instead of the true $p$:
+
+$$
+\text{KL}(p \,\|\, q) = \sum_i p_i \log \frac{p_i}{q_i} = H(p, q) - H(p)
+$$
+
+It is never negative and is 0 only when $q = p$, so it behaves like a distance. But it is **not** a distance: it is not symmetric, $\text{KL}(p \,\|\, q) \neq \text{KL}(q \,\|\, p)$ in general, and it does not satisfy the triangle inequality.
+
+Because $H(p)$ depends only on the data, minimising cross-entropy over a model is the same as minimising $\text{KL}(\text{data} \,\|\, \text{model})$. Explore all three quantities below. Try the overconfident model, and the model that rules out an outcome that can happen.
+
+<EntropyExplorer />
+
+### The two directions behave differently
+
+When the model is too simple to match $p$, the direction matters:
+
+- **Forward KL**, $\text{KL}(p \,\|\, q)$, is large wherever $p$ has mass and $q$ does not. Minimising it makes $q$ **cover** everything $p$ can do, even if that means spreading out. This is what maximum likelihood does.
+- **Reverse KL**, $\text{KL}(q \,\|\, p)$, is large wherever $q$ puts mass that $p$ does not. Minimising it makes $q$ **lock onto** one region where $p$ is high and ignore the rest. Variational inference uses this direction.
+
+In the notebook, fitting one bell curve to a two-humped distribution gives a wide curve over both humps with forward KL, and a narrow curve on just one hump with reverse KL.
+
+Aurélien Géron's ten-minute introduction builds the same three ideas from a weather-forecasting example.
+
+<VideoEmbed id="ErfnhcEV1O8" title="A Short Introduction to Entropy, Cross-Entropy and KL-Divergence" credit="Aurélien Géron" />
+
+## Where these show up in LLM training
+
+- **Pre-training** minimises the average cross-entropy of the next token: for every position, $-\log q(\text{actual next token})$.
+- **Perplexity**, the standard score for language models, is $\exp(\text{average cross-entropy per token})$ in nats. It reads as "the model is as unsure as if it chose uniformly among this many tokens". A uniform guess over a 50,000-token vocabulary has perplexity 50,000; a model that gives the right token an average (geometric mean) probability of 0.2 has perplexity 5. Perplexities are only comparable between models with the same tokenizer.
+- **Fine-tuning with human feedback** (RLHF and its relatives) maximises a reward but subtracts a penalty $\beta \cdot \text{KL}(\pi \,\|\, \pi_{\text{ref}})$, which keeps the tuned model close to the original so it does not drift into strange text that games the reward. Module 9 covers this.
+- **Knowledge distillation** trains a small student model to match a large teacher's full probability distribution, using cross-entropy or KL against the teacher's softened outputs rather than one-hot labels.
+
+## Notebook
+
+The notebook computes entropy for coins and dice, matches it to the length of an optimal code, checks cross-entropy and KL against SciPy (including the asymmetry and the infinite case), confirms that `F.cross_entropy` is $-\log q(\text{true class})$ and why it takes logits, trains a model whose loss settles exactly at the data's entropy, computes perplexity, compares forward and reverse KL on a two-humped distribution, and ends with an interview exercise: keeping the entropy of a stream up to date in constant time per item.
+
+<OpenInColab notebook="notebooks/math/information-theory.ipynb" />
+
+### Common mistakes
+
+- Passing probabilities to a loss function that expects logits, or applying softmax twice.
+- Computing `log(softmax(x))` directly instead of `log_softmax`, which overflows for large logits.
+- Treating KL divergence as symmetric, or calling it a distance metric.
+- Mixing bits and nats when comparing numbers.
+- Comparing perplexities between models with different tokenizers.
+- Averaging per-token perplexities instead of exponentiating the average loss.
+
+## Interview questions
+
+<InterviewQA lesson="1-information-theory" />
