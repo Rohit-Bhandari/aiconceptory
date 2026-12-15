@@ -3,10 +3,120 @@ title: "Normalisation, dropout, residual connections"
 description: "Explain BatchNorm vs LayerNorm, dropout and residual connections and why they help."
 id: "5-normalisation-dropout-residuals"
 number: "5.5"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 11
+minutes: 30
 difficulty: intermediate
 topics: ["BatchNorm vs LayerNorm","Dropout as regularisation","Residual connections and gradient flow","Where each is used in modern models"]
 ---
+
+Three small pieces of plumbing made deep networks practical: normalisation layers keep each layer's inputs in a steady range, dropout fights overfitting, and residual connections give the gradient a direct path through hundreds of layers. Every transformer block uses two of them, and interviewers ask about all three: in 2025 and 2026 Snapchat, Mistral AI, Amazon and AI21 Labs asked candidates to compare BatchNorm, LayerNorm or RMSNorm; Snapchat, TikTok and Uber asked how dropout works; and a 2026 Meta screen asked why a classifier's outputs differ between batched and one-at-a-time inference. By the end of this lesson you will be able to:
+
+- explain what BatchNorm, LayerNorm and RMSNorm compute, and choose between them,
+- avoid BatchNorm's training-versus-inference traps,
+- explain and apply dropout correctly,
+- explain why residual connections let very deep networks train, and why they need normalisation.
+
+## BatchNorm vs LayerNorm
+
+Lesson 5.3 chose starting weights so that each layer's outputs keep a sensible spread. Training changes the weights, so the spreads drift. A **normalisation layer** resets them on every forward pass: it subtracts a mean, divides by a standard deviation, then applies a learned scale γ and shift β so the network can undo the normalisation where that helps:
+
+$$
+y = \gamma \cdot \frac{x - \mu}{\sqrt{\sigma^2 + \epsilon}} + \beta
+$$
+
+The layers differ only in **which numbers the mean μ and variance σ² are taken over**:
+
+- **BatchNorm** (Ioffe and Szegedy, 2015) normalises each feature across the examples in the batch (and across positions, for images). During training it uses the batch's own statistics and keeps running averages of them; at inference it uses those running averages instead, so a single example gets a fixed answer.
+- **LayerNorm** (Ba and colleagues, 2016) normalises each example across its own features. It does the same thing in training and inference and works at any batch size, including 1.
+- **RMSNorm** (Zhang and Sennrich, 2019) is LayerNorm without the mean: it only divides by the root mean square, x / √(mean(x²) + ε), and is a little cheaper. Most large language models use it.
+- **GroupNorm** (Wu and He, 2018) normalises groups of channels within each example; it replaces BatchNorm in vision tasks where batches are tiny, such as detection and segmentation.
+
+Normalisation lets you use higher learning rates and makes training far less sensitive to initialisation. BatchNorm's paper credited this to reducing "internal covariate shift"; later work (Santurkar and colleagues, 2018) found that the main effect is a smoother loss surface, so gradients are more predictive and larger steps are safe.
+
+See which numbers each one averages over. Example 1 is the same customer in both batches:
+
+<NormAxes />
+
+BatchNorm's coupling of the examples in a batch is useful and awkward at the same time. Andrej Karpathy explains both sides, and why it needs running statistics at inference time:
+
+<VideoEmbed id="P6sfmUTpUmc" title="Building makemore Part 3: BatchNorm couples the examples in a batch" credit="Andrej Karpathy" start={3009} end={3376} />
+
+The traps that follow from it:
+
+- **Forgetting `model.eval()`** before validation or inference: BatchNorm keeps using batch statistics (and updating its running averages), so predictions depend on the rest of the batch.
+- **Small batches**: with 2 to 8 examples, the batch statistics are noisy and training suffers. In training mode, a batch of one is an error in PyTorch.
+- **Changing data**: running averages from training are wrong if the inputs at inference look different (a new camera, padding in sequences), and they must be synchronised across GPUs (`SyncBatchNorm`) when each GPU's batch is small.
+
+## Dropout as regularisation
+
+**Dropout** (Srivastava, Hinton and colleagues, 2014) sets each unit's output to zero with probability p during training, choosing afresh at every step. Each step therefore trains a different thinned network, and no unit can rely on a particular other unit being there, which discourages fragile co-adaptations; the full network at inference acts like an average of all the thinned ones. To keep the expected output the same, the surviving units are scaled up by 1/(1 − p) during training (**inverted dropout**), so at inference the layer does nothing at all. `model.train()` turns it on and `model.eval()` turns it off.
+
+Typical rates are 0.1 to 0.5: higher in large fully connected layers, 0.1 inside transformers (on attention weights and on each block's output before it is added back). Large language models are often pretrained with no dropout at all, because a single pass over trillions of tokens hardly overfits; it returns when fine-tuning on small datasets. Keeping dropout on at inference and averaging several forward passes (**Monte Carlo dropout**, Gal and Ghahramani, 2016) gives a cheap estimate of the model's uncertainty.
+
+## Residual connections and gradient flow
+
+Stacking more layers should never hurt, since the extra layers could learn to do nothing. Yet in 2015, He and colleagues found that plain networks got *worse* with depth, even on their training data: a 56-layer network had higher training error than a 20-layer one on CIFAR-10. Their fix, the **residual connection**, adds each block's input back to its output:
+
+$$
+y = x + F(x)
+$$
+
+Doing nothing is now easy (F = 0), and backpropagation gets a direct path: ∂y/∂x = I + ∂F/∂x, so the gradient from the loss reaches every block through the additions even when the blocks themselves shrink it. Residual networks trained well at 152 layers and won ImageNet 2015. Karpathy calls this path a gradient superhighway:
+
+<VideoEmbed id="kCc8FmEb1nY" title="Let's build GPT: residual connections" credit="Andrej Karpathy" start={5289} end={5428} />
+
+There is a catch. Every block adds its output to the stream, so without anything to rescale it, the stream grows with depth. Deep residual networks keep it in check by normalising inside each branch, or by starting each branch near zero: ResNets often set the last BatchNorm scale of each block to zero, and GPT-2 scaled down the output weights of its residual layers by 1/√N, with N the number of residual layers. Transformers today use the **pre-norm** arrangement, normalising the input of each branch, x + F(Norm(x)), with one final normalisation before the output layer. The original transformer normalised after the addition (**post-norm**), Norm(x + F(x)), which puts a normalisation on the main path and makes deep stacks hard to train without careful warm-up (Xiong and colleagues, 2020).
+
+<Mermaid chart={`flowchart LR
+  X["x"] --> N1["RMSNorm"] --> A["Attention"] --> P1(("+"))
+  X --> P1
+  P1 --> N2["RMSNorm"] --> F["Feed-forward"] --> P2(("+"))
+  P1 --> P2
+  P2 --> Y["to next block"]`} />
+
+Try depth yourself. Each block below is 16 ReLU units with He initialisation; the network learns the two-moons data with SGD and momentum. With 4 blocks every version trains. At 64 blocks the plain network's signal dies out (by the top the activations are almost zero, every gradient is below 0.001) and it never gets past guessing; LayerNorm alone keeps the forward signal, but the gradient reaching block 1 explodes to about 10,000; residual connections alone start at a loss of about 5 × 10¹² and blow up; residual + LayerNorm trains to 94% training accuracy.
+
+<DepthExplorer />
+
+Karpathy compares LayerNorm with BatchNorm in code and explains the move to pre-norm:
+
+<VideoEmbed id="kCc8FmEb1nY" title="Let's build GPT: LayerNorm and pre-norm" credit="Andrej Karpathy" start={5571} end={5752} />
+
+## Where each is used in modern models
+
+| Model family | Normalisation | Residual connections | Dropout |
+|---|---|---|---|
+| CNNs for images (ResNet and after) | BatchNorm after each convolution | Yes, around each block | Rarely; maybe before the final layer |
+| Detection and segmentation with tiny batches | GroupNorm, or BatchNorm with frozen statistics | Yes | Rarely |
+| Original transformer, BERT | LayerNorm, post-norm | Yes | 0.1 |
+| GPT-2 and GPT-3 | LayerNorm, pre-norm | Yes | 0.1 in GPT-2 |
+| Recent large language models (LLaMA and most open models) | RMSNorm, pre-norm | Yes | Usually none in pretraining |
+| Small MLPs on tabular data | Often none, or BatchNorm | Sometimes | 0.1 to 0.5 |
+
+Normalisation is still an active area: recent models add an extra normalisation to queries and keys inside attention (QK-norm) to stop attention logits growing, and "Transformers without Normalization" (Zhu and colleagues, 2025) matched LayerNorm with a simple scaled tanh, showing that much of its job is to squash extreme values.
+
+## Notebook
+
+The notebook writes BatchNorm, LayerNorm, RMSNorm and dropout by hand and checks each against PyTorch, then runs three experiments on Fashion-MNIST in about a minute on a CPU:
+
+- A BatchNorm network scores 85.1% in evaluation mode. Evaluated by mistake in training mode, it still scores 85.3% with batches of 256 (which is why the bug hides), but only 77.4% with batches of 8.
+- On 3,000 training images, dropout with p = 0.5 lowers the test loss after 60 epochs from 1.18 to 0.77, yet test accuracy stays at about 83% either way: here it mainly curbs over-confidence.
+- With 32 blocks of 128 units, the plain network reaches 58% test accuracy, LayerNorm alone 10% (guessing), residual connections alone end in NaN, and residual + LayerNorm about 83%, as well as with 8 blocks.
+
+<OpenInColab notebook="notebooks/neural-network-fundamentals/normalisation-dropout-residuals.ipynb" />
+
+### Common mistakes
+
+- Forgetting `model.eval()` (and `model.train()` afterwards), so BatchNorm and dropout behave as in training.
+- Using BatchNorm with very small or uneven batches, or across GPUs without synchronising.
+- Forgetting the 1/(1 − p) scaling when writing dropout by hand, or scaling again at inference.
+- Using dropout on a model that underfits: it only helps when there is overfitting to fight.
+- Thinking residual connections alone solve depth: the stream still needs normalisation or small branch initialisation.
+- Saying LayerNorm normalises across the batch, or BatchNorm across features.
+- Leaving the bias in a linear layer that is followed directly by BatchNorm (the mean subtraction cancels it).
+
+## Interview questions
+
+<InterviewQA lesson="5-normalisation-dropout-residuals" />

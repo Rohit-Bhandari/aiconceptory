@@ -37,6 +37,9 @@ import { BacktestExplorer } from '@/components/lesson/BacktestExplorer';
 import { XorExplorer } from '@/components/lesson/XorExplorer';
 import { BackpropStepper } from '@/components/lesson/BackpropStepper';
 import { InitExplorer } from '@/components/lesson/InitExplorer';
+import { ScheduleExplorer } from '@/components/lesson/ScheduleExplorer';
+import { DepthExplorer } from '@/components/lesson/DepthExplorer';
+import { NormAxes } from '@/components/lesson/NormAxes';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -80,6 +83,9 @@ export function getMDXComponents(components?: MDXComponents) {
     XorExplorer,
     BackpropStepper,
     InitExplorer,
+    ScheduleExplorer,
+    DepthExplorer,
+    NormAxes,
     ...components,
   } satisfies MDXComponents;
 }

@@ -1,0 +1,365 @@
+{
+  "lesson": "5-optimisers-lr-schedules",
+  "researched": "2026-12-15",
+  "questions": [
+    {
+      "id": "choose-optimiser",
+      "tier": "must",
+      "question": "Which optimiser and settings would you start with to train (a) a ResNet on ImageNet, (b) a transformer language model from scratch, and (c) a BERT-style model fine-tuned on a small labelled dataset? Justify each choice.",
+      "tests": "Turning optimiser knowledge into concrete, defensible defaults.",
+      "answer": "**(a) ResNet on ImageNet: SGD with momentum.** Momentum 0.9 (often Nesterov), weight decay about 1e-4 on the convolution weights, a learning rate around 0.1 for a batch of 256 (scaled linearly for bigger batches), a short warm-up and step or cosine decay over about 90 epochs. This is the recipe the ResNet results were built on; with a good schedule SGD often matches or beats Adam's test accuracy on vision, and it stores only one extra number per parameter.\n\n**(b) Transformer language model: AdamW.** β₁ = 0.9, β₂ = 0.95, ε = 1e-8, weight decay 0.1 on matrices and embeddings only, linear warm-up over the first few hundred to few thousand steps, then cosine decay to about 10% of the peak (or warm-up-stable-decay), gradient clipping at norm 1.0. The peak learning rate shrinks as models grow (GPT-3 used 6e-4 for its smallest model and 0.6e-4 for 175B). Adam's per-parameter scaling copes with the very different gradient scales of embeddings, attention and feed-forward weights; SGD trains transformers poorly.\n\n**(c) Fine-tuning BERT on a small dataset: AdamW with a small learning rate.** Typically 2e-5 to 5e-5, warm-up over the first 5 to 10% of steps, then linear decay to zero, 2 to 4 epochs, weight decay 0.01, no decay on biases and LayerNorm. The pretrained weights are already good, so large steps would destroy them; small data means few epochs and early stopping on a validation set.\n\nAcross all three, the learning rate and its schedule matter more than the exact optimiser, so tune the peak learning rate first (on a log scale) before anything else.",
+      "followUps": [
+        "Why does SGD struggle to train transformers?",
+        "Why is the fine-tuning learning rate so much smaller than the pretraining one?",
+        "How would you change (a) if you could only fit a batch of 32 per GPU?"
+      ],
+      "mistakes": [
+        "Picking one optimiser for everything without reasons.",
+        "Reusing a pretraining learning rate for fine-tuning.",
+        "Forgetting warm-up for the transformer."
+      ],
+      "reported": [
+        {
+          "company": "Deshaw",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-and-compare-sgd-and-adam"
+        },
+        {
+          "company": "Netflix",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-self-attention-lora-adam-vs-sgd-vit"
+        },
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/machine-learning-fundamentals-optimizers-scaling-laws-and-clustering"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1512.03385",
+        "https://arxiv.org/abs/2005.14165",
+        "https://arxiv.org/abs/1810.04805"
+      ]
+    },
+    {
+      "id": "why-decay-lr",
+      "tier": "must",
+      "question": "Why do we lower the learning rate during training? Explain what a constant learning rate does late in training with mini-batches, and what a decay schedule buys.",
+      "tests": "The noise-floor argument behind learning-rate decay.",
+      "answer": "Mini-batch gradients are noisy estimates of the full gradient. Each step moves the weights by learning rate × gradient, so the noise moves them by an amount proportional to the learning rate too.\n\n- **Early on**, the true gradient is large and points somewhere useful; big steps make fast progress and the noise hardly matters.\n- **Later**, near a good region the true gradient is small, but the noise is not. With a constant learning rate the weights keep bouncing around inside a region whose size grows with the learning rate, so the loss stalls on a **noisy plateau** above what the model could reach.\n- **Decaying** the learning rate shrinks those random kicks, so the weights settle further into the low region and the loss drops, often visibly right when the decay happens (the sudden drops at each step of a step-decay schedule).\n\nSo a schedule lets you have both: a large rate while large steps help, a small one when precision matters. The same trade-off explains why a too-high constant rate oscillates and a too-low one crawls.\n\nIn this lesson's widget, Adam at a constant learning rate of 0.1 stalls around a loss of 0.25, while warm-up + cosine with the same peak ends at 0.134. Related ideas: increasing the batch size has a similar effect to lowering the learning rate (less noise per step), and averaging the weights over the end of training (stochastic weight averaging, or schedule-free methods) also reduces the bounce.",
+      "followUps": [
+        "Why does a step-decay schedule show sudden drops in the training loss?",
+        "How is increasing the batch size related to decaying the learning rate?",
+        "Can decaying too early hurt?"
+      ],
+      "mistakes": [
+        "Saying decay is needed to 'avoid overshooting the minimum' without mentioning mini-batch noise.",
+        "Decaying so early that training stalls before it has made progress."
+      ],
+      "reported": [
+        {
+          "company": "Pinterest",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-learning-rate-fluctuation-and-vanishing-gradients"
+        },
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-gradient-descent-learning-rate-backpropagation-overfitting-and-batch-size"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1608.03983",
+        "https://d2l.ai/chapter_optimization/lr-scheduler.html",
+        "https://arxiv.org/abs/2405.18392"
+      ]
+    },
+    {
+      "id": "cosine-warmup-code",
+      "tier": "must",
+      "question": "Implement a linear warm-up followed by cosine decay as a function of the step, and plug it into a PyTorch training loop. What are the common mistakes?",
+      "tests": "Implementing a schedule correctly, not just naming it.",
+      "answer": "```python\nimport math\nimport torch\n\ndef lr_factor(step, warmup, total, floor=0.1):\n    # multiplier on the peak learning rate at this optimiser step (0-based)\n    if step < warmup:\n        return (step + 1) / warmup                    # never exactly 0\n    progress = min(1.0, (step - warmup) / max(1, total - warmup))\n    return floor + (1 - floor) * 0.5 * (1 + math.cos(math.pi * progress))\n\noptimizer = torch.optim.AdamW(model.parameters(), lr=3e-4, weight_decay=0.1)\nscheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda s: lr_factor(s, 1000, 50_000))\nfor step, batch in enumerate(loader):\n    loss = model(batch)\n    optimizer.zero_grad()\n    loss.backward()\n    optimizer.step()\n    scheduler.step()                                  # once per optimiser step\n```\n\nPoints to explain:\n- **Warm-up** ramps from peak/warmup to the peak; **cosine** then moves smoothly from the peak to a floor (GPT-3 used 10% of the peak), spending more steps near the high and low ends than a straight line would.\n- `LambdaLR` multiplies each parameter group's initial `lr` by the factor, so groups with different base rates keep their ratio.\n- The schedule length must match the real number of optimiser steps: with gradient accumulation that is batches ÷ accumulation steps.\n- When resuming from a checkpoint, save and restore the scheduler's state too.\n\nCommon mistakes: calling `scheduler.step()` once per epoch for a schedule written in steps (the schedule then barely moves), or before `optimizer.step()` (PyTorch warns and the first value is skipped); counting micro-batches instead of optimiser steps; forgetting the floor, so the last steps waste compute at a learning rate of almost zero.",
+      "followUps": [
+        "How would you turn this into a warm-up-stable-decay schedule?",
+        "What changes when you resume training from a checkpoint?",
+        "How would you check the schedule before training?"
+      ],
+      "mistakes": [
+        "Stepping the scheduler per epoch for a per-step schedule.",
+        "Counting micro-batches as steps with gradient accumulation.",
+        "Starting warm-up at exactly zero."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/debug-a-transformer-training-pipeline"
+        }
+      ],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/generated/torch.optim.lr_scheduler.LambdaLR.html",
+        "https://arxiv.org/abs/2005.14165",
+        "https://www.youtube.com/watch?v=l8pRSuU81PU"
+      ]
+    },
+    {
+      "id": "which-params-decay",
+      "tier": "must",
+      "question": "Which parameters should get weight decay and which should not? How do you set that up in PyTorch, and why does it matter more with AdamW?",
+      "tests": "Practical weight-decay hygiene.",
+      "answer": "**Decay:** the weight matrices of linear and convolution layers (and usually the embeddings). These hold the learned patterns; pulling them towards zero limits how much any single weight can grow and regularises the model.\n\n**Do not decay:** biases and the scale (γ) and shift (β) of normalisation layers. They are few, they set offsets and scales rather than patterns, and decaying a LayerNorm gain pushes it towards zero, which changes what the layer does instead of regularising it. A common rule is \"decay parameters with 2 or more dimensions\".\n\n```python\ndecay, no_decay = [], []\nfor name, p in model.named_parameters():\n    if not p.requires_grad:\n        continue\n    (decay if p.dim() >= 2 else no_decay).append(p)\noptimizer = torch.optim.AdamW(\n    [{\"params\": decay, \"weight_decay\": 0.1},\n     {\"params\": no_decay, \"weight_decay\": 0.0}],\n    lr=3e-4, betas=(0.9, 0.95))\n```\n\nWhy it matters with AdamW: AdamW shrinks every decayed weight by the same fraction (learning rate × λ) each step, independent of its gradients, so anything you include is decayed at full strength for the whole run. Karpathy's GPT-2 reproduction uses exactly this split with λ = 0.1, the GPT-3 value. With BatchNorm networks, decaying the weights just before a BatchNorm layer mostly changes their effective learning rate (the normalisation removes their scale), which is part of why decay interacts with the schedule in subtle ways.",
+      "followUps": [
+        "Should embeddings be decayed?",
+        "Why is decaying a LayerNorm gain harmful?",
+        "How does weight decay interact with BatchNorm?"
+      ],
+      "mistakes": [
+        "Passing `model.parameters()` with one weight decay to AdamW.",
+        "Decaying normalisation gains and biases."
+      ],
+      "reported": [
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-adam-adamw-and-decoupled-weight-decay"
+        },
+        {
+          "company": "LinkedIn",
+          "year": 2025,
+          "source": "https://leetcode.com/discuss/post/7405614/linkedin-software-engineer-machine-learn-l9pd/"
+        }
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=l8pRSuU81PU",
+        "https://arxiv.org/abs/1711.05101",
+        "https://prachub.com/interview-questions/adamw-with-decay-and-no-decay-parameter-groups"
+      ]
+    },
+    {
+      "id": "optimiser-memory",
+      "tier": "often",
+      "question": "How much memory does each optimiser keep per parameter? Estimate the GPU memory to train a 7-billion-parameter model with AdamW in mixed precision, and how you would reduce it.",
+      "tests": "Optimiser state and the memory budget of training.",
+      "answer": "**State per parameter:** SGD none; SGD with momentum 1 (velocity); Adam/AdamW 2 (m and v); Adafactor about 0 for matrices (it stores factored row and column averages); Lion 1.\n\n**Mixed-precision AdamW, per parameter** (the ZeRO paper's accounting):\n- weights in 16-bit: 2 bytes; gradients in 16-bit: 2 bytes;\n- 32-bit master copy of the weights: 4 bytes; m and v in 32-bit: 8 bytes.\n- Total: **16 bytes per parameter**, so 7 × 10⁹ × 16 B ≈ **112 GB**, before activations, temporary buffers and fragmentation. It does not fit on one 80 GB GPU.\n\n**Ways to cut it:**\n- **Shard** optimiser state, gradients and weights across GPUs (ZeRO stages 1 to 3, PyTorch FSDP): memory per GPU falls roughly with the number of GPUs.\n- **8-bit optimiser states** (Dettmers and colleagues, 2021): m and v in 8 bits with block-wise scaling, saving about 6 bytes per parameter.\n- **Offload** optimiser state to CPU memory, trading speed for space.\n- **Leaner optimisers**: Adafactor, Lion, or SGD with momentum where they work.\n- For fine-tuning, **LoRA**: freeze the base weights and train small adapters, so optimiser state exists only for a tiny fraction of the parameters.\n- Activation memory is separate: reduce it with activation checkpointing (lesson 5.2), smaller micro-batches with gradient accumulation, and mixed precision.",
+      "followUps": [
+        "Where does the 32-bit master copy come from, and why is it needed?",
+        "How does ZeRO stage 3 differ from stage 1?",
+        "How much memory does LoRA fine-tuning of the same model need?"
+      ],
+      "mistakes": [
+        "Counting only the weights.",
+        "Forgetting the 32-bit master weights in mixed precision.",
+        "Confusing activation memory with optimiser state."
+      ],
+      "reported": [
+        {
+          "company": "Snapchat",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/compare-gradient-descent-optimizers-and-their-state"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1910.02054",
+        "https://arxiv.org/abs/2110.02861",
+        "https://docs.pytorch.org/docs/stable/fsdp.html"
+      ]
+    },
+    {
+      "id": "implement-adamw-groups",
+      "tier": "often",
+      "question": "Implement AdamW in NumPy with two parameter groups (decay and no-decay), bias correction and per-group learning rates. Then show how Adam with an L2 penalty would differ in your code.",
+      "tests": "Writing the optimiser update exactly, including the decoupled decay.",
+      "answer": "```python\nimport numpy as np\n\nclass GroupedAdamW:\n    def __init__(self, params, groups, betas=(0.9, 0.999), eps=1e-8):\n        # params: dict name -> array; groups: list of dicts with names, lr, weight_decay\n        self.p, self.groups, self.b1, self.b2, self.eps = params, groups, *betas, eps\n        self.m = {k: np.zeros_like(v) for k, v in params.items()}\n        self.v = {k: np.zeros_like(v) for k, v in params.items()}\n        self.t = 0\n\n    def step(self, grads, decoupled=True):\n        self.t += 1\n        bc1, bc2 = 1 - self.b1 ** self.t, 1 - self.b2 ** self.t\n        for g in self.groups:\n            lr, wd = g[\"lr\"], g[\"weight_decay\"]\n            for k in g[\"names\"]:\n                p, grad = self.p[k], grads[k]\n                if decoupled:\n                    p *= 1 - lr * wd                 # AdamW: shrink the weights directly\n                else:\n                    grad = grad + wd * p             # Adam + L2: decay enters the moments\n                self.m[k] = self.b1 * self.m[k] + (1 - self.b1) * grad\n                self.v[k] = self.b2 * self.v[k] + (1 - self.b2) * grad * grad\n                p -= lr * (self.m[k] / bc1) / (np.sqrt(self.v[k] / bc2) + self.eps)\n\ndef make_groups(params, lr, weight_decay):\n    decay = [k for k, v in params.items() if v.ndim >= 2]\n    no_decay = [k for k, v in params.items() if v.ndim < 2]\n    return [{\"names\": decay, \"lr\": lr, \"weight_decay\": weight_decay},\n            {\"names\": no_decay, \"lr\": lr, \"weight_decay\": 0.0}]\n```\n\nThe difference: with `decoupled=False` the decay term λw is added to the gradient, so it is averaged into m and divided by √v like everything else. For a weight with large past gradients √v is large and the decay is tiny; for a weight with small gradients the decay is applied at Adam's full adaptive step. With `decoupled=True` every decayed weight shrinks by the same fraction lr·λ per step. Check the implementation against `torch.optim.AdamW` on a few random tensors (same betas, eps, lr, weight decay) to about 1e-12 in float64. In the lesson's widget, Adam with L2 decay 0.1 stalls at a loss of 0.475 where AdamW with the same decay reaches 0.254.",
+      "followUps": [
+        "Why does PyTorch apply the decay before the moment update in AdamW?",
+        "How would you validate this against PyTorch?",
+        "What changes if a group has a different learning rate?"
+      ],
+      "mistakes": [
+        "Adding the decay to the gradient and calling it AdamW.",
+        "Forgetting bias correction, or applying it to the stored moments.",
+        "Decaying biases and norm parameters."
+      ],
+      "reported": [
+        {
+          "company": "AI21 Labs",
+          "year": 2026,
+          "source": "https://www.glassdoor.com/Interview/AI21-Labs-Interview-E5832469-RVW105659796.htm"
+        }
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/implement-adamw-and-adam-with-an-l2-penalty-in-numpy-and-compare-their-trajectories",
+        "https://docs.pytorch.org/docs/stable/generated/torch.optim.AdamW.html",
+        "https://arxiv.org/abs/1711.05101"
+      ]
+    },
+    {
+      "id": "tune-lr",
+      "tier": "often",
+      "question": "You have a new model and dataset. How do you find a good learning rate quickly, and in what order would you tune the other optimiser hyperparameters?",
+      "tests": "An efficient, practical tuning procedure.",
+      "answer": "1. **Sanity checks first**: the first loss is about −ln(1/k) for k classes, and the model can overfit one small batch (lesson 5.3). Otherwise no learning rate will help.\n2. **Learning-rate range test** (Smith, 2017): over a few hundred steps, raise the learning rate exponentially from very small (1e-7) to very large (1 or 10), recording the (smoothed) loss. The loss is flat at first, falls, bottoms out, then shoots up. Pick a peak about 3 to 10 times below the point where it starts to rise. It takes minutes and narrows the search to one order of magnitude.\n3. **Short runs on a log grid** around that value (for example ×1/3, ×1, ×3), with the real schedule, comparing validation loss after a fixed budget. Use the same seed and data order, and if runs are noisy, two seeds.\n4. **Then the rest, roughly in order of impact**: warm-up length (raise it if early training is unstable), weight decay (log grid, 0.01 to 0.1 for AdamW), batch size (re-tune the learning rate when it changes), β₂ for long or unstable runs (0.95), and only then architecture-specific settings.\n5. **Re-tune when things change**: a bigger batch, a wider model (or use µP so settings transfer), a different dataset size.\n\nTools such as Optuna or Weights & Biases sweeps automate steps 3 and 4 with early stopping of bad trials (successive halving, Hyperband).",
+      "followUps": [
+        "Why tune on a log scale?",
+        "Why can the best learning rate from a short run be wrong for a long run?",
+        "What is µP and how does it help?"
+      ],
+      "mistakes": [
+        "Tuning many hyperparameters at once on a coarse grid.",
+        "Choosing the learning rate at the very bottom of the range-test curve (too high in real training).",
+        "Keeping the learning rate after changing the batch size."
+      ],
+      "reported": [],
+      "sources": [
+        "https://arxiv.org/abs/1506.01186",
+        "https://arxiv.org/abs/2203.03466",
+        "https://karpathy.github.io/2019/04/25/recipe/"
+      ]
+    },
+    {
+      "id": "adam-betas-eps",
+      "tier": "often",
+      "question": "What do Adam's β₁, β₂ and ε control? Why do large language model recipes use β₂ = 0.95 instead of 0.999, and when would you change ε?",
+      "tests": "Understanding Adam's hyperparameters beyond the defaults.",
+      "answer": "- **β₁** (default 0.9) is the decay rate of the average of gradients (m): momentum over roughly the last 1/(1 − β₁) = 10 steps.\n- **β₂** (default 0.999) is the decay rate of the average of squared gradients (v), over roughly the last 1,000 steps. It sets each parameter's step size, about lr × m / √v.\n- **ε** (default 1e-8) is added to √v to avoid dividing by zero; it caps the step size for parameters with tiny gradients.\n\n**Why β₂ = 0.95 for LLMs.** With 0.999, v remembers about 1,000 steps. When a sudden gradient spike arrives (a rare token, a bad batch), the numerator m jumps immediately but √v rises only slowly, so the step can be far larger than intended, causing loss spikes. A shorter memory (0.95, about 20 steps) makes v react quickly and keeps steps bounded. GPT-3 and most open LLMs use β₁ = 0.9, β₂ = 0.95.\n\n**When to change ε.** In low precision (bfloat16 or float16) or when gradients are very small, √v can be comparable to 1e-8 and steps become noisy or too large; a larger ε (1e-6 or 1e-5) damps them. Some recipes also set ε larger when fine-tuning. A very large ε turns Adam into SGD with momentum (the denominator becomes almost constant), which is another way to see what ε does.\n\n**Bias correction** divides m and v by (1 − βᵗ) because both start at zero; it matters most early in training, and is the reason Adam's first steps are not tiny (lesson 1.7).",
+      "followUps": [
+        "What happens to Adam's update when ε is much larger than √v?",
+        "Why might β₁ = 0 be used in some memory-saving optimisers?",
+        "How do loss spikes relate to β₂?"
+      ],
+      "mistakes": [
+        "Saying β₂ controls momentum.",
+        "Using ε only as a numerical-safety constant without effect on training."
+      ],
+      "reported": [
+        {
+          "company": "Akuna Capital",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-gradient-descent-and-explain-adam-updates"
+        },
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-ml-evaluation-sequence-models-and-optimizers"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1412.6980",
+        "https://arxiv.org/abs/2005.14165",
+        "https://docs.pytorch.org/docs/stable/generated/torch.optim.Adam.html"
+      ]
+    },
+    {
+      "id": "compare-schedules",
+      "tier": "often",
+      "question": "Compare step decay, cosine, linear decay, warm-up-stable-decay (WSD) and one-cycle schedules. When would you choose each, and why has WSD become popular for language-model pretraining?",
+      "tests": "Knowing the schedule landscape and its practical trade-offs.",
+      "answer": "| Schedule | Shape | Typical use |\n|---|---|---|\n| Step decay | Constant, then ×0.1 at set epochs | Classic CNN training (ResNet) |\n| Cosine | Smooth half-cosine from peak to a floor | Vision and language models, a safe default |\n| Linear decay | Straight line to zero after warm-up | BERT and most fine-tuning recipes |\n| WSD | Warm-up, long constant phase, short decay (10 to 20% of steps) | Recent LLM pretraining |\n| One-cycle | Up to a high peak and back down within one run, with momentum moving the opposite way | Fast training of small vision models |\n\nHow to choose:\n- With a fixed, known training length, **cosine** or **linear** are reliable and need no extra settings beyond warm-up and floor.\n- **Step decay** needs milestones chosen by hand but is easy to reason about.\n- **One-cycle** (Smith) reaches good accuracy in few epochs by spending time at a high learning rate.\n\n**Why WSD.** Cosine is tied to the total number of steps: to train longer you must restart the schedule. WSD keeps the learning rate constant for most of training, so you can **branch off** a short decay phase at any checkpoint and get a finished model, or continue the constant phase with more data. MiniCPM (2024) popularised it, and Hägele and colleagues (2024) showed it matches cosine while making scaling-law studies much cheaper: one long constant run plus several short decays replaces many separate cosine runs.",
+      "followUps": [
+        "Why does the decay phase of WSD produce such a sharp drop in loss?",
+        "What floor would you choose for cosine decay?",
+        "How does one-cycle adjust momentum?"
+      ],
+      "mistakes": [
+        "Treating the schedule as unimportant compared with the optimiser.",
+        "Using cosine with the wrong total number of steps (it ends too early or too late)."
+      ],
+      "reported": [],
+      "sources": [
+        "https://arxiv.org/abs/1608.03983",
+        "https://arxiv.org/abs/1803.09820",
+        "https://arxiv.org/abs/2404.06395",
+        "https://arxiv.org/abs/2405.18392"
+      ]
+    },
+    {
+      "id": "debug-loss-spikes",
+      "tier": "senior",
+      "question": "Partway through training a transformer, the loss suddenly spikes and sometimes diverges to NaN. How do you diagnose and fix it?",
+      "tests": "Systematic debugging of training instability at scale.",
+      "answer": "**1. Look at what happened just before the spike.** Log the loss, gradient norm (before clipping), learning rate and the update-to-weight ratio per layer. A gradient-norm spike that precedes the loss spike points at the optimisation; a spike tied to particular batches points at the data.\n\n**2. Data.** Re-run the offending steps: corrupt or extremely long sequences, repeated documents, labels out of range, or a shard with a different distribution. Skipping those batches and restarting from a checkpoint before the spike is a standard fix used in large-scale training (the PaLM report describes doing exactly this).\n\n**3. Learning rate and schedule.** Is the peak too high for this model size? Is warm-up long enough? Does the spike coincide with the end of warm-up? Lower the peak or lengthen warm-up.\n\n**4. Adam's statistics.** With β₂ = 0.999 the squared-gradient average reacts slowly, so a sudden large gradient produces an oversized step; β₂ = 0.95 is the usual LLM setting. Check ε against the size of √v, especially in low precision.\n\n**5. Clipping and precision.** Clip the global gradient norm (1.0 is common). With float16, use loss scaling and check for overflow; bfloat16 avoids most of this. Keep softmax, loss and normalisation statistics in float32.\n\n**6. Architecture.** Post-norm stacks are fragile at depth; pre-norm with a final norm is more stable. Growing attention logits can be controlled with QK-norm or a small z-loss on the output logits; residual-branch initialisation scaled down with depth helps too.\n\n**7. Bugs.** Mask or padding errors, a scheduler stepped per epoch, weight decay on norm gains, or a mismatch between gradient accumulation and the learning rate.\n\nFix the cause rather than just clipping harder: the goal is a gradient-norm curve that stays smooth.",
+      "followUps": [
+        "What is a z-loss and why does it help?",
+        "How would you find which batch caused a spike?",
+        "Why is bfloat16 more stable than float16 for training?"
+      ],
+      "mistakes": [
+        "Only lowering the learning rate without looking at data or precision.",
+        "Relying on aggressive clipping to hide a bug.",
+        "Not logging the gradient norm."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/debug-a-transformer-training-pipeline"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/diagnose-transformer-training-and-inference-bugs"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2204.02311",
+        "https://arxiv.org/abs/2002.04745",
+        "https://karpathy.github.io/2019/04/25/recipe/"
+      ]
+    },
+    {
+      "id": "pretraining-optimiser-design",
+      "tier": "senior",
+      "question": "You must pick every optimisation setting for pretraining a 1-billion-parameter language model on 100 billion tokens across 64 GPUs. Walk through your choices and how you would validate them cheaply.",
+      "tests": "Putting optimiser, schedule, batch size and scaling together into a defensible plan.",
+      "answer": "**Optimiser.** AdamW (β₁ 0.9, β₂ 0.95, ε 1e-8), weight decay 0.1 on matrices and embeddings only, global gradient clipping at 1.0. Optionally Muon for the hidden weight matrices with AdamW for the rest, if the team has tested it.\n\n**Batch size.** Around 0.5 to 2 million tokens per step for a model this size (GPT-3's 1.3B model used 1M tokens), reached with data parallelism over 64 GPUs plus gradient accumulation. Stay below the critical batch size, where extra data per step stops reducing the number of steps needed.\n\n**Learning rate and schedule.** Peak around 2e-4 to 3e-4 for 1B parameters (GPT-3 used 2e-4 at 1.3B), warm-up of about 2,000 steps (roughly 1% of training), then cosine to 10% of the peak, or WSD with a decay over the last 10 to 20% so you can extend training or branch checkpoints. 100B tokens at 1M tokens per step is about 100,000 steps.\n\n**Precision and memory.** bfloat16 compute with float32 master weights and optimiser state; FSDP/ZeRO sharding so 16 bytes per parameter (16 GB in total) is spread across GPUs; activation checkpointing if needed.\n\n**Validating cheaply.**\n- Use **µP** (or careful scaling rules) and sweep the learning rate and initialisation scale on 20M to 100M-parameter proxies, then transfer.\n- Fit small-scale **scaling curves** (loss vs compute) to check the plan predicts a sensible final loss.\n- Run the full configuration for a few thousand steps: check gradient norms, loss spikes, throughput and memory before committing.\n- Keep checkpoints, monitor the gradient norm and per-layer update ratios, and plan for restarts.",
+      "followUps": [
+        "How would you choose the batch size more precisely?",
+        "What would make you prefer WSD over cosine here?",
+        "How does µP let you tune on a small model?"
+      ],
+      "mistakes": [
+        "Copying settings from a different model size without adjusting the learning rate.",
+        "Choosing a schedule without knowing the total step count.",
+        "Skipping small-scale validation."
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-optimization-and-tensor-vs-pipeline-parallelism"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2005.14165",
+        "https://arxiv.org/abs/2203.03466",
+        "https://arxiv.org/abs/2405.18392",
+        "https://arxiv.org/abs/1910.02054"
+      ]
+    },
+    {
+      "id": "new-optimisers",
+      "tier": "senior",
+      "question": "Most training still uses AdamW. What are Muon, Lion and schedule-free optimisers, what problem does each address, and when would you consider them? Also: why does Adam sometimes generalise worse than SGD?",
+      "tests": "Awareness of current optimiser research and its limits.",
+      "answer": "- **Lion** (Chen and colleagues, 2023), found by automated program search: the update is the **sign** of an interpolation between the current gradient and a momentum average, so every coordinate moves by ±lr. It keeps one state per parameter instead of two (less memory) and needs a learning rate 3 to 10 times smaller than AdamW with a larger weight decay.\n- **Muon** (Jordan and colleagues, 2024): for each 2-D weight matrix, take the momentum and **orthogonalise** it (Newton-Schulz iterations approximating UVᵀ from its SVD), so the update has the same strength in every direction instead of being dominated by a few. It is used for hidden matrices only, with AdamW for embeddings, biases, norms and the output layer. It sped up the NanoGPT training speedrun, and Moonshot AI scaled a variant (MuonClip) to the trillion-parameter Kimi K2 in 2025; PyTorch includes `torch.optim.Muon`.\n- **Schedule-free** methods (Defazio and colleagues, 2024) replace the decaying schedule with a combination of interpolation and iterate averaging, so you do not need to know the training length in advance. Schedule-free AdamW won the self-tuning track of the AlgoPerf 2024 benchmark.\n- Others: **Shampoo/SOAP** (second-order preconditioning; distributed Shampoo won AlgoPerf's external-tuning track), **Adafactor** (factored second moments for memory).\n\n**When to consider them**: when you control a long, expensive training run and can afford careful comparison at several scales; for memory limits (Lion, Adafactor); or when the training length is unknown (schedule-free, or WSD). Compare each optimiser at its own tuned learning rate, at more than one scale, before trusting a speed-up.\n\n**Adam vs SGD generalisation.** Wilson and colleagues (2017) found that adaptive methods often reached lower training loss but worse test accuracy than well-tuned SGD on vision tasks. Part of the gap was L2 decay inside Adam (fixed by AdamW), and part depends on the learning-rate schedule and tuning effort; for transformers, Adam-family methods are clearly better.",
+      "followUps": [
+        "Why can Muon only be applied to 2-D weights?",
+        "How would you fairly compare a new optimiser against AdamW?",
+        "Why does Lion need a smaller learning rate?"
+      ],
+      "mistakes": [
+        "Comparing optimisers at a single shared learning rate.",
+        "Claiming a new optimiser is better from one small run."
+      ],
+      "reported": [],
+      "sources": [
+        "https://arxiv.org/abs/2302.06675",
+        "https://arxiv.org/abs/2502.16982",
+        "https://arxiv.org/abs/2405.15682",
+        "https://arxiv.org/abs/1705.08292",
+        "https://docs.pytorch.org/docs/stable/generated/torch.optim.Muon.html"
+      ]
+    }
+  ]
+}

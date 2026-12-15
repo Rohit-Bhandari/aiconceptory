@@ -3,10 +3,138 @@ title: "Optimisers and learning-rate schedules"
 description: "Explain SGD, momentum and Adam/AdamW and pick a learning-rate schedule."
 id: "5-optimisers-lr-schedules"
 number: "5.4"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 12
+minutes: 30
 difficulty: intermediate
 topics: ["SGD and momentum","Adam and AdamW and what weight decay does","Warmup and decay schedules","Tuning the learning rate"]
 ---
+
+Lesson 1.7 built gradient descent, momentum and Adam from scratch. This lesson is about using them to train real networks: which optimiser to pick, what weight decay actually does inside Adam, how to shape the learning rate over training, and how to find a good one quickly. Interviewers ask about all of it: in 2025 and 2026 Mistral AI, Deshaw, Snapchat and AI21 Labs asked candidates to compare optimisers or explain AdamW's weight decay, and OpenAI's debugging rounds hand candidates a training pipeline with AdamW, warm-up and a cosine schedule to fix. By the end of this lesson you will be able to:
+
+- choose between SGD with momentum, Adam and AdamW, and say what each costs in memory,
+- explain why AdamW decouples weight decay, and which parameters to decay,
+- pick a learning-rate schedule (warm-up, cosine, step, warm-up-stable-decay) and implement it,
+- find a good learning rate and adjust it when the batch size changes.
+
+## SGD and momentum
+
+Training uses **mini-batch stochastic gradient descent**: each step estimates the gradient from a small batch, so every step is a little noisy. **Momentum** (lesson 1.7) averages recent gradients, v ← βv + g with β = 0.9, and steps along v: noise that points in different directions cancels out, and the steady part of the gradient adds up. PyTorch's `SGD(params, lr, momentum=0.9, nesterov=True)` also offers **Nesterov momentum**, which takes the gradient a step ahead and usually helps a little.
+
+SGD with momentum is still the standard for many vision models (ResNets are usually trained with it), and it is lean: it stores one extra number per parameter, the velocity. Its weakness is that one learning rate must suit every parameter, so it needs more tuning and a good schedule.
+
+## Adam, AdamW and weight decay
+
+**Adam** keeps two running averages per parameter, of the gradient (m) and of its square (v), and steps by m̂ / (√v̂ + ε), with hats for the bias-corrected averages. Dividing by √v̂ gives every parameter its own step size, which is why Adam copes with layers and features of very different scales and is forgiving about the learning rate. Defaults β₁ = 0.9, β₂ = 0.999 and ε = 10⁻⁸ work widely; large language models usually lower β₂ to 0.95 (GPT-3 did), so the squared-gradient average reacts faster to sudden spikes.
+
+**Weight decay** shrinks every weight a little each step, pulling the network towards smaller weights and simpler functions (the regulariser of lesson 2.3). With plain SGD it is the same as adding an L2 penalty (λ/2)‖w‖² to the loss. Inside Adam the two are **not** the same. An L2 term enters the gradient, so Adam divides it by √v̂ like everything else: weights whose gradients are large get almost no decay, and weights whose gradients are small get the full adaptive step towards zero. **AdamW** (Loshchilov and Hutter, 2019) takes the decay out of the gradient and applies it directly:
+
+$$
+w \leftarrow w - \eta \left( \frac{\hat m}{\sqrt{\hat v} + \epsilon} + \lambda w \right)
+$$
+
+so every weight shrinks by the same fraction ηλ per step, whatever its gradient history. AdamW is the default for transformers, with λ around 0.01 to 0.1 (GPT-3 used 0.1).
+
+**Which parameters to decay.** Decay the weight matrices of linear layers and the embeddings; leave out biases and the gains and shifts of normalisation layers, which are few, set offsets and scales rather than patterns, and lose their meaning if pushed to zero. In PyTorch you do this with two **parameter groups**:
+
+```python
+decay = [p for p in model.parameters() if p.dim() >= 2]
+no_decay = [p for p in model.parameters() if p.dim() < 2]
+optimizer = torch.optim.AdamW(
+    [{"params": decay, "weight_decay": 0.1}, {"params": no_decay, "weight_decay": 0.0}],
+    lr=3e-4, betas=(0.9, 0.95),
+)
+```
+
+Andrej Karpathy sets this up for GPT-2 and explains why:
+
+<VideoEmbed id="l8pRSuU81PU" title="Let's reproduce GPT-2 (124M): weight decay and parameter groups" credit="Andrej Karpathy" start={8933} end={9089} />
+
+**Memory.** Adam keeps m and v, two extra numbers per parameter. With mixed precision, training a model with AdamW typically needs about 16 bytes per parameter (16-bit weights and gradients plus 32-bit master weights, m and v): 112 GB for a 7-billion-parameter model before any activations. 8-bit optimiser states and Adafactor cut this, and sharding (ZeRO, FSDP) spreads it across GPUs.
+
+## Warm-up and decay schedules
+
+A single learning rate is a compromise. Early on, large steps make fast progress. Later, the mini-batch noise keeps kicking the weights around a good region, and the size of those kicks scales with the learning rate, so the loss stalls on a noisy plateau. Lowering the learning rate at the end lets the weights settle. At the very start the opposite problem appears: the weights are random, the gradients are large (Karpathy's GPT-2 run starts with a gradient norm around 30) and Adam's average of squared gradients has seen only a few batches, so full-size steps can throw training somewhere it never recovers from. **Warm-up** ramps the learning rate up from near zero over the first few hundred or thousand steps.
+
+| Schedule | Shape | Where it is used |
+|---|---|---|
+| Step decay | Divide by 10 at set points | Classic ResNet training on ImageNet |
+| Cosine | Half a cosine wave from the peak to (near) zero | Vision and language models |
+| Warm-up + cosine | Linear ramp, then cosine to about 10% of the peak | GPT-2, GPT-3 and most transformers |
+| Linear decay | Straight line to zero after warm-up | BERT, many fine-tuning recipes |
+| Warm-up, stable, decay (WSD) | Ramp, long flat stretch, short decay at the end | Recent language models; you can keep training from the flat part |
+| One-cycle | Up to a high peak and back down within one run | Fast training of small vision models |
+
+<Mermaid chart={`flowchart LR
+  A["Warm-up<br/>0 → peak<br/>first ~1-5% of steps"] --> B["Main phase<br/>peak, or slowly falling"]
+  B --> C["Decay<br/>down to ~0-10% of peak"]
+  C --> D["Settled weights<br/>lower loss"]`} />
+
+In PyTorch, write the schedule as a function of the step and wrap it in `LambdaLR`, then call `scheduler.step()` once per optimiser step:
+
+```python
+def lr_factor(step, warmup=500, total=20_000, floor=0.1):
+    if step < warmup:
+        return (step + 1) / warmup
+    progress = (step - warmup) / (total - warmup)
+    return floor + (1 - floor) * 0.5 * (1 + math.cos(math.pi * progress))
+
+scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_factor)
+for step, batch in enumerate(loader):
+    loss = model.loss(batch)
+    optimizer.zero_grad()
+    loss.backward()
+    optimizer.step()
+    scheduler.step()
+```
+
+Karpathy builds exactly this schedule for GPT-2, following the GPT-3 paper:
+
+<VideoEmbed id="l8pRSuU81PU" title="Let's reproduce GPT-2 (124M): cosine learning-rate schedule with warm-up" credit="Andrej Karpathy" start={8462} end={8780} />
+
+Try it on a small network below. It starts with Adam at a constant learning rate of 0.1: the loss falls fast, then bounces around 0.25. Pin that run, switch to warm-up + cosine with the same peak and watch the end of the curve: it settles to 0.134. Then add weight decay 0.1 to Adam (as L2) and to AdamW and compare: with Adam at a peak of 0.03 and cosine decay, L2 holds the loss at 0.475, while AdamW's decoupled decay reaches 0.254.
+
+<ScheduleExplorer />
+
+## Tuning the learning rate
+
+The learning rate is the most important hyperparameter to tune. Search it on a log scale (for example 1e-4, 3e-4, 1e-3, 3e-3, …), with everything else fixed. Two quick ways to narrow the search:
+
+- **Learning-rate range test** (Smith, 2017): train for a few hundred steps while raising the learning rate exponentially from tiny to huge, and plot the loss against it. The loss falls, flattens, then shoots up; pick a peak about ten times below the point where it shoots up.
+- **Read the curve.** A loss that falls then explodes or turns into NaN means too high; one that falls very slowly means too low; one that stalls on a noisy plateau needs decay.
+
+When you change the **batch size**, change the learning rate with it. A batch k times larger averages away noise, so you can take larger steps: for SGD, multiply the learning rate by k (the linear scaling rule of Goyal and colleagues, 2017, who trained ResNet-50 on ImageNet in one hour with batches of 8,192 and a 5-epoch warm-up). For Adam, scaling by about √k works better, and both rules stop working beyond a "critical" batch size. When the model gets wider, the best learning rate shifts too; µP (lesson 5.3) adjusts for this so settings tuned on a small model carry over.
+
+**Newer optimisers.** Most training still uses AdamW, but a few alternatives have proved themselves since 2023:
+
+- **Lion** (Chen and colleagues, 2023), found by an automated search, steps by the sign of a momentum average and keeps one state per parameter instead of two.
+- **Schedule-free AdamW** (Defazio and colleagues, 2024) replaces the schedule with a form of averaging and won the self-tuning track of the 2024 AlgoPerf benchmark.
+- **Muon** (Jordan and colleagues, 2024) orthogonalises the momentum of each 2-D weight matrix before stepping, and is used alongside AdamW for embeddings, biases and the output layer. Moonshot AI trained Kimi K2, a trillion-parameter model, with a variant of it in 2025, and PyTorch now includes it as `torch.optim.Muon`.
+
+## Notebook
+
+The notebook trains the same small network on Fashion-MNIST (60,000 photos of clothes) in about two minutes on a CPU.
+
+- Each optimiser at its own best learning rate: plain SGD reaches 83.6% test accuracy, SGD with momentum 87.8%, Adam 87.9% and AdamW 87.8%.
+- Weight decay added as L2 inside Adam costs about 4 points of accuracy by λ = 0.01, while AdamW loses at most about one even at λ = 1.
+- A range test finds the learning rate in 300 steps: the loss bottoms out near 4 × 10⁻³, so pick about 10⁻³, which is also the best of the grid.
+- Decaying the learning rate beats holding it: at a peak of 3 × 10⁻³, a constant rate ends at 87.2% and warm-up + cosine at 88.9%.
+- Raising the batch from 64 to 512 at the same learning rate drops accuracy from 88.6% to 85.1%; multiplying the learning rate by 8 brings it back to 88.3%.
+- Muon runs in an optional cell when a GPU is available.
+
+<OpenInColab notebook="notebooks/neural-network-fundamentals/optimisers-lr-schedules.ipynb" />
+
+### Common mistakes
+
+- Using `Adam(weight_decay=...)` and expecting AdamW's behaviour: in Adam it is an L2 term that gets rescaled.
+- Applying weight decay to biases and normalisation parameters.
+- Calling `scheduler.step()` once per epoch for a schedule written in steps (or the reverse), so the schedule runs 100 times too slow or too fast.
+- Training large models or Adam at a high learning rate without warm-up.
+- Tuning the learning rate on a linear grid, or tuning it once and then changing the batch size.
+- Comparing optimisers at one learning rate each instead of each at its own best.
+- Blaming the optimiser for a loss that explodes when the learning rate, initialisation (lesson 5.3) or data are at fault.
+
+## Interview questions
+
+<InterviewQA lesson="5-optimisers-lr-schedules" />
