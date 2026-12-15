@@ -1,0 +1,404 @@
+{
+  "lesson": "6-contrastive-metric-learning",
+  "researched": "2026-12-15",
+  "questions": [
+    {
+      "id": "what-is-contrastive",
+      "tier": "must",
+      "question": "What is contrastive learning? Explain positive and negative pairs, how they are built in vision, text and recommendation, why the negatives are needed, and which downstream tasks benefit.",
+      "tests": "The core idea of contrastive representation learning and where it is used.",
+      "answer": "**Contrastive learning** trains an encoder so that the embeddings of things that should match are close and those of things that should not are far apart. It needs no class labels, only a way to say which pairs belong together.\n\n- **Positive pairs** are two versions of the same thing: two augmented crops of one image (SimCLR), an image and its caption (CLIP), a question and the passage that answers it (dense retrieval), two photos of the same person (face recognition), a user and an item they engaged with (two-tower recommenders), two sentences that paraphrase each other.\n- **Negative pairs** are everything else, usually the other items in the same batch (**in-batch negatives**), sometimes mined hard negatives (items that look similar but do not match).\n\nThe typical loss, InfoNCE, is a softmax classification: among one positive and many negatives, give the positive the highest similarity. The negatives are essential: with positives alone, the encoder can map every input to the same vector and the loss is perfect (**collapse**). Methods without negatives (BYOL, DINO) avoid collapse with other tricks, such as a slowly updated target network.\n\n**Why it works for representation learning:** to tell the right partner apart from thousands of others, the encoder must keep what is shared between the two views (the object, the meaning) and drop what differs (crop, colour, wording). The augmentations or pairings therefore decide what the representation ignores.\n\n**Downstream tasks that benefit:** retrieval and search (text, image, cross-modal), recommendation candidate generation, deduplication and copy detection, face and speaker verification, zero-shot classification (CLIP), clustering, and any task with few labels: pretrain contrastively on unlabelled data, then train a small classifier on the labelled examples.",
+      "followUps": [
+        "What happens if you train with positive pairs only?",
+        "How would you build positive pairs for product search?",
+        "How is contrastive learning different from supervised classification?"
+      ],
+      "mistakes": [
+        "Describing contrastive learning without mentioning negatives or collapse.",
+        "Assuming it needs class labels."
+      ],
+      "reported": [
+        {
+          "company": "Reuters",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/discuss-overfitting-contrastive-learning-transformers"
+        },
+        {
+          "company": "Snapchat",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-clip-contrastive-losses-and-retrieval-limits"
+        },
+        {
+          "company": "Ancestry",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-learning-paradigms-loss-and-embeddings"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2002.05709",
+        "https://arxiv.org/abs/1807.03748",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/contrastive-metric-learning"
+      ]
+    },
+    {
+      "id": "triplet-contrastive-infonce",
+      "tier": "must",
+      "question": "Implement the triplet loss and the pair-wise contrastive loss. How do they differ from each other and from InfoNCE, and what does the margin do?",
+      "tests": "Writing the classic metric-learning losses and understanding the margin.",
+      "answer": "All three losses work on normalised embeddings, with d the distance and s the cosine similarity.\n\n- **Contrastive (pair) loss** (Hadsell, Chopra and LeCun, 2006): for each pair, d² if it matches, max(0, m − d)² if not. It asks for absolute distances: matches at 0, non-matches beyond m.\n- **Triplet loss** (FaceNet, 2015): **max(0, d(a, p) − d(a, n) + m)**. It is relative: the negative only has to be farther than the positive by the margin m. That suits retrieval, where only the order matters, and tolerates classes with different spreads.\n- **InfoNCE**: −log of the softmax probability of the positive among one positive and N negatives, with temperature τ. It uses many negatives at once and every one contributes gradient in proportion to how confusable it is; with a single negative it behaves like a smooth (soft-plus) triplet loss.\n\n```python\nimport torch\nfrom torch import nn\nimport torch.nn.functional as F\n\ndef triplet_loss(a, p, n, margin=0.2):\n    d_ap = (a - p).norm(dim=1)\n    d_an = (a - n).norm(dim=1)\n    return F.relu(d_ap - d_an + margin).mean()\n\ndef pair_loss(x1, x2, same, margin=1.0):\n    d = (x1 - x2).norm(dim=1)\n    return torch.where(same, d ** 2, F.relu(margin - d) ** 2).mean()\n\ntorch.manual_seed(0)\na, p, n = (F.normalize(torch.randn(16, 32), dim=1) for _ in range(3))\nprint(torch.allclose(triplet_loss(a, p, n), nn.TripletMarginLoss(margin=0.2, eps=0)(a, p, n)))   # True\nprint(pair_loss(a, a, torch.ones(16, dtype=torch.bool)))   # 0: identical matching pairs cost nothing\n```\n\n**The margin** does two jobs. It forbids the trivial solution where every input maps to one point (then d(a, p) = d(a, n) = 0 and the loss is m, not 0), and it sets how much separation is \"enough\": once a triplet is satisfied by the margin it stops contributing, so training focuses on the violations. Too small a margin gives a weak separation; too large and many triplets can never be satisfied, which slows training and can collapse it. With normalised embeddings, distances lie between 0 and 2, so margins of 0.1 to 0.5 are typical.\n\nFor face recognition today, classification-style margin losses such as **ArcFace** (an angular margin added inside a softmax over identities) usually beat triplet loss: they use every identity in each step and need no triplet mining. Triplet and InfoNCE losses remain the choice when there are no fixed classes, as in most retrieval.",
+      "followUps": [
+        "Why is the triplet loss relative rather than absolute?",
+        "What margin would you use with normalised embeddings, and why?",
+        "Why do face recognition systems now prefer ArcFace?"
+      ],
+      "mistakes": [
+        "Forgetting the max(0, ...) so satisfied triplets still push.",
+        "Using a margin larger than the possible distance range."
+      ],
+      "reported": [
+        {
+          "company": "Avaamo",
+          "year": 2024,
+          "source": "https://leetcode.com/discuss/post/6879712/interview-senior-mle-avaamo-bengaluru-by-l9sy/"
+        },
+        {
+          "company": "Capital One",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-production-face-recognition-system"
+        }
+      ],
+      "sources": [
+        "http://yann.lecun.com/exdb/publis/pdf/hadsell-chopra-lecun-06.pdf",
+        "https://arxiv.org/abs/1503.03832",
+        "https://docs.pytorch.org/docs/stable/generated/torch.nn.TripletMarginLoss.html",
+        "https://arxiv.org/abs/1801.07698",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/contrastive-metric-learning"
+      ]
+    },
+    {
+      "id": "implement-clip-loss",
+      "tier": "must",
+      "question": "Given a batch of paired image and text embeddings, implement CLIP's symmetric contrastive loss in PyTorch. What details matter in practice?",
+      "tests": "Correct shapes, normalisation, labels, temperature and multi-GPU negatives.",
+      "answer": "Image i matches text i. Normalise, compute the B × B similarity matrix divided by the temperature, and apply cross-entropy along rows (image to text) and along columns (text to image), with the diagonal as the right answer:\n\n```python\nimport torch\nimport torch.nn.functional as F\n\ndef clip_loss(image_emb, text_emb, temperature=0.07):\n    img = F.normalize(image_emb, dim=1)          # (B, D): normalise each embedding, not the batch\n    txt = F.normalize(text_emb, dim=1)\n    logits = img @ txt.T / temperature           # (B, B); logits[i, j] = similarity of image i and text j\n    labels = torch.arange(len(img), device=img.device)\n    loss_i2t = F.cross_entropy(logits, labels)   # each image picks its text\n    loss_t2i = F.cross_entropy(logits.T, labels) # each text picks its image\n    return (loss_i2t + loss_t2i) / 2\n\ntorch.manual_seed(0)\nimg, txt = torch.randn(8, 64), torch.randn(8, 64)\nprint(round(clip_loss(img, txt).item(), 2))                          # unrelated pairs: high loss\nprint(round(clip_loss(img, img + 0.01 * torch.randn(8, 64)).item(), 4))   # nearly matching pairs: about 0\n```\n\nDetails interviewers look for:\n- **Normalisation** along the feature dimension (dim=1), so the dot product is a cosine similarity.\n- **The transpose** for the text-to-image direction; the labels are the same `arange(B)` because the matches lie on the diagonal.\n- **Temperature:** CLIP learns it as `logit_scale = log(1/τ)`, initialised to τ = 0.07 and clamped so the scale never exceeds 100 (τ ≥ 0.01); a learnable parameter in log space keeps it positive.\n- **Numerics:** `F.cross_entropy` applies log-softmax stably; computing exp and log by hand overflows at low temperature. Run the similarity in float32 even under mixed precision.\n- **Multi-GPU training:** gather the embeddings from all devices before building the matrix, so each image sees every text in the global batch as a negative (CLIP used a batch of 32,768); with a sigmoid loss (SigLIP) each pair is scored independently and the all-gather can be avoided.\n- **Duplicates:** if the batch contains the same caption twice (\"a photo of a dog\"), the off-diagonal match is a false negative; deduplicate or use soft targets.",
+      "followUps": [
+        "Why does CLIP learn the temperature in log space?",
+        "How would you train this across 8 GPUs?",
+        "What happens if the same caption appears twice in a batch?"
+      ],
+      "mistakes": [
+        "Normalising along the batch dimension.",
+        "Using only one direction of the loss."
+      ],
+      "reported": [
+        {
+          "company": "Uber",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-clip-contrastive-loss"
+        },
+        {
+          "company": "Exa",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-a-pytorch-contrastive-loss"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2103.00020",
+        "https://arxiv.org/abs/2303.15343",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/contrastive-metric-learning"
+      ]
+    },
+    {
+      "id": "explain-clip",
+      "tier": "must",
+      "question": "Explain how CLIP works: its architecture, how it is trained, how it performs zero-shot image classification, and its main limitations.",
+      "tests": "CLIP's dual-encoder design, contrastive training and zero-shot transfer.",
+      "answer": "**Architecture.** Two encoders: an image encoder (a ResNet or Vision Transformer) and a text encoder (a transformer). Each ends in a linear projection into a shared space of the same dimension (512 for the base models), and the outputs are L2-normalised.\n\n**Training signal.** 400 million image-caption pairs collected from the web. In a batch of B pairs, compute all B × B cosine similarities, divide by a learned temperature, and apply the symmetric contrastive loss: each image must pick its own caption among B captions, and each caption its image. No labels beyond the natural pairing, and a very large batch (32,768) so that each pair is contrasted with many negatives. The paper found this far more compute-efficient than predicting the exact caption words.\n\n**Zero-shot classification.** Turn every class name into a sentence such as \"a photo of a {label}.\", embed the sentences once, embed the image, and predict the class whose text embedding is most similar (a softmax over the similarities gives probabilities). Prompt ensembles (several templates averaged) help. The text encoder in effect writes the weights of a linear classifier from words, so CLIP classifies into categories it was never trained on: it matched a supervised ResNet-50 on ImageNet without using any of ImageNet's 1.28 million labelled training images.\n\n**Other uses:** image-text retrieval, image search by description, filtering and captioning datasets, and as the text or image encoder inside other models (text-to-image diffusion, multimodal LLMs).\n\n**Limitations:**\n- weak at fine-grained details, counting, spatial relations and negation (one embedding per image or caption; \"a dog not on a sofa\" looks like \"a dog on a sofa\");\n- sensitive to the wording of prompts;\n- inherits web biases and noisy captions;\n- zero-shot accuracy drops on specialised domains (medical images, satellite data) far from web photos;\n- as a bi-encoder it cannot compare image and text token by token; cross-attention models are more accurate for reranking.\n\nSigLIP replaces the batch-wide softmax with a sigmoid loss on each image-text pair, which removes the need for huge synchronised batches.",
+      "followUps": [
+        "Why is contrastive training more efficient than predicting captions?",
+        "How do prompt templates affect zero-shot accuracy?",
+        "Why does CLIP struggle with negation and counting?"
+      ],
+      "mistakes": [
+        "Saying CLIP generates captions.",
+        "Claiming zero-shot means no training data at all."
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-clip-architecture-and-contrastive-training"
+        },
+        {
+          "company": "Snapchat",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-clip-contrastive-losses-and-retrieval-limits"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2103.00020",
+        "https://arxiv.org/abs/2303.15343",
+        "https://www.youtube.com/watch?v=BcfAkQagEWU",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/contrastive-metric-learning"
+      ]
+    },
+    {
+      "id": "temperature",
+      "tier": "often",
+      "question": "What does the temperature τ do in InfoNCE? What happens with a very small or a very large τ, and how would you choose it?",
+      "tests": "The effect of temperature on the gradient, hard negatives and false negatives.",
+      "answer": "InfoNCE divides similarities by τ before the softmax: p_j = exp(s_j/τ) / Σ exp(s_k/τ). The gradient of the loss with respect to a negative's similarity s_j is **p_j / τ**, so τ decides how the \"push\" is shared among negatives:\n\n- **Small τ (0.01 to 0.05):** the softmax is sharp. The few most similar negatives get almost all of the gradient; easy negatives get almost none. The embedding learns fine distinctions and spreads items out more uniformly on the sphere (Wang and Liu, 2021).\n- **Large τ (0.5 to 1):** the softmax is flat. All negatives get a similar push, the positive barely stands out, and learning is slow; the embedding tolerates more overlap.\n\nMeasured in the lesson's notebook on a real batch of 256: at τ = 0.05 the 5 most similar negatives take 41% of the push, at τ = 1 only 3%. The catch is **false negatives**: 10% of that batch's negatives were the same class as the anchor, and at τ = 0.05 they took 40% of the push. A very low temperature amplifies label noise and false negatives along with useful hard negatives.\n\n**In practice:**\n- typical values are 0.05 to 0.2 (SimCLR's best was around 0.1 to 0.5 depending on batch size; sentence-embedding models often use 0.05);\n- CLIP **learns** τ, parameterised as a logit scale exp(t) to keep it positive, initialised at τ = 0.07 and clipped at τ = 0.01;\n- with many false negatives (self-supervised data, duplicate-rich catalogues), prefer a slightly higher τ or remove likely duplicates;\n- τ interacts with the margin-free nature of InfoNCE: at very small τ, InfoNCE behaves like a hard-negative triplet loss with a margin of 0.\n\nTune τ with the batch size and the data; the loss value itself is not comparable across temperatures, so compare retrieval metrics.",
+      "followUps": [
+        "Why is the gradient for a negative proportional to its softmax probability?",
+        "How does CLIP keep its learned temperature in range?",
+        "Why can't you compare loss values across temperatures?"
+      ],
+      "mistakes": [
+        "Treating τ as a minor detail rather than a key hyperparameter.",
+        "Lowering τ without considering false negatives."
+      ],
+      "reported": [
+        {
+          "company": "Snapchat",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-clip-contrastive-losses-and-retrieval-limits"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2012.09740",
+        "https://arxiv.org/abs/2005.10242",
+        "https://arxiv.org/abs/2103.00020",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/contrastive-metric-learning"
+      ]
+    },
+    {
+      "id": "hard-negatives",
+      "tier": "often",
+      "question": "Why are hard negatives important in contrastive and triplet training? How do you mine them, and what can go wrong?",
+      "tests": "Mining strategies and the risks of too-hard and false negatives.",
+      "answer": "**Why they matter.** A negative that is already far from the anchor gives zero triplet loss and almost zero InfoNCE gradient. Random negatives are mostly like that, so most of the batch teaches nothing: in the lesson's notebook only a quarter of random triplets had any loss at the start of training and a tenth at the end. Hard negatives, similar to the anchor but not a match, force the model to learn the fine distinctions that matter in retrieval (two shirts, two near-identical documents).\n\n**Ways to get them:**\n- **In-batch mining:** compute all pairwise distances in the batch; **semi-hard** negatives (farther than the positive but within the margin, FaceNet), **batch-hard** (the closest negative per anchor), or distance-weighted sampling (Wu and colleagues, 2017).\n- **More candidates:** larger batches, a memory queue of recent embeddings (MoCo), or a cache across devices.\n- **Offline mining:** the top results of BM25 or of the current model that are not labelled relevant (DPR for open-domain QA), refreshed as the model improves (ANCE).\n- **Structured negatives:** items from the same category, same seller or same session that the user skipped.\n\n**Risks:**\n- **Too hard, too early:** the very hardest negatives are often label noise or near-duplicates, and starting with them can collapse the embedding. In the notebook, always taking the hardest negative gave precision@5 of 0.759 against 0.868 for semi-hard mining and 0.839 for random negatives. Use semi-hard negatives, a curriculum from easy to hard, or a mix with random ones.\n- **False negatives:** another correct answer, a duplicate image, a same-class item in self-supervised training. Mined \"hard negatives\" are disproportionately false negatives. Deduplicate, drop mined negatives that a stronger model (cross-encoder) scores as relevant, use debiased losses, or use labels as extra positives (supervised contrastive learning).\n- **Bias:** negatives drawn from what the system already showed reinforce its blind spots; mix in random negatives.\n\nCheck mining by tracking the share of active triplets or the average negative similarity during training, and evaluate recall on hard query sets.",
+      "followUps": [
+        "What is a semi-hard negative?",
+        "How would you detect false negatives among mined negatives?",
+        "Why can the hardest negatives collapse training?"
+      ],
+      "mistakes": [
+        "Using only random negatives, so most of the batch has no loss.",
+        "Mining the hardest negatives from the start without filtering duplicates."
+      ],
+      "reported": [
+        {
+          "company": "Avaamo",
+          "year": 2024,
+          "source": "https://leetcode.com/discuss/post/6879712/interview-senior-mle-avaamo-bengaluru-by-l9sy/"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1503.03832",
+        "https://arxiv.org/abs/1706.07567",
+        "https://arxiv.org/abs/2004.04906",
+        "https://arxiv.org/abs/2007.00224",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/contrastive-metric-learning"
+      ]
+    },
+    {
+      "id": "debug-contrastive-loss",
+      "tier": "often",
+      "question": "This PyTorch contrastive loss fails or gives nonsense: logits = torch.matmul(z1, z2) / temperature; labels = torch.arange(z1.shape[0]); loss = F.cross_entropy(logits, labels), where z1 and z2 are (batch, dim). Find and fix the bugs.",
+      "tests": "Debugging shapes, normalisation and targets in contrastive code.",
+      "answer": "The reported snippet:\n\n```python\nimport torch\nimport torch.nn.functional as F\n\ndef contrastive_loss_buggy(z1, z2, temperature):\n    logits = torch.matmul(z1, z2) / temperature\n    labels = torch.arange(z1.shape[0], device=z1.device)\n    return F.cross_entropy(logits, labels)\n\ndef contrastive_loss(z1, z2, temperature=0.1):\n    z1 = F.normalize(z1, dim=1)                 # 1. compare directions: cosine similarity\n    z2 = F.normalize(z2, dim=1)\n    logits = z1 @ z2.T / temperature            # 2. (B, D) @ (D, B) -> (B, B)\n    labels = torch.arange(z1.shape[0], device=z1.device)   # 3. the positive of row i is column i\n    return F.cross_entropy(logits, labels)\n\ntorch.manual_seed(0)\nz1, z2 = torch.randn(8, 32), torch.randn(8, 32)\ntry:\n    contrastive_loss_buggy(z1, z2, 0.1)\nexcept RuntimeError as e:\n    print(\"buggy version fails:\", str(e)[:40])\nprint(round(contrastive_loss(z1, z2).item(), 3), round(contrastive_loss(z1, z1).item(), 4))\n```\n\n**Bug 1, shapes.** z1 and z2 are (B, D); `matmul(z1, z2)` multiplies (B, D) by (B, D) and fails unless B = D. Worse, when the batch size happens to equal the embedding size it runs silently and computes nonsense. The similarity matrix needs `z2.T`: (B, D) @ (D, B) = (B, B), entry (i, j) comparing item i of view 1 with item j of view 2.\n\n**Bug 2, no normalisation.** Without L2-normalising along the feature dimension (dim=1), the logits are raw dot products, so the model can lower the loss by growing vector norms instead of aligning directions, and the temperature has no consistent meaning. Normalising along dim=0 (across the batch) is a common subtle mistake.\n\n**Checks after the fix:**\n- the labels `arange(B)` are right only because row i's positive is column i; if pairs are shuffled or the batch has duplicates, the targets must follow;\n- for SimCLR-style losses that concatenate both views into a 2B × 2B matrix, mask the diagonal (each item's similarity with itself) and point each row to its partner at i ± B;\n- symmetric losses add the cross-entropy of `logits.T`;\n- sanity tests: with identical inputs the loss should be near 0; with random inputs near log(B) at a high temperature; gradients should flow to both towers.\n\nWrite small shape assertions (`assert logits.shape == (B, B)`) in such code: shape bugs in contrastive losses often run without errors.",
+      "followUps": [
+        "Why might the buggy code run without an error?",
+        "How do you mask self-similarity in the SimCLR 2B × 2B matrix?",
+        "What loss value do you expect for random embeddings?"
+      ],
+      "mistakes": [
+        "Fixing the shape but not normalising.",
+        "Not testing the case where batch size equals embedding size."
+      ],
+      "reported": [
+        {
+          "company": "Exa",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-a-pytorch-contrastive-loss"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2002.05709",
+        "https://arxiv.org/abs/2103.00020",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/contrastive-metric-learning"
+      ]
+    },
+    {
+      "id": "batch-size-negatives",
+      "tier": "often",
+      "question": "Why does contrastive training benefit from large batches, and how do you get many negatives without the memory? How do in-batch negatives cause popularity bias in two-tower recommenders, and how do you correct it?",
+      "tests": "In-batch negatives, MoCo queues, gradient caching, SigLIP and the logQ correction.",
+      "answer": "**Why batch size matters:** with in-batch negatives, a batch of B pairs gives each anchor B − 1 negatives. InfoNCE is a lower bound on mutual information that gets tighter with more negatives (it cannot exceed log of the number of candidates), and more negatives mean more chances of meeting a hard one. SimCLR improved steadily up to batches of 4,096 to 8,192; CLIP used 32,768.\n\n**Getting many negatives without huge memory:**\n- **All-gather across devices:** each GPU embeds its share, then every GPU sees all embeddings as negatives (gradients flow only through local items).\n- **Memory queue (MoCo):** keep embeddings from the last few thousand batches as extra negatives, computed by a slowly updated **momentum encoder** so they stay consistent with the current model.\n- **Gradient caching:** compute embeddings for a huge batch without gradients, compute the loss and gradients with respect to the embeddings, then re-run the encoder in small chunks to backpropagate (memory of a small batch, negatives of a large one).\n- **Sigmoid loss (SigLIP):** score each pair independently with a sigmoid, which works well with smaller batches and needs no batch-wide softmax.\n- **Mined hard negatives:** a few good negatives can replace many random ones.\n\n**Popularity bias in recommenders.** In a two-tower model trained with in-batch negatives, item j appears as a negative in proportion to how often it appears in the data, so popular items are pushed away more often than they should be, and the model under-scores them at serving time. The **logQ correction** (Yi and colleagues, 2019) subtracts log(sampling probability of item j) from its logit during training, making the loss approximate a softmax over the full catalogue. Mixing in uniformly sampled negatives helps too.\n\n**Other effects of batch composition:** duplicate items in a batch create false negatives; batches drawn from one category give harder negatives; very small batches make InfoNCE noisy and favour a higher temperature.",
+      "followUps": [
+        "How does a momentum encoder keep queued negatives consistent?",
+        "What does the logQ correction subtract, and why?",
+        "When would you prefer a sigmoid loss to a softmax loss?"
+      ],
+      "mistakes": [
+        "Ignoring that in-batch negatives are sampled by popularity.",
+        "Growing the batch without gathering negatives across devices."
+      ],
+      "reported": [
+        {
+          "company": "Snapchat",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-video-recommender-with-two-tower-retrieval-and-mmoe-ranking"
+        },
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-a-text-embedding-recommender-training-pipeline"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1911.05722",
+        "https://arxiv.org/abs/2101.06983",
+        "https://arxiv.org/abs/2303.15343",
+        "https://dl.acm.org/doi/10.1145/3298689.3346996",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/contrastive-metric-learning"
+      ]
+    },
+    {
+      "id": "simclr-augmentations",
+      "tier": "often",
+      "question": "Why are data augmentations critical in SimCLR-style self-supervised learning? What does the projection head do, and how do contrastive and non-contrastive methods avoid collapse?",
+      "tests": "Augmentations as the definition of invariance, shortcuts, the projection head and collapse.",
+      "answer": "In SimCLR the only signal is \"these two views come from the same image\". The augmentations define what the two views share, so they define what the encoder must keep and what it may ignore.\n\n- **Too weak** (for example only small crops): the two views share trivial cues such as the colour histogram or exact pixel positions, and the encoder can match them with those **shortcuts** without learning anything about objects. SimCLR found that random cropping plus colour distortion is the critical combination: crops force object-level features, colour distortion removes the colour-histogram shortcut.\n- **Too strong:** the views no longer share the content that matters for downstream tasks, or the model learns invariances you do not want (rotation invariance hurts if orientation matters; colour invariance hurts for flowers or bird species).\n- **Domain-specific:** for medical images, satellite data or audio, the right augmentations differ (for text, views come from dropout noise, cropping spans, or natural pairs instead).\n\n**The projection head.** SimCLR adds a small MLP after the encoder, computes the loss on its output, and throws it away afterwards. The contrastive loss makes the head's output invariant to the augmentations, which removes information (colour, orientation) that downstream tasks may need; the layer before the head keeps more of it. Linear-probe accuracy was over 10 points higher on the representation before the head.\n\n**Why negatives prevent collapse.** With positives only, mapping everything to one vector is a perfect solution. Negatives make that solution costly; non-contrastive methods (BYOL, SimSiam, DINO) avoid collapse instead with a predictor network, stop-gradients, momentum targets or centring.\n\nIn the lesson's notebook a 3-epoch SimCLR run raises precision@5 only from 0.720 to 0.747 and 10-labels-per-class accuracy from 0.604 to 0.667: self-supervised contrastive learning needs scale (large batches, long training) to approach supervised quality.",
+      "followUps": [
+        "Which augmentation pair mattered most in SimCLR, and why?",
+        "Why is the representation before the projection head better?",
+        "How do BYOL and DINO avoid collapse without negatives?"
+      ],
+      "mistakes": [
+        "Choosing augmentations that destroy information the task needs.",
+        "Using the projection head's output for downstream tasks."
+      ],
+      "reported": [
+        {
+          "company": "Reuters",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/discuss-overfitting-contrastive-learning-transformers"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2002.05709",
+        "https://arxiv.org/abs/2006.07733",
+        "https://arxiv.org/abs/2104.14294",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/contrastive-metric-learning"
+      ]
+    },
+    {
+      "id": "multimodal-embedding-training",
+      "tier": "senior",
+      "question": "Design the training of a multimodal embedding model that retrieves short videos and images from text queries in many languages. Cover data, model, losses, negatives, evaluation and serving.",
+      "tests": "End-to-end design of a contrastive multimodal retrieval model.",
+      "answer": "**Goal and constraints:** clarify the modalities (text queries against images and short videos, or video against video), the use (search, recommendations, moderation), the scale (billions of items), the languages, and latency and cost budgets.\n\n**Data and supervision:**\n- natural pairs: titles, captions, hashtags and ASR transcripts with their videos; queries and the items users engaged with (clicks, watch time, shares); filtered for quality (remove spam captions, weak engagement, near-duplicates);\n- synthetic captions from a captioning model to improve noisy text;\n- human-labelled relevance sets for evaluation, by language and category.\n\n**Model:** a dual encoder, one tower per modality projected into a shared space: a vision encoder on sampled frames (temporal pooling or a small temporal transformer), an audio encoder if sound matters, a multilingual text encoder; late fusion of a video's modalities into one vector. Initialise from pretrained models (CLIP-like vision and text encoders) and fine-tune.\n\n**Losses:** symmetric InfoNCE (CLIP-style) over large batches gathered across devices, or a sigmoid loss to relax batch-size needs; hard negatives mined from the current index (visually similar but irrelevant items), with false-negative filtering; auxiliary losses within a modality (two clips of the same video) for robustness; the logQ correction if engagement pairs carry popularity bias. Matryoshka-style training if several embedding sizes are needed.\n\n**Evaluation:** offline recall@k and nDCG on held-out queries per language and category, zero-shot benchmarks, robustness to crops, re-encodes and overlays, then online A/B tests (engagement, search abandonment). Check fairness and safety slices.\n\n**Serving:** embed items offline as they are uploaded, store vectors with the model version in an ANN index (HNSW or IVF-PQ) with metadata filters, embed queries online; rerank the top few hundred with a cross-attention model. Re-embed the catalogue when the model changes (or use backward-compatible training) and monitor drift.\n\n**Trade-offs to discuss:** frames per video against cost, one shared space for all modalities against separate pairwise spaces, embedding size against index cost.",
+      "followUps": [
+        "How would you sample frames from long videos?",
+        "How do you evaluate across languages?",
+        "How would you mine hard negatives without too many false ones?"
+      ],
+      "mistakes": [
+        "Training only on clicks without correcting popularity bias.",
+        "No plan to re-embed the catalogue when the model changes."
+      ],
+      "reported": [
+        {
+          "company": "TikTok",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-training-for-multimodal-embedding-model"
+        },
+        {
+          "company": "Gimlet Labs",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-text-to-image-retrieval-system"
+        },
+        {
+          "company": "Adobe",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-multimodal-embedding-service"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2103.00020",
+        "https://arxiv.org/abs/2303.15343",
+        "https://arxiv.org/abs/2205.13147",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/contrastive-metric-learning"
+      ]
+    },
+    {
+      "id": "retrieval-limits",
+      "tier": "senior",
+      "question": "What are the main disadvantages of embedding-based (bi-encoder) retrieval? What alternatives exist, what do they trade off, and how would you reduce popularity bias in an embedding-based system?",
+      "tests": "Limits of dense retrieval, cross-encoders, late interaction, hybrid search and debiasing.",
+      "answer": "**Disadvantages of embedding-based (bi-encoder) retrieval:**\n- **One vector per item:** a fixed-size summary loses detail; long documents, multiple topics, exact numbers, rare names and negation are handled poorly.\n- **No interaction between query and item:** the model cannot compare them word by word, so fine relevance distinctions are missed.\n- **Domain shift and vocabulary:** new terms, product codes and jargon unseen in training embed badly; keyword search handles exact matches better.\n- **Opaque and hard to debug:** a wrong neighbour is hard to explain; thresholds are model-specific.\n- **Approximate search** loses some recall, and every model change requires re-embedding the corpus.\n- **Bias:** trained on engagement, it amplifies popularity and existing exposure.\n\n**Alternatives and their trade-offs:**\n- **Cross-encoders** read query and document together: most accurate, but one model call per pair, so only for reranking the top 50 to 100.\n- **Late interaction (ColBERT):** keep one vector per token and score by summing the best token matches; much more accurate than one vector, at many times the storage.\n- **Hybrid sparse + dense:** combine BM25 or learned sparse vectors (SPLADE) with dense vectors and merge the rankings (for example with reciprocal rank fusion): robust to exact terms and paraphrase alike.\n- **Generative retrieval:** a sequence model generates document identifiers directly; elegant, but hard to update with new documents and not yet a standard at scale.\n- **LLM rerankers:** strongest on hard queries, most expensive.\n\n**Mitigating popularity bias:**\n- correct the training loss for sampling probability (logQ correction) and mix in uniformly sampled negatives;\n- train on unbiased or exploration traffic, or weight examples by inverse propensity;\n- calibrate or diversify at ranking time (re-ranking with diversity or freshness constraints, exposure caps);\n- evaluate on long-tail slices, not only on aggregate recall, since aggregate metrics reward recommending popular items.\n\nA typical production answer: dense plus sparse retrieval for recall, a cross-encoder or ranking model for precision, and debiasing in training and evaluation.",
+      "followUps": [
+        "When is ColBERT worth its storage cost?",
+        "How does reciprocal rank fusion combine rankings?",
+        "How would you measure popularity bias offline?"
+      ],
+      "mistakes": [
+        "Claiming dense retrieval makes keyword search obsolete.",
+        "Evaluating only aggregate recall."
+      ],
+      "reported": [
+        {
+          "company": "Snapchat",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-clip-contrastive-losses-and-retrieval-limits"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2004.12832",
+        "https://arxiv.org/abs/2004.04906",
+        "https://dl.acm.org/doi/10.1145/3298689.3346996",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/contrastive-metric-learning"
+      ]
+    },
+    {
+      "id": "near-duplicate-detection",
+      "tier": "senior",
+      "question": "Design a system that detects near-duplicate or copyrighted images and videos (re-uploads, crops, re-encodes, watermarks) across billions of items. Cover fingerprints, contrastive training, indexing, thresholds and adversaries.",
+      "tests": "Applying metric learning to copy detection at scale.",
+      "answer": "**Requirements:** catch re-uploads that are resized, cropped, re-encoded, watermarked or slightly edited; billions of items; fast lookups at upload time; very few false matches (a wrong takedown is costly).\n\n**Fingerprints, in two tiers:**\n- **Perceptual hashes** (pHash, PDQ for images, TMK for video at Meta): tiny, fast, compared by Hamming distance; robust to resizing and re-encoding, weak against crops, overlays and edits.\n- **Learned copy-detection embeddings**: an encoder trained **contrastively** with exactly the edits you need to survive as augmentations: two edited versions of one image are positives, other images are negatives, with hard negatives such as different photos of the same landmark. Meta's SSCD is an example. Robust to much heavier edits, at a higher compute and storage cost.\n- **Video:** embed frames sampled every second or at scene changes, then match sequences: a clip matches if many frame pairs match with a consistent time offset (temporal alignment), which also handles partial overlaps of different lengths.\n\n**Indexing and retrieval:** store embeddings in a sharded ANN index (IVF-PQ or HNSW, product-quantised for memory); query at upload; take the top candidates and verify them with a more expensive step (full-precision similarity, local feature matching, temporal alignment). Update the index continuously as new items arrive.\n\n**Thresholds and evaluation:** build a labelled set of true copies (with every edit type) and hard non-copies (same scene, different photo; same template, different content); choose thresholds per use from precision-recall curves: high precision for automatic takedowns, higher recall for routing to human review. Report recall by edit type.\n\n**Operations and adversaries:** adversaries add noise, borders, mirroring, overlays and speed changes, so keep adding the edits seen in the wild as training augmentations and evaluation cases; monitor match rates and reviewer overturns; version the model and re-embed the reference set when it changes; keep a human appeal path.",
+      "followUps": [
+        "When is a perceptual hash enough?",
+        "How do you match a short clip inside a longer video?",
+        "How would you set different thresholds for takedown and review?"
+      ],
+      "mistakes": [
+        "Using a generic semantic embedding, which matches similar scenes instead of copies.",
+        "No verification step before acting on a match."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-an-image-video-near-duplicate-detection-system"
+        },
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-image-copyright-violation-detection-system"
+        },
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-large-scale-near-duplicate-video-detection"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2202.10261",
+        "https://github.com/facebook/ThreatExchange/tree/main/pdq",
+        "https://arxiv.org/abs/1702.08734",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/contrastive-metric-learning"
+      ]
+    }
+  ]
+}

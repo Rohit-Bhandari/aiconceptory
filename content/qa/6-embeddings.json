@@ -1,0 +1,394 @@
+{
+  "lesson": "6-embeddings",
+  "researched": "2026-12-15",
+  "questions": [
+    {
+      "id": "what-is-embedding",
+      "tier": "must",
+      "question": "What is an embedding, and why use one instead of one-hot encoding? Where do embeddings come from inside a neural network, and what are they used for?",
+      "tests": "The basic definition, the problems with one-hot encoding and where embeddings live in a model.",
+      "answer": "An **embedding** maps each item (a word, product id, user, image or sentence) to a dense vector of d learned numbers, placed so that items that behave alike in the data are close together.\n\n**Why not one-hot?** For a feature with V values, one-hot encoding uses V columns with a single 1:\n- **size:** V = 1 million products gives million-wide, almost all-zero inputs, and the first layer needs V × hidden weights anyway;\n- **no similarity:** every pair of one-hot vectors is the same distance apart, so the model cannot share what it learns about one product with a similar one;\n- **no generalisation to rare values:** a product seen 3 times gets a weight learned from 3 examples.\n\nAn embedding of d = 32 to 256 numbers is small and dense, and similar items get similar vectors, so information is shared across them. (For a feature with 5 values, one-hot is fine.)\n\n**Where they come from in a network:**\n- for **ids and tokens**, an embedding table (one learned row per value) at the input; looking up a row equals multiplying the one-hot vector by the table;\n- for **images, audio and text passages**, the activations of a late layer of a network trained on some task, usually the layer just before the task head (the \"penultimate layer\"), or a dedicated output trained for similarity;\n- the numbers are learned by backpropagation like any weight: whatever helps the training task.\n\n**Why they are useful beyond the model that made them:** similarity search (search, recommendations, deduplication), clustering, and compact features for other models (transfer learning). In the lesson's notebook, nearest neighbours by a CNN's 32-number embedding share the query's class 84% of the time, against 78% for nearest neighbours by the 784 raw pixels.",
+      "followUps": [
+        "When is one-hot encoding still the better choice?",
+        "Why does the penultimate layer of a classifier make a useful embedding?",
+        "What does it mean for two items to be close in embedding space?"
+      ],
+      "mistakes": [
+        "Saying embeddings are hand-designed features.",
+        "Claiming one-hot vectors encode similarity between categories."
+      ],
+      "reported": [
+        {
+          "company": "Tubi",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/machine-learning-fundamentals-tree-models-training-evaluation-and-embeddings"
+        },
+        {
+          "company": "Ancestry",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-learning-paradigms-loss-and-embeddings"
+        }
+      ],
+      "sources": [
+        "https://developers.google.com/machine-learning/crash-course/embeddings",
+        "https://docs.pytorch.org/docs/stable/generated/torch.nn.Embedding.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/embeddings"
+      ]
+    },
+    {
+      "id": "embedding-lookup",
+      "tier": "must",
+      "question": "Show in code that an embedding layer is a lookup table equivalent to multiplying a one-hot vector by a matrix. How many parameters does it have, which rows get a gradient, and why does that matter for very large tables?",
+      "tests": "Implementation-level understanding of nn.Embedding, sparse gradients and memory.",
+      "answer": "An embedding layer stores a matrix W of shape (V, d), one row per id. Looking up id i returns row i, which is exactly what multiplying the one-hot vector of i by W gives, without building the V-wide vector:\n\n```python\nimport torch\nfrom torch import nn\nimport torch.nn.functional as F\n\ntorch.manual_seed(0)\nV, d = 10_000, 64\nemb = nn.Embedding(V, d)                       # parameters: V * d = 640,000\nids = torch.tensor([[3, 7, 3], [42, 0, 9999]])  # a batch of 2 sequences of 3 ids\nout = emb(ids)                                 # shape (2, 3, 64)\n\none_hot = F.one_hot(ids, V).float()            # shape (2, 3, 10000): wasteful\nsame = torch.allclose(out, one_hot @ emb.weight)\n\nout.sum().backward()\nrows_with_grad = emb.weight.grad.abs().sum(1).nonzero().flatten().tolist()\nprint(sum(p.numel() for p in emb.parameters()), tuple(out.shape), same, rows_with_grad)\n# 640000 (2, 3, 64) True [0, 3, 7, 42, 9999]\nprint(emb.weight.grad[3, :3])                  # id 3 appeared twice: gradient 2 per number\n```\n\nPoints to make:\n- **Cost:** a lookup is a memory read of d numbers; the matrix product would cost V × d multiply-adds per token.\n- **Gradients:** only rows that appear in the batch get a non-zero gradient, and repeated ids add up. With `sparse=True` PyTorch returns a sparse gradient, which optimisers such as `SparseAdam` or SGD can apply to just those rows; that matters when V is in the millions.\n- **Optimiser state:** Adam keeps two extra numbers per weight, so a 100-million-row table needs about 3 times its own memory during training. Large recommenders use row-wise optimisers (row-wise Adagrad) or shard the table.\n- **Parameters:** V × d, often the largest part of a model. A language model with a 128,000-token vocabulary and d = 4,096 has 524 million weights in its input table.\n- `padding_idx` keeps one row fixed at zero (for padding tokens), and `nn.EmbeddingBag` sums or averages the rows of a bag of ids in one step (for example the words of a short text).",
+      "followUps": [
+        "What does sparse=True change in PyTorch?",
+        "How much memory does Adam need for a 100-million-row table?",
+        "What do padding_idx and nn.EmbeddingBag do?"
+      ],
+      "mistakes": [
+        "Thinking the lookup multiplies by a one-hot vector at run time.",
+        "Forgetting that optimiser state multiplies the memory of a table."
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-1nn-embeddings-and-forward-pass"
+        }
+      ],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/generated/torch.nn.Embedding.html",
+        "https://arxiv.org/abs/1906.00091",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/embeddings"
+      ]
+    },
+    {
+      "id": "how-embeddings-learned",
+      "tier": "must",
+      "question": "How are embeddings learned? Compare learning them from a supervised task, from context as in word2vec, from user-item interactions and with contrastive learning, and explain how static word embeddings differ from modern contextual ones.",
+      "tests": "Knowing the main training signals for embeddings and that the task defines similarity.",
+      "answer": "Every embedding is learned by giving the network a task in which similar items should behave alike:\n\n- **Supervised classification:** train an image or text classifier and take the penultimate layer. Items the classifier must treat alike end up close. Cheap if you have labels; similarity then means \"same label\", nothing finer.\n- **Predicting context (word2vec, 2013):** skip-gram predicts the words around a word; CBOW predicts a word from its neighbours. Training uses negative sampling: push the word's vector towards its real neighbours and away from a few random words. Words used in similar contexts get similar vectors. GloVe (2014) gets similar vectors by factorising global word co-occurrence counts.\n- **Predicting interactions:** recommenders learn user and item vectors whose dot product predicts clicks, plays or purchases (matrix factorisation, two-tower models). Items liked by the same people end up close, whatever their content.\n- **Contrastive learning:** pull two views of the same thing together and push other items apart (SimCLR for images, CLIP for image-text pairs, sentence-embedding models trained on question-answer or paraphrase pairs). This is how most modern embedding models are trained (lesson 6.4).\n- **Reconstruction:** autoencoders compress inputs into a code (lesson 6.5).\n- **Language-model pretraining:** a transformer's hidden states are **contextual** embeddings: the same word gets different vectors in different sentences, which fixes static word2vec's one-vector-per-word problem (\"bank\" of a river and of money). Modern text-embedding models start from a pretrained transformer and are fine-tuned contrastively.\n\n**The task decides what \"similar\" means.** In the lesson's notebook, a CNN trained on centred images finds good neighbours for centred queries (precision@5 0.857 on 1,000 queries) but not for the same queries shifted 3 pixels (0.457, close to raw pixels at 0.412); trained on randomly shifted images, it keeps 0.727. Choose or fine-tune an embedding whose training matches your notion of similar: substitutes or complements, same topic or same answer, same product or same style.",
+      "followUps": [
+        "How does negative sampling work in word2vec?",
+        "Why does the same word get one vector in word2vec but many in BERT?",
+        "Which training signal would you use for a product-substitutes embedding?"
+      ],
+      "mistakes": [
+        "Treating all embeddings as interchangeable whatever they were trained for.",
+        "Saying word2vec gives different vectors to a word in different sentences."
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/from-early-nlp-embeddings-to-modern-llm-embeddings"
+        },
+        {
+          "company": "Raiffeisenbank",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/word2vec-training-homonymy-in-static-embeddings-and-the-idea-behind-glove"
+        },
+        {
+          "company": "Snapchat",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-embeddings-positive-labels-and-retraining-in-a-recommendation-project"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1301.3781",
+        "https://arxiv.org/abs/1310.4546",
+        "https://aclanthology.org/D14-1162/",
+        "https://arxiv.org/abs/1802.05365",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/embeddings"
+      ]
+    },
+    {
+      "id": "evaluate-retrieval",
+      "tier": "must",
+      "question": "Given a query embedding and a set of candidate embeddings, return the top k candidates by cosine similarity, then implement precision@k, recall@k and MAP@k from scratch. How else would you evaluate an embedding model?",
+      "tests": "Hand-coding retrieval and ranking metrics, and offline versus online evaluation.",
+      "answer": "**Retrieval with known relevant items.** For a query, rank candidates by cosine similarity and compare the top k with the set of relevant items:\n\n- **precision@k** = relevant items in the top k / k;\n- **recall@k** = relevant items in the top k / all relevant items;\n- **average precision@k** = the mean of precision@i over the positions i ≤ k where a relevant item appears, divided by min(k, number of relevant items) in the common definition; **MAP@k** averages it over queries. Unlike precision@k it rewards putting relevant items first.\n\n```python\nimport numpy as np\n\ndef top_k(query, candidates, k):\n    q = query / np.linalg.norm(query)\n    c = candidates / np.linalg.norm(candidates, axis=1, keepdims=True)\n    scores = c @ q                                     # cosine similarity with every candidate\n    order = np.argsort(-scores, kind=\"stable\")[:k]\n    return order, scores[order]\n\ndef precision_recall_at_k(ranked, relevant, k):\n    hits = sum(1 for i in ranked[:k] if i in relevant)\n    return hits / k, hits / len(relevant)\n\ndef average_precision_at_k(ranked, relevant, k):\n    hits, total = 0, 0.0\n    for pos, item in enumerate(ranked[:k], start=1):\n        if item in relevant:\n            hits += 1\n            total += hits / pos                       # precision at this position\n    return total / min(k, len(relevant)) if relevant else 0.0\n\ndef map_at_k(rankings, relevant_sets, k):\n    return float(np.mean([average_precision_at_k(r, s, k) for r, s in zip(rankings, relevant_sets)]))\n\nrng = np.random.default_rng(0)\ncandidates = rng.normal(size=(1000, 64))\nquery = candidates[17] + 0.1 * rng.normal(size=64)   # a noisy copy of item 17\norder, scores = top_k(query, candidates, 5)\nprint(order[0], round(float(scores[0]), 3))          # 17 0.995\n\nranked, relevant = [4, 9, 2, 7, 1], {9, 7, 3}\nprint(precision_recall_at_k(ranked, relevant, 5))   # (0.4, 0.666...)\nprint(average_precision_at_k(ranked, relevant, 5))  # (1/2 + 2/4) / 3 = 0.333...\n```\n\n**Other ways to evaluate an embedding:**\n- **Labels as relevance:** with class labels, precision@k is the share of neighbours with the query's label (the lesson's widget and notebook do this).\n- **Downstream tasks:** train a linear model or k-NN classifier on the embeddings and measure its accuracy; benchmark suites such as MTEB do this across many tasks for text embeddings.\n- **Online metrics:** click-through, conversion or dwell time in an A/B test, the final judge for search and recommendations.\n- **Spot checks:** inspect nearest neighbours of sample queries, including rare and new items; check slices (languages, categories).\n\nUse a held-out set of queries, exclude the query itself from its results, and compare against a simple baseline (raw features, BM25 for text).",
+      "followUps": [
+        "How does MAP@k differ from precision@k?",
+        "How would you evaluate embeddings without any labels?",
+        "Why exclude the query itself from its own results?"
+      ],
+      "mistakes": [
+        "Forgetting to normalise vectors before using the dot product as cosine.",
+        "Dividing average precision by k when fewer than k items are relevant."
+      ],
+      "reported": [
+        {
+          "company": "Yahoo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/hand-code-document-embedding-cosine-similarity-and-mean-average-precision-at-k"
+        },
+        {
+          "company": "Pinterest",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-and-evaluate-pin-similarity-in-python"
+        },
+        {
+          "company": "Nike",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/write-pseudocode-for-embedding-creation-and-vector-search"
+        }
+      ],
+      "sources": [
+        "https://en.wikipedia.org/wiki/Evaluation_measures_(information_retrieval)",
+        "https://arxiv.org/abs/2210.07316",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/embeddings"
+      ]
+    },
+    {
+      "id": "one-nn-linear-layer",
+      "tier": "often",
+      "question": "Implement a 1-nearest-neighbour classifier in NumPy without Python loops over the data, then show that finding the nearest training point is the same as a linear layer followed by argmax. What are the weights and bias?",
+      "tests": "Vectorised distance computation and the link between retrieval and linear layers.",
+      "answer": "**Vectorised 1-NN.** For test points X (m × d) and training points T (n × d) with labels y, compute all squared distances with one matrix product, using ‖x − t‖² = ‖x‖² − 2 x·t + ‖t‖²:\n\n```python\nimport numpy as np\n\ndef one_nn_predict(X, T, y):\n    d2 = (X ** 2).sum(1)[:, None] - 2 * X @ T.T + (T ** 2).sum(1)[None, :]   # (m, n) squared distances\n    return y[np.argmin(d2, axis=1)]\n\ndef as_linear_layer(T):\n    W = 2 * T                      # one output unit per training point\n    b = -(T ** 2).sum(1)\n    return W, b\n\nrng = np.random.default_rng(0)\nT, y = rng.normal(size=(500, 16)), rng.integers(0, 10, 500)\nX = rng.normal(size=(200, 16))\n\nloops = np.array([y[np.argmin([((x - t) ** 2).sum() for t in T])] for x in X])\nW, b = as_linear_layer(T)\nlinear = y[np.argmax(X @ W.T + b, axis=1)]\nprint((one_nn_predict(X, T, y) == loops).all(), (linear == loops).all())   # True True\n```\n\n**Why it is a linear layer.** For a fixed test point x, ‖x‖² is the same for every training point, so\n\nargmin over t of ‖x − t‖² = argmax over t of (2 t·x − ‖t‖²).\n\nThat is a linear layer with one output unit per training point: weight row **w_t = 2t**, bias **b_t = −‖t‖²**, followed by argmax (or a softmax at low temperature, which makes it differentiable). Using class means instead of every training point gives the **nearest-centroid** classifier, a layer with one unit per class; with normalised vectors and cosine similarity, the bias disappears and the layer is a plain matrix product with the stored embeddings.\n\n**Why it matters:** retrieval over an embedding table is the same operation as the output layer of a classifier, which is why classifiers' last-layer weights act as class embeddings, why prototype-based few-shot methods work, and why brute-force search is just a matrix multiplication on a GPU.\n\nComplexity: O(m · n · d) time and an m × n distance matrix; process test points in chunks when n is large, and switch to an approximate nearest-neighbour index for millions of points.",
+      "followUps": [
+        "How would you make this classifier differentiable?",
+        "What changes with cosine similarity instead of Euclidean distance?",
+        "How would you handle 10 million training points?"
+      ],
+      "mistakes": [
+        "Computing the m × n × d difference tensor and running out of memory.",
+        "Dropping the −‖t‖² bias, which changes the answer for unnormalised vectors."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/vectorized-1-nearest-neighbor-in-numpy-and-its-equivalence-to-a-linear-layer"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/vectorize-one-nearest-neighbor-and-express-it-as-a-neural-forward-pass"
+        },
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-1nn-embeddings-and-forward-pass"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1702.08734",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/embeddings"
+      ]
+    },
+    {
+      "id": "high-cardinality",
+      "tier": "often",
+      "question": "A ranking model has a categorical feature with 10 million values, such as item id, and new values appear every day. How would you encode it? Cover embeddings, vocabulary cut-offs, the hashing trick and cold start.",
+      "tests": "Practical handling of huge and growing vocabularies in embedding models.",
+      "answer": "**Options, from simplest:**\n- **One-hot:** fine for tens of values; impossible for 10 million.\n- **Target or frequency encoding:** one number per value; strong for tree models, but leaks the label unless computed out of fold, and loses interactions.\n- **Embedding table:** one learned vector per value, trained with the model. The standard choice for neural rankers and recommenders.\n\n**Making a 10-million-value embedding work:**\n- **Vocabulary cut-off:** give a row only to values seen at least a minimum number of times (say 5 to 20); map the rest to a shared out-of-vocabulary row or a few OOV buckets. Rare values cannot learn a useful vector anyway.\n- **Hashing trick:** map ids into B rows with a hash, **row = hash(id) mod B**. Memory is fixed and new ids need no vocabulary update; collisions make unrelated ids share a row, so use B large enough, or two hash functions whose rows are summed (fewer harmful collisions).\n\n```python\nimport hashlib\n\ndef bucket(value, n_buckets=2**20, seed=\"v1\"):\n    digest = hashlib.md5(f\"{seed}:{value}\".encode()).hexdigest()   # stable across runs and machines\n    return int(digest, 16) % n_buckets\n\nprint(bucket(\"user_8812731\"), bucket(\"user_8812731\") == bucket(\"user_8812731\"))\n```\n\n(Python's built-in `hash` of a string changes between processes, so it must not be used for this.)\n\n- **Dimension:** start small (16 to 64 for a single categorical feature) and tune; memory is rows × d × 4 bytes, so 10 million × 64 floats is 2.6 GB before optimiser state.\n- **Frequency-aware sizes:** popular values can get bigger vectors than rare ones (mixed-dimension embeddings), or compositional embeddings (quotient-remainder trick) build a row from two smaller tables.\n\n**Cold start (a value never seen in training):**\n- fall back on **content features**: build the item's vector from its title, category, image or creator with a content tower (the two-tower answer), and blend in the learned id embedding once the item has history;\n- initialise a new row from similar items (the average of its category), not random numbers;\n- retrain or fine-tune often so new rows learn quickly, and monitor performance for new items separately.\n\n**Training details:** embeddings of rare values overfit, so use regularisation or dropout on embeddings, and sparse or row-wise optimisers so each step updates only the rows in the batch.",
+      "followUps": [
+        "How do you choose the number of hash buckets?",
+        "Why can Python's built-in hash not be used for bucketing?",
+        "How would you initialise the embedding of a brand-new item?"
+      ],
+      "mistakes": [
+        "One-hot encoding millions of values.",
+        "Giving every rare value its own row, where it overfits."
+      ],
+      "reported": [
+        {
+          "company": "Reddit",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/handling-high-cardinality-categorical-features-and-cold-start-items-in-embedding-models"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/0902.2206",
+        "https://arxiv.org/abs/1604.06737",
+        "https://arxiv.org/abs/1906.00091",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/embeddings"
+      ]
+    },
+    {
+      "id": "embedding-dimension",
+      "tier": "often",
+      "question": "How do you choose the dimension of an embedding? What do you gain and lose by making it larger, and how can you reduce the serving cost without retraining from scratch?",
+      "tests": "The quality, memory and latency trade-off of embedding size.",
+      "answer": "The dimension d sets how much each vector can store. It trades quality against memory, latency and overfitting:\n\n- **Too small:** distinct items are forced to overlap. In the lesson's notebook a 2-number image embedding gets precision@5 of 0.58; 8 numbers give 0.80.\n- **Diminishing returns:** 32 numbers give 0.844 and 128 give 0.855: four times the memory for 1 point.\n- **Costs grow linearly:** a 100-million-item index at d = 768 in float32 needs about 307 GB; at d = 128, 51 GB. Search time and network transfer grow the same way, and rare items get more parameters than their data can support.\n\n**Choosing it in practice:**\n- start from rules of thumb, then **tune** like any hyperparameter on a validation metric that matches the use (recall@k, downstream accuracy, online metrics). Common starting points: about the fourth root of the number of categories (Google's TensorFlow guide), or 1.6 × n^0.56 (fastai), capped at a few hundred for categorical features;\n- typical sizes: categorical features 8 to 128, word vectors 100 to 300, text-embedding models 384 to 4,096, recommender item vectors 32 to 256;\n- consider the **serving budget** first: memory per item and query latency at the expected index size often decide.\n\n**Ways around the trade-off:**\n- **Matryoshka representation learning** trains one model so that the first 64, 128, 256... numbers each work on their own: store or search with a short prefix and rerank with the full vector.\n- **Compression after training:** PCA to fewer dimensions, float16 or int8 quantisation, product quantization in the ANN index.\n- **Two-stage retrieval:** small vectors for fast candidate retrieval, a heavier model or longer vectors to rerank the top few hundred.\n\nFor a game-recommendation system with a tight reranker latency, you might keep 64-number item embeddings for retrieval over millions of games and spend the latency budget on richer features in the reranker, checking that the smaller embedding loses little recall@500 offline.",
+      "followUps": [
+        "What is Matryoshka representation learning?",
+        "How much memory does a 100-million-item index need at d = 768?",
+        "Why can a large dimension hurt rare items?"
+      ],
+      "mistakes": [
+        "Choosing the dimension without measuring a retrieval or downstream metric.",
+        "Ignoring memory and latency at the real index size."
+      ],
+      "reported": [
+        {
+          "company": "Roblox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-game-recommendation-system-with-reranker-latency-and-embedding-size-trade-offs"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2205.13147",
+        "https://developers.google.com/machine-learning/crash-course/embeddings",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/embeddings"
+      ]
+    },
+    {
+      "id": "reading-similarity",
+      "tier": "often",
+      "question": "Two items have a cosine similarity of 0.8 under your embedding model. Can you say they are similar? Explain anisotropy and hubness, and how you would choose a similarity threshold, for example for duplicate detection.",
+      "tests": "Interpreting similarity scores and calibrating thresholds.",
+      "answer": "**Not necessarily.** A cosine similarity is only meaningful relative to the scores this model gives to unrelated pairs and to known matches.\n\n- **Anisotropy:** embeddings from trained networks often occupy a narrow cone, so even random pairs score high. In the lesson's notebook, random pairs of images average **0.71**; in contextual language-model embeddings, random words can average above 0.9 in some layers (Ethayarajh, 2019). A score of 0.8 may be barely above chance there.\n- **Fix the scale, not the ranking:** subtracting the mean embedding (centering) or **whitening** (also equalising the variance of each direction) makes random pairs average near 0. In the notebook, centering moves the random-pair average from 0.71 to 0.00 while precision@5 stays at 0.844. Centering is not guaranteed to keep the order (each candidate's score changes by a slightly different amount), but it mostly changes the scale; whitening can even improve rankings for some sentence embeddings.\n- **Hubness:** in high dimensions a few items (\"hubs\") are the nearest neighbour of a large share of queries; check how often each item appears in top-k lists and consider centering or normalising scores per item.\n- **Scores are model-specific:** two models, or two versions of the same model, use different scales and spaces; a threshold of 0.8 means different things in each.\n\n**How to decide \"similar enough\":**\n1. Collect labelled pairs (duplicates and non-duplicates, relevant and not), ideally including hard cases.\n2. Plot the score distributions of both groups and pick a threshold for the precision or recall you need, using a precision-recall curve.\n3. For a probability, calibrate the score with logistic regression on those pairs.\n4. Re-calibrate whenever the model or the data distribution changes.\n\nFor ranking, absolute scores matter less than the order of neighbours, which centering barely changes.",
+      "followUps": [
+        "Why does centering change the scores much more than the ranking?",
+        "How would you turn a similarity score into a probability?",
+        "What happens to your threshold when the model is retrained?"
+      ],
+      "mistakes": [
+        "Using one fixed threshold for every model.",
+        "Treating a cosine similarity as a probability."
+      ],
+      "reported": [],
+      "sources": [
+        "https://arxiv.org/abs/1909.00512",
+        "https://arxiv.org/abs/2103.15316",
+        "https://www.jmlr.org/papers/v11/radovanovic10a.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/embeddings"
+      ]
+    },
+    {
+      "id": "sentence-similarity",
+      "tier": "often",
+      "question": "Compute the semantic similarity of two sentences in two ways: by averaging word embeddings, and with a pretrained sentence encoder. Compare them, and say when you would fine-tune an encoder instead of using one off the shelf.",
+      "tests": "Static versus contextual sentence embeddings, and when domain fine-tuning pays off.",
+      "answer": "**Approach 1: average word vectors.** Look up a static vector (word2vec, GloVe, fastText) for each token, average them (optionally weighted by IDF, or the smooth-inverse-frequency method that also removes the first principal component), and compare averages by cosine.\n- Strengths: fast, no GPU, works offline, easy to explain.\n- Weaknesses: ignores word order and context (\"dog bites man\" equals \"man bites dog\"), negation (\"good\" vs \"not good\" stay close), one vector per word regardless of meaning, and out-of-vocabulary words (fastText's sub-word vectors help).\n\n**Approach 2: a pretrained sentence encoder.** A transformer encodes the whole sentence; a pooled output (mean of token vectors, or a special token) is the embedding. Models such as Sentence-BERT are fine-tuned **contrastively** on paraphrase, question-answer or natural-language-inference pairs so that cosine similarity matches meaning.\n- Strengths: context-aware, handles word order, negation and paraphrase much better; strong off the shelf on benchmarks such as MTEB.\n- Weaknesses: slower and larger, a maximum input length, and the domain may differ from its training data.\n\nA raw pretrained BERT's averaged token vectors are a poor sentence embedding without that contrastive fine-tuning, which is why Sentence-BERT was needed.\n\n**When to fine-tune or train your own:**\n- your notion of similar differs from general paraphrase (legal clauses, product substitutes, support tickets with the same fix);\n- domain vocabulary is far from web text (medical, code, internal jargon);\n- you have labelled or mined pairs (clicked results, duplicate tickets) to train on. Fine-tune the pretrained encoder contrastively rather than training from scratch.\n\n**Evaluate** on your own labelled pairs (correlation with human similarity scores, or retrieval recall), not only on public benchmarks. For production, compare quality against latency and cost: a small encoder fine-tuned on your data often beats a much larger general one.",
+      "followUps": [
+        "Why is averaged raw BERT output a poor sentence embedding?",
+        "How would you get training pairs for fine-tuning?",
+        "How does negation affect averaged word vectors?"
+      ],
+      "mistakes": [
+        "Ignoring word order and negation when averaging.",
+        "Trusting public benchmark scores for a narrow domain."
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/compute-sentence-similarity"
+        },
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/from-early-nlp-embeddings-to-modern-llm-embeddings"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1908.10084",
+        "https://arxiv.org/abs/2210.07316",
+        "https://openreview.net/forum?id=SyK00v5xx",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/embeddings"
+      ]
+    },
+    {
+      "id": "shard-embedding-table",
+      "tier": "senior",
+      "question": "An LLM's input embedding matrix of shape [V, H] is too large for one device. Compare sharding it along the vocabulary dimension with sharding along the hidden dimension: lookup, communication, load balance and how the output feeds later layers.",
+      "tests": "Distributed embedding tables and the communication pattern of each split.",
+      "answer": "An input embedding table of shape [V, H] maps each token to one row. Two ways to split it across N devices:\n\n**1. Vocabulary (row) sharding:** device k holds rows k·V/N to (k+1)·V/N − 1, all H columns each.\n- **Lookup:** every device receives the token ids, looks up those that fall in its range and writes zeros for the rest.\n- **Communication:** one **all-reduce** (sum) of the [batch, sequence, H] output, after which every device has the full embedding of every token. This is how Megatron-LM splits the vocabulary.\n- **Load balance:** token frequencies are very uneven (a few thousand tokens cover most text), so contiguous ranges can leave one device doing most lookups; hashing or interleaving ids across devices evens this out. Memory is balanced (V/N rows each).\n- **Output:** fits tensor parallelism; the output projection (often tied to the same matrix) can be split the same way, with a parallel softmax that exchanges only per-row maxima and sums.\n\n**2. Hidden (column) sharding:** device k holds all V rows but only columns k·H/N to (k+1)·H/N − 1.\n- **Lookup:** every device looks up every token, producing a [batch, sequence, H/N] slice.\n- **Communication:** an **all-gather** along the hidden dimension to rebuild full vectors, unless the next layer is itself split by columns and can consume the slices directly.\n- **Load balance:** perfect, every device does the same work for every token.\n- **Output:** useful when the following layers are column-parallel.\n\n**Choosing:** with a large vocabulary (100,000 to 250,000 tokens) and tensor parallelism, row sharding is standard: memory per device drops in proportion to V, and the one all-reduce of the activations is cheap compared with the attention layers. In recommenders with thousands of tables (DLRM), whole tables or row ranges are placed on different devices and an **all-to-all** sends each lookup to the device that holds the row, then sends the result back; placement is planned from table sizes and access frequencies.\n\nAlso mention: the gradient for the table is sparse (only looked-up rows), so data-parallel replicas of a huge table would waste memory and bandwidth; sharding avoids that.",
+      "followUps": [
+        "Why is token frequency a load-balancing problem for row sharding?",
+        "How do recommenders with thousands of tables shard them?",
+        "What changes if input and output embeddings are tied?"
+      ],
+      "mistakes": [
+        "Forgetting the all-reduce after a row-sharded lookup.",
+        "Replicating a huge table on every data-parallel worker."
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/shard-a-large-input-embedding-table-across-devices"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1909.08053",
+        "https://arxiv.org/abs/1906.00091"
+      ]
+    },
+    {
+      "id": "retraining-embeddings",
+      "tier": "senior",
+      "question": "You retrain the embedding model behind a search or recommendation system. What breaks, and how do you roll out the new model? What if re-embedding the whole corpus is too expensive?",
+      "tests": "Embedding versioning, backfills, backward compatibility and label issues when retraining.",
+      "answer": "**What breaks:** a new training run, even on the same data with the same code, produces vectors in a different space: rotated, stretched and re-arranged. Old and new vectors are not comparable.\n\n- An index built with the old model returns nonsense for queries embedded by the new one.\n- Thresholds, clusters, downstream models and caches built on old vectors silently degrade.\n- Two-tower systems break if the query tower and the item index are updated at different times.\n\n**How to roll out a new embedding model:**\n1. **Version everything:** store the model version with every vector and in the index name; never mix versions in one index or one similarity computation.\n2. **Backfill:** re-embed the whole corpus with the new model offline (batch jobs, cost proportional to corpus size), build a new index, and validate it (recall@k on held-out queries, nearest-neighbour spot checks, latency).\n3. **Atomic switch:** move query encoding and index together, with shadow traffic or an A/B test first; keep the old index for rollback.\n4. **Recalibrate** thresholds and retrain downstream models that consume the vectors.\n\n**When re-embedding everything is too expensive** (billions of items, user-generated content stored for years):\n- **backward-compatible training** (Shen and colleagues, 2020): add a loss that keeps the new model's vectors comparable with the old ones, so new queries can search the old index while the backfill proceeds;\n- a learned mapping from old to new space as a temporary bridge;\n- lazy re-embedding, starting with the most queried items.\n\n**Retraining cadence and labels (recommendation projects):** new items and changing behaviour make embeddings stale, so retrain or fine-tune on a schedule and update new items' vectors more often. Watch the labels: positives come from what the current system showed (exposure bias), so include exploration traffic or weight by inverse propensity, and make sure training examples use only features available before the interaction (no leakage from the future).\n\n**Monitor:** the distribution of similarity scores, nearest-neighbour stability for sample items, recall on a fixed query set, and online metrics after each update.",
+      "followUps": [
+        "What is backward-compatible training?",
+        "How do exposure bias and leakage affect retraining labels?",
+        "How would you detect that a deployed embedding has drifted?"
+      ],
+      "mistakes": [
+        "Mixing old and new vectors in one index.",
+        "Updating the query encoder without re-embedding the items."
+      ],
+      "reported": [
+        {
+          "company": "Snapchat",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-embeddings-positive-labels-and-retraining-in-a-recommendation-project"
+        },
+        {
+          "company": "Nike",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/write-pseudocode-for-embedding-creation-and-vector-search"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2003.11942",
+        "https://dl.acm.org/doi/10.1145/2959100.2959190",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/embeddings"
+      ]
+    },
+    {
+      "id": "embedding-service",
+      "tier": "senior",
+      "question": "Design an API service that returns text embeddings and classification labels, for both interactive requests and bulk uploads of up to 1,000 files. Cover batching, caching, storage, versioning and monitoring.",
+      "tests": "ML system design for an embedding service.",
+      "answer": "**Requirements to pin down first:** input types and sizes, interactive (single item, tens of milliseconds) vs batch (millions of documents) traffic, whether callers need raw vectors or only labels, model sizes, throughput and cost targets.\n\n**Design:**\n- **API:** `POST /embed` and `POST /classify` (or one endpoint with options) taking a list of items and an optional model version; return vectors, labels and the version. Batch jobs go through an asynchronous endpoint that accepts a file or a storage location and returns a job id.\n- **Shared work:** if the classifier runs on the embedding, compute the vector once and run the small classifier head on it; cache by a hash of the normalised input plus the model version, because repeated inputs are common.\n- **Dynamic batching:** accelerators want large batches, callers want low latency. Collect requests for a few milliseconds or until a batch size is reached, sort or bucket by length to reduce padding, and run separate queues for interactive and batch traffic so bulk jobs cannot starve interactive ones.\n- **Model serving:** an inference server (for example Triton or a vLLM-style server), quantised (float16 or int8) models, autoscaling on queue depth; truncate or chunk long inputs and say so in the response.\n- **Storage and search:** write vectors with their ids, version and metadata to a vector database or an ANN index (HNSW, IVF-PQ) with metadata filters; for bulk pipelines, write idempotently so retries do not duplicate rows.\n- **Versioning:** pin a model version per index; re-embedding the corpus is a background job, and indexes switch atomically (previous question).\n\n**Reliability and quality:** rate limits and quotas per tenant, retries with idempotency keys for uploads, timeouts and partial failure reporting for bulk requests, monitoring of latency percentiles, batch sizes, cache hit rate, GPU utilisation, embedding-norm and score distributions (to catch drift or a broken preprocessing step), and a golden set of inputs whose vectors and labels are checked on every deploy.\n\n**Trade-offs to discuss:** a bigger model's quality versus latency and cost; storing vectors (fast search, storage cost) versus recomputing; one shared encoder for many downstream heads versus task-specific models.",
+      "followUps": [
+        "How would you stop bulk jobs from slowing interactive requests?",
+        "What would you cache, and what is the cache key?",
+        "How do you test a new embedding model before switching?"
+      ],
+      "mistakes": [
+        "Running the encoder twice when the classifier could reuse the vector.",
+        "No model version stored with the vectors."
+      ],
+      "reported": [
+        {
+          "company": "Scale AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-embedding-and-classification-inference-api"
+        },
+        {
+          "company": "Scale AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-embedding-and-classification-api"
+        },
+        {
+          "company": "Scale AI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-pipeline-using-classification-and-embedding-services"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1702.08734",
+        "https://arxiv.org/abs/1603.09320",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/embeddings"
+      ]
+    }
+  ]
+}

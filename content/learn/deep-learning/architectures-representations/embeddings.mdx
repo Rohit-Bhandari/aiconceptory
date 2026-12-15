@@ -3,10 +3,111 @@ title: "Embeddings and representation learning"
 description: "Explain how embeddings turn things into vectors that capture meaning."
 id: "6-embeddings"
 number: "6.3"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 13
+minutes: 25
 difficulty: intermediate
 topics: ["What an embedding is","Learning embeddings from a task","Similarity and nearest neighbours","Uses beyond text"]
 ---
+
+Models need numbers, but much of the world comes as things: words, products, users, songs, images. An **embedding** turns each thing into a short list of numbers, a vector, placed so that things that behave alike end up close together. Embeddings are how search engines find documents that use different words, how recommenders find products you might like, and how every modern language model reads its input. They are also one of the most common interview topics: in 2026 Amazon asked candidates how embeddings evolved from early NLP to today's models, Meta and OpenAI had them code nearest-neighbour search, Reddit asked how to embed huge categorical features, and Snapchat asked what happens to embeddings when a model is retrained. By the end of this lesson you will be able to:
+
+- explain what an embedding is and why it beats one-hot encoding,
+- describe how a network learns an embedding from a task, and why the task decides what "similar" means,
+- find nearest neighbours, score an embedding and read similarity scores correctly,
+- choose a dimension and handle huge vocabularies, new items and retraining.
+
+## What an embedding is
+
+Take a feature with many possible values, such as a product id among 1 million products. **One-hot encoding** gives each product its own column: a vector of 1 million zeros with a single 1. That vector is huge, mostly zeros, and says nothing about which products are alike: every pair of one-hot vectors is equally far apart.
+
+An **embedding** instead gives each product a dense vector of d numbers, say d = 64, and learns those numbers during training. Products that play similar roles in the data end up with similar vectors. In code it is an **embedding table**: a matrix with one row per id. Looking up id 3 returns row 3, which is exactly what multiplying a one-hot vector by the matrix would give, without building the one-hot vector. Two consequences:
+
+- **It is cheap.** A lookup reads one row. During training only the rows that were looked up receive a gradient, so a table with millions of rows trains quickly (and can use sparse updates).
+- **It has many parameters.** A table of 1 million ids × 64 numbers holds 64 million weights. Large recommender and language models keep their biggest tables split across several machines.
+
+For inputs that are not ids, such as images, sounds or whole sentences, the embedding is computed by a network instead of looked up: the output of one of its last layers, before the task-specific head.
+
+<Mermaid chart={`flowchart LR
+  A["product id 42"] --> T["embedding table<br/>(1 row per id)"] --> V1["64 numbers"]
+  B["image"] --> C["CNN layers"] --> V2["32 numbers"]
+  V1 --> M["rest of the model<br/>(task head)"]
+  V2 --> M
+  V1 -.-> S["nearest-neighbour<br/>search"]
+  V2 -.-> S`} />
+
+## Learning embeddings from a task
+
+An embedding is not designed by hand: it is whatever numbers help the network do its job. Train a network to name the clothing in an image, and the layer before the classifier must place shirts near shirts and shoes near shoes, because that is what the next layer needs. The task can be:
+
+- **supervised classification:** take the layer before the output (as in the notebook);
+- **predicting context:** word2vec learns a word's vector by predicting the words around it (Module 7 covers it and its successors);
+- **predicting interactions:** a recommender learns user and item vectors whose dot product predicts clicks or ratings (lesson 4.4);
+- **pulling matching pairs together:** contrastive learning, the next lesson, which is how most modern image and text embedding models are trained;
+- **reconstructing the input:** autoencoders (lesson 6.5).
+
+The Google Machine Learning Crash Course builds a small word2vec network and shows that its embedding is just the weights of one layer:
+
+<VideoEmbed id="my5wFNQpFO0" title="Machine Learning Crash Course: Embeddings" credit="Google for Developers" start={3} end={150} />
+
+Because the embedding serves the task, **"similar" means whatever the task rewarded**. In the notebook, a CNN trained on centred clothing images gives a good embedding for centred queries: on 1,000 test queries, precision@5 (the share of the 5 nearest neighbours with the query's class) is 0.857, against 0.801 for raw pixels. Move each query 3 pixels to the right and its neighbours fall apart: 0.457, barely better than pixels at 0.412, because nothing in training said that a shifted shoe is still a shoe. Train the same network on randomly shifted images and shifted queries work again (0.727). If you want an embedding to ignore something (position, lighting, wording, language), the training data or task must show it that this thing does not matter.
+
+You rarely train from scratch. **Pretrained** embedding models (image models trained on ImageNet or with contrastive learning, sentence-embedding models, LLM embedding endpoints) work well for general similarity. **Fine-tune** one, or train your own, when your notion of similar is specific: two legal clauses that mean the same thing, two products that are substitutes, two users with the same taste.
+
+## Similarity and nearest neighbours
+
+Once everything has a vector, "find similar items" becomes "find the nearest vectors". The usual score is **cosine similarity**, the dot product of the two vectors after scaling each to length 1 (lesson 1.1 covers it and its relation to the dot product and Euclidean distance). For a few hundred thousand items, compare the query with every item: one matrix multiplication, then keep the top k. For millions or billions, use an **approximate nearest-neighbour** (ANN) index such as HNSW or IVF with product quantization, which trades a little recall for a large speed-up (lessons 12.5 and 23.7).
+
+Try it on real embeddings from the notebook:
+
+<EmbeddingSearch />
+
+**Scoring an embedding.** If you have labels, use them: **precision@k** is the share of the k nearest neighbours that have the query's label, averaged over many queries; recall@k and mean average precision (MAP@k) work the same way for retrieval with known relevant items. Without labels, check neighbours by eye for a sample of queries, and measure what matters in the end: the accuracy of a downstream model, or click-through on recommendations.
+
+**Reading similarity scores.** A cosine similarity means little on its own. In the notebook, two *random* test images have an average cosine of 0.71: the embeddings all point roughly the same way (they are **anisotropic**), which is common in trained networks and in sentence embeddings. Subtracting the average vector (**centering**) brings the random-pair average to 0.00, and here precision@5 stays at 0.844: centering changes the scale of the scores far more than their order. So:
+
+- compare a score with the scores of unrelated pairs before calling it "similar";
+- pick thresholds (for example "duplicates above 0.92") on labelled pairs, separately for each model;
+- never compare scores from two different models, or two versions of one model.
+
+## Uses beyond text
+
+Embeddings work for anything you can collect enough examples of:
+
+- **Recommendations and search:** YouTube, Pinterest and Spotify retrieve candidates by nearest-neighbour search over user, item and query embeddings, then rank a few hundred of them with a heavier model (lesson 4.4).
+- **Categorical features in tabular models:** an embedding per store, city or product category, learned with the rest of the network, often beats one-hot encoding when a feature has thousands of values. Guo and Berkhahn (2016) came third in Kaggle's Rossmann sales competition with these **entity embeddings**, and their learned vectors for German states roughly reproduced the map.
+- **Images, audio and video:** visual search, near-duplicate and copyright detection, face recognition.
+- **Graphs:** node embeddings for fraud detection or "people you may know".
+- **Clustering, anomaly detection and features for other models:** an embedding is a compact, information-rich input.
+
+### Practical choices
+
+- **Dimension.** Bigger stores more, with diminishing returns and higher memory and search cost. In the notebook, precision@5 is 0.580 with 2 numbers, 0.798 with 8, 0.844 with 32 and 0.855 with 128. Rules of thumb such as "about the fourth root of the number of categories" (Google's TensorFlow guide) are only starting points: tune the dimension like any hyperparameter. Text-embedding models use a few hundred to a few thousand numbers.
+- **Huge or growing vocabularies.** Keep a row only for ids seen often enough and send the rest to a shared "unknown" row, or **hash** ids into a fixed number of rows (collisions cost a little accuracy). For brand-new items with no history, compute the embedding from their content (title, image, category) instead of looking it up, which is the cold-start fix of two-tower recommenders.
+- **Retraining changes the space.** Each training run puts the vectors in a different, arbitrary orientation, so a new model's vectors cannot be compared with the old ones. Re-embed every item with the new model, rebuild the index, and switch queries and index at the same time.
+
+## Notebook
+
+The notebook builds each idea with Fashion-MNIST, in about 4 minutes on a CPU:
+
+- An `nn.Embedding` lookup equals one-hot times the weight matrix, and only the looked-up rows get a gradient.
+- A small CNN learns a 32-number embedding while classifying clothes (test accuracy 0.876). Its precision@5 is 0.844, against 0.780 for raw pixels and 0.720 for the same network before training.
+- On 1,000 queries moved 3 pixels, precision@5 falls to 0.412 with pixels and 0.457 with the embedding, but is still 0.727 when the network was trained on shifted images.
+- Random pairs have an average cosine of 0.71, and 0.00 after centering; the class averages show which garments the embedding confuses.
+- Dimension 2, 8, 32 and 128, including a plot of the 2-number embedding.
+
+<OpenInColab notebook="notebooks/architectures-representations/embeddings.ipynb" />
+
+### Common mistakes
+
+- Treating a similarity score as a probability, or using one fixed threshold for every model.
+- Mixing vectors from two model versions in one index after retraining.
+- Using one-hot encoding for a feature with hundreds of thousands of values, or an embedding for a feature with 3 values.
+- Expecting an embedding to ignore a nuisance (position, lighting, phrasing) that its training never showed it.
+- Judging an embedding only by a 2-D plot: t-SNE and UMAP pictures can look clustered when neighbours are poor, and the reverse.
+- Forgetting to normalise vectors before using the dot product as cosine similarity.
+
+## Interview questions
+
+<InterviewQA lesson="6-embeddings" />

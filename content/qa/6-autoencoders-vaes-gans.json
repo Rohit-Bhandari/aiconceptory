@@ -1,0 +1,368 @@
+{
+  "lesson": "6-autoencoders-vaes-gans",
+  "researched": "2026-12-15",
+  "questions": [
+    {
+      "id": "autoencoder-basics",
+      "tier": "must",
+      "question": "What does an autoencoder learn, and what stops it from learning the identity function? How does it relate to PCA, and why can't a plain autoencoder generate new data?",
+      "tests": "Bottlenecks, denoising, the link to PCA and the limits of autoencoders for generation.",
+      "answer": "An **autoencoder** is an encoder that compresses the input x into a short **code** z and a decoder that rebuilds x̂ from z, trained to make x̂ close to x (mean squared error, or binary cross-entropy for values in 0 to 1). The code is the **bottleneck**.\n\n**What it learns:** the few directions (or curved coordinates) along which the data actually varies. Real data lies near a low-dimensional surface in input space (a \"manifold\"): 784-pixel clothing images vary mainly in shape, size and pattern, not independently in every pixel. With a 2-number code, the lesson's notebook still rebuilds recognisable, if blurry, clothes.\n\n**What stops it from learning the identity:**\n- an **undercomplete** code, smaller than the input (the usual choice);\n- a **denoising** objective: corrupt the input (noise, masked pixels) and ask for the clean original, so copying is not enough (Vincent and colleagues, 2008);\n- **sparsity** or other penalties on the code, for overcomplete codes;\n- limited capacity and early stopping. A very powerful encoder and decoder can still memorise: a bottleneck alone does not guarantee useful features.\n\n**Relation to PCA:** a linear autoencoder (no activations) trained with mean squared error learns the same subspace as the top principal components (not necessarily the same orthogonal axes). Non-linear layers let it follow curved structure, which PCA cannot, at the cost of more data, training and tuning; PCA is closed-form, fast and interpretable. In high dimensions with little data, PCA is often the safer first step.\n\n**Uses:** compression and dimensionality reduction, denoising, anomaly detection (high reconstruction error flags unusual inputs, lesson 4.3), pretraining encoders without labels (masked autoencoders for images), and the latent space of latent diffusion models.\n\n**Why it is not a generator:** nothing shapes the distribution of codes. In the notebook the codes spread over tens of units, centred far from 0, so random codes decode to a narrow mix of items and blends (the judge's class spread 0.62, against 1.00 for real images).",
+      "followUps": [
+        "What does a denoising autoencoder learn that a plain one does not?",
+        "When would you choose PCA over an autoencoder?",
+        "How would you use an autoencoder for anomaly detection?"
+      ],
+      "mistakes": [
+        "Claiming any autoencoder learns useful features just because it has a bottleneck.",
+        "Generating by decoding random codes from a plain autoencoder."
+      ],
+      "reported": [
+        {
+          "company": "C3 AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/compare-pca-and-autoencoders-under-the-curse-of-dimensionality"
+        }
+      ],
+      "sources": [
+        "https://www.cs.toronto.edu/~larocheh/publications/icml-2008-denoising-autoencoders.pdf",
+        "https://www.deeplearningbook.org/contents/autoencoders.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/autoencoders-vaes-gans"
+      ]
+    },
+    {
+      "id": "vae-vs-autoencoder",
+      "tier": "must",
+      "question": "What is the conceptual difference between a standard autoencoder and a variational autoencoder, and why can you sample new data from a VAE but not from an autoencoder?",
+      "tests": "The role of the encoder distribution and the KL prior in making a latent space usable.",
+      "answer": "A plain autoencoder maps each input to **one point**, and the loss only cares about reconstruction, so codes end up wherever is convenient: spread out, with gaps, and no known distribution to sample from.\n\nA **variational autoencoder** changes two things:\n1. **The encoder outputs a distribution** q(z | x) = N(μ(x), σ²(x)) for each input, and the decoder is trained on a random sample from it. Codes near μ must all decode to something like x, so the latent space becomes **smooth**: nearby points decode to similar outputs.\n2. **A KL divergence term** pulls every q(z | x) towards a fixed prior p(z) = N(0, I). The codes of all inputs then overlap in one compact cloud around 0, with no large gaps.\n\n**Why you can sample from a VAE:** after training, the decoder has learned to handle codes from N(0, I), so drawing z from N(0, I) and decoding gives new, plausible data. In the lesson's notebook, random codes decoded by the VAE get a class spread of 0.94 from the judge, against 0.62 for the plain autoencoder with the same layers; the VAE's codes have a standard deviation of about 1.5, the autoencoder's about 14.\n\n**Probabilistic view:** the VAE is a latent-variable model p(x) = ∫ p(x | z) p(z) dz. The decoder is p(x | z), the encoder an approximate posterior q(z | x), and training maximises the **evidence lower bound (ELBO)** on log p(x) (next question).\n\n**Costs:** reconstructions are a little worse (the notebook: loss 261 against 258) and samples are blurrier than GAN or diffusion samples. Benefits: an encoder, a smooth and interpolatable latent space, stable training and an approximate likelihood.",
+      "followUps": [
+        "What would happen with the KL term but a deterministic encoder?",
+        "Why is a smooth latent space useful for interpolation?",
+        "What does the decoder model in probabilistic terms?"
+      ],
+      "mistakes": [
+        "Saying a VAE just adds noise to the code.",
+        "Forgetting that the prior is what makes sampling possible."
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-vaes-elbo-kl-and-reparameterization"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1312.6114",
+        "https://arxiv.org/abs/1606.05908",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/autoencoders-vaes-gans"
+      ]
+    },
+    {
+      "id": "vae-elbo-reparameterization",
+      "tier": "must",
+      "question": "Write the VAE loss and explain where it comes from (the ELBO). Derive the KL term for a Gaussian encoder and a standard normal prior, and implement the reparameterization trick in PyTorch.",
+      "tests": "The ELBO, the closed-form KL and why sampling needs the reparameterization trick.",
+      "answer": "**The ELBO.** For any encoder distribution q(z | x):\n\nlog p(x) ≥ E over z ~ q(z|x) of [log p(x | z)] − KL( q(z | x) ‖ p(z) )\n\nThe first term is the expected reconstruction log-likelihood; the second keeps q close to the prior N(0, I). The VAE maximises this bound, so its loss is **reconstruction loss + KL** (with weight β = 1; β-VAEs change it). For a Gaussian q and a standard normal prior the KL has a closed form, summed over the latent dimensions:\n\n**KL = −½ Σ (1 + log σ² − μ² − σ²)**\n\n**The reparameterization trick.** Sampling z ~ N(μ, σ²) is not differentiable with respect to μ and σ. Write the sample as **z = μ + σ · ε** with ε ~ N(0, I): the randomness is in ε, which needs no gradient, and z is a smooth function of μ and σ, so backpropagation reaches the encoder. Predicting log σ² instead of σ keeps σ positive and the training stable.\n\n```python\nimport torch\nfrom torch import nn\nimport torch.nn.functional as F\n\nclass VAE(nn.Module):\n    def __init__(self, d_in=784, d_hidden=256, d_latent=2):\n        super().__init__()\n        self.enc = nn.Sequential(nn.Linear(d_in, d_hidden), nn.ReLU(), nn.Linear(d_hidden, 2 * d_latent))\n        self.dec = nn.Sequential(nn.Linear(d_latent, d_hidden), nn.ReLU(), nn.Linear(d_hidden, d_in))\n\n    def forward(self, x):\n        mu, logvar = self.enc(x).chunk(2, dim=1)\n        z = mu + torch.exp(0.5 * logvar) * torch.randn_like(mu)    # reparameterization\n        return self.dec(z), mu, logvar                              # decoder returns logits\n\ndef vae_loss(x, logits, mu, logvar, beta=1.0):\n    recon = F.binary_cross_entropy_with_logits(logits, x, reduction=\"sum\") / len(x)   # per image\n    kl = (-0.5 * (1 + logvar - mu ** 2 - logvar.exp()).sum(dim=1)).mean()             # per image\n    return recon + beta * kl, recon, kl\n\ntorch.manual_seed(0)\nmodel = VAE()\nx = torch.rand(32, 784)\nlogits, mu, logvar = model(x)\nloss, recon, kl = vae_loss(x, logits, mu, logvar)\nloss.backward()\nprint(round(recon.item(), 1), round(kl.item(), 4), model.enc[0].weight.grad.abs().sum() > 0)\n```\n\nThe closed-form KL agrees with `torch.distributions.kl_divergence(Normal(mu, sigma), Normal(0, 1))` summed over the latent dimensions.\n\n**Details that go wrong:** summing the reconstruction loss over pixels but averaging the KL over latent dimensions (the KL is then negligible); a sign error in the KL; sampling with `torch.normal(mu, sigma)` (no gradient path to mu and sigma, the trick is lost); feeding sigmoid outputs to a BCE that expects logits; forgetting that at test time you decode μ (or sample z ~ N(0, I) to generate).",
+      "followUps": [
+        "Why does the encoder predict log σ² rather than σ?",
+        "What changes at test time?",
+        "How would you check the closed-form KL numerically?"
+      ],
+      "mistakes": [
+        "A sign error in the KL term.",
+        "Sampling with torch.normal(mu, sigma), which blocks the gradient."
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-vaes-elbo-kl-and-reparameterization"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1312.6114",
+        "https://arxiv.org/abs/1606.05908",
+        "https://docs.pytorch.org/docs/stable/distributions.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/autoencoders-vaes-gans"
+      ]
+    },
+    {
+      "id": "gan-training",
+      "tier": "must",
+      "question": "How does a GAN work? Write the generator and discriminator losses, the training loop, and explain the non-saturating generator loss.",
+      "tests": "The adversarial game, alternating updates and the standard practical loss.",
+      "answer": "A **GAN** has two networks: a **generator** G that maps noise z ~ N(0, I) to a sample G(z), and a **discriminator** D that outputs the probability that its input is real. The original objective (Goodfellow and colleagues, 2014) is a two-player minimax game:\n\n**min over G, max over D of  E_x[log D(x)] + E_z[log(1 − D(G(z)))]**\n\n**Training alternates:**\n1. **Discriminator step:** a batch of real data (label 1) and a batch of generated data (label 0, with G's output detached), binary cross-entropy, update D.\n2. **Generator step:** generate a fresh batch, pass it through D, and update G to make D call it real. In practice G minimises **−log D(G(z))** (the non-saturating loss: binary cross-entropy with label 1) instead of log(1 − D(G(z))), which is almost flat when D confidently rejects G's samples early in training.\n\n```python\nimport torch\nfrom torch import nn\nimport torch.nn.functional as F\n\ndef mlp(n_in, n_out):\n    return nn.Sequential(nn.Linear(n_in, 128), nn.ReLU(), nn.Linear(128, 128), nn.ReLU(), nn.Linear(128, n_out))\n\ntorch.manual_seed(0)\nG, D = mlp(2, 2), mlp(2, 1)                    # D outputs a logit\nopt_g = torch.optim.Adam(G.parameters(), lr=1e-3, betas=(0.5, 0.999))\nopt_d = torch.optim.Adam(D.parameters(), lr=1e-3, betas=(0.5, 0.999))\nreal_data = lambda n: torch.randn(n, 2) * 0.1 + torch.tensor([2.0, 0.0])\n\nfor step in range(500):\n    real, fake = real_data(128), G(torch.randn(128, 2))\n    loss_d = (F.binary_cross_entropy_with_logits(D(real), torch.ones(128, 1))\n              + F.binary_cross_entropy_with_logits(D(fake.detach()), torch.zeros(128, 1)))\n    opt_d.zero_grad(); loss_d.backward(); opt_d.step()\n    loss_g = F.binary_cross_entropy_with_logits(D(G(torch.randn(128, 2))), torch.ones(128, 1))   # non-saturating\n    opt_g.zero_grad(); loss_g.backward(); opt_g.step()\n\nwith torch.no_grad():\n    print(G(torch.randn(1000, 2)).mean(0))     # close to the real mean (2, 0)\n```\n\n**Theory in one line:** for a fixed G, the best discriminator is D*(x) = p_data(x) / (p_data(x) + p_G(x)), and with it the generator's objective becomes 2 · JS(p_data ‖ p_G) − log 4, minimised when the generated distribution equals the data distribution.\n\n**Strengths:** sharp samples, generation in one forward pass (fast), flexible architectures (DCGAN, StyleGAN). **Weaknesses:** unstable training, mode collapse, no encoder or likelihood, and losses that do not show progress, so you watch samples and FID instead. Practical tips: Adam with β₁ = 0.5, `detach()` the fake batch in the discriminator step, normalisation in D (spectral norm), and balanced learning rates.",
+      "followUps": [
+        "What is the optimal discriminator for a fixed generator?",
+        "Why detach the fake batch in the discriminator step?",
+        "Why do GAN loss curves not show progress the way normal losses do?"
+      ],
+      "mistakes": [
+        "Updating the generator through the discriminator step's graph.",
+        "Using the saturating loss log(1 − D(G(z))) for the generator."
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-llm-fine-tuning-and-generative-models"
+        },
+        {
+          "company": "Snap",
+          "year": 2026,
+          "source": "https://dataford.io/interview-guides/snap/machine-learning-engineer"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1406.2661",
+        "https://arxiv.org/abs/1511.06434",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/autoencoders-vaes-gans"
+      ]
+    },
+    {
+      "id": "mode-collapse",
+      "tier": "often",
+      "question": "What is mode collapse in GANs, why is GAN training unstable, and how do you detect and mitigate these problems?",
+      "tests": "Failure modes of adversarial training and their fixes.",
+      "answer": "**Mode collapse:** the generator produces only a few kinds of output, covering part of the data distribution. It found samples that fool the current discriminator, and the minimax game gives it no reward for covering the rest. Partial collapse (missing some classes or styles) is more common than total collapse to one output.\n\nIn the lesson's notebook, on a ring of 8 clusters, 3 of 4 GAN runs covered all 8 clusters, while one ended with only 6, having lost clusters it covered earlier in training. The discriminator then learns to reject the over-produced modes, the generator jumps to others, and the two can chase each other around instead of converging.\n\n**Why GAN training is unstable in general:**\n- it is a game, not a minimisation: simultaneous gradient steps can circle around the equilibrium;\n- when real and generated distributions barely overlap (likely in high dimensions), a perfect discriminator exists and its gradients carry little information (the Jensen-Shannon divergence is constant);\n- the losses do not track quality, so problems are seen late.\n\n**Fixes:**\n- **Losses:** the non-saturating generator loss; **Wasserstein GAN** with a gradient penalty (WGAN-GP), whose critic gives useful gradients even when distributions do not overlap and whose loss correlates with quality; hinge loss.\n- **Regularising D:** spectral normalisation, gradient penalties (R1), label smoothing, instance noise, data augmentation for D (DiffAugment, ADA) with little data.\n- **Architecture and optimisation:** DCGAN guidelines, two time-scale learning rates (TTUR), Adam with β₁ = 0 or 0.5, exponential moving average of G's weights, progressive growing or StyleGAN's design.\n- **Diversity incentives:** minibatch discrimination (D sees statistics of a whole batch, so a collapsed batch is easy to spot), unrolled GANs, mode-seeking regularisers.\n- **Detect it:** sample grids at fixed noise vectors over training, class histograms from a pretrained classifier, FID and recall (coverage) metrics, the number of modes covered on synthetic data.\n\nDiffusion models avoid the adversarial game altogether, one reason they replaced GANs for most image generation.",
+      "followUps": [
+        "How does minibatch discrimination help?",
+        "Why does the Wasserstein loss help when distributions do not overlap?",
+        "How would you measure mode coverage on images?"
+      ],
+      "mistakes": [
+        "Judging a GAN by its loss curves.",
+        "Confusing mode collapse with overfitting."
+      ],
+      "reported": [
+        {
+          "company": "Snap",
+          "year": 2026,
+          "source": "https://dataford.io/interview-guides/snap/machine-learning-engineer"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1704.00028",
+        "https://arxiv.org/abs/1802.05957",
+        "https://arxiv.org/abs/1812.04948",
+        "https://arxiv.org/abs/1904.06991",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/autoencoders-vaes-gans"
+      ]
+    },
+    {
+      "id": "diffusion-forward-reverse",
+      "tier": "often",
+      "question": "Explain the forward and reverse processes of a diffusion model: how noise is added, what the network learns to predict, how training works and how sampling works.",
+      "tests": "DDPM's noising schedule, noise-prediction objective and iterative sampling.",
+      "answer": "**Forward process (fixed):** start from a data sample x₀ and add a little Gaussian noise at each of T steps (often 1,000), with a **noise schedule** β₁ … β_T. After T steps nothing of the data is left: x_T is pure noise. Because Gaussian noise adds up, any step has a closed form:\n\n**x_t = √ᾱ_t · x₀ + √(1 − ᾱ_t) · ε**, with ε ~ N(0, I) and ᾱ_t = Π (1 − β_s) for s ≤ t,\n\nso training can jump straight to a random step without simulating the chain.\n\n**Reverse process (learned):** a network ε_θ(x_t, t), usually a U-Net or a transformer, conditioned on the step t, predicts the noise ε that was added. **Training** is a plain regression: pick x₀, a random t and noise ε, form x_t, minimise ‖ε − ε_θ(x_t, t)‖². No adversary and no collapse-prone game.\n\n```python\nimport torch\n\nT = 1000\nbetas = torch.linspace(1e-4, 0.02, T)              # the DDPM schedule\nalpha_bar = torch.cumprod(1 - betas, dim=0)\n\ndef q_sample(x0, t, noise):\n    a = alpha_bar[t].view(-1, *([1] * (x0.dim() - 1)))\n    return a.sqrt() * x0 + (1 - a).sqrt() * noise\n\ntorch.manual_seed(0)\nx0 = torch.full((20000, 1), 3.0)                   # a constant \"image\"\nxt = q_sample(x0, torch.full((20000,), 999), torch.randn(20000, 1))\nprint(round(alpha_bar[-1].item(), 5), round(xt.mean().item(), 3), round(xt.std().item(), 3))\n# almost no signal left: mean near 0, standard deviation near 1\n```\n\n**Sampling:** start from x_T ~ N(0, I) and step back T times: estimate the noise, remove the right fraction of it, and (in DDPM) add back a small amount of fresh noise:\nx_(t−1) = (x_t − β_t / √(1 − ᾱ_t) · ε_θ(x_t, t)) / √(1 − β_t) + σ_t · z.\nEach step is a small, easy denoising problem, which is why the result is detailed and diverse.\n\n**Latent representations:** large models run the whole process in the latent space of an autoencoder (latent diffusion, as in Stable Diffusion), which is far cheaper than pixel space. **Conditioning** on text or other inputs enters through cross-attention, and classifier-free guidance strengthens it.\n\n**Costs:** sampling needs one network call per step; DDIM samplers and distillation cut 1,000 steps to tens or a few. In the lesson's notebook a small diffusion model covers all 8 clusters of a 2-D ring with 89% of its samples on a cluster, but needs 200 network calls per sample against a GAN's 1.",
+      "followUps": [
+        "Why can training jump straight to any step t?",
+        "Why predict the noise rather than the clean image?",
+        "What does the noise schedule control?"
+      ],
+      "mistakes": [
+        "Saying the network denoises in one step.",
+        "Forgetting to condition the network on the step t."
+      ],
+      "reported": [
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-the-forward-and-reverse-processes-of-diffusion-models"
+        },
+        {
+          "company": "Wells Fargo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/research-deep-dive-model-details-coding-habits-and-diffusion-architecture"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2006.11239",
+        "https://arxiv.org/abs/2102.09672",
+        "https://lilianweng.github.io/posts/2021-07-11-diffusion-models/",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/autoencoders-vaes-gans"
+      ]
+    },
+    {
+      "id": "compare-generative-models",
+      "tier": "often",
+      "question": "Compare VAEs, GANs, diffusion models and autoregressive models: sample quality, diversity, sampling speed, training stability, likelihood and typical uses. How would you choose one for a product?",
+      "tests": "Trade-offs between the main generative model families.",
+      "answer": "| | VAE | GAN | Diffusion | Autoregressive |\n|---|---|---|---|---|\n| Idea | encode to a distribution, decode samples from N(0, I) | generator against discriminator | learn to remove noise step by step | predict the next token or patch |\n| Sample quality | blurry | sharp | sharp, state of the art | sharp (images as tokens) |\n| Diversity, coverage | good | mode collapse risk | very good | very good |\n| Sampling speed | one pass | one pass | tens to 1,000 passes | one pass per token: slow for long outputs |\n| Training | stable | unstable | stable (regression loss) | stable (cross-entropy) |\n| Likelihood | lower bound (ELBO) | none | lower bound | exact |\n| Encoder | yes | no | no (noise inversion is possible) | no |\n\n**Typical uses today:**\n- **Diffusion** (and its relative, flow matching) generates most images, video and audio (Stable Diffusion, Imagen, Sora-style video models).\n- **Autoregressive transformers** dominate text, and also generate images and audio as token sequences; multimodal LLMs mix both families.\n- **GANs** remain where speed matters: real-time super-resolution, image-to-image translation, and as an adversarial loss that sharpens other models' outputs (including the decoders of latent diffusion autoencoders).\n- **VAEs** live on inside other systems: the autoencoder of latent diffusion is a VAE, and VQ-VAEs turn images and audio into tokens for autoregressive models.\n\n**How to choose in an interview:** ask what matters: fidelity, diversity, latency per sample, controllability (conditioning, editing), the need for an encoder or likelihood (anomaly detection, compression), training stability and compute. Then justify: \"for text-to-image at high quality with a latency budget of seconds, latent diffusion with a few-step sampler; for real-time on-device enhancement, a GAN\".",
+      "followUps": [
+        "Why did diffusion replace GANs for most image generation?",
+        "Where are GANs still the better choice?",
+        "How do VAEs live on inside diffusion and autoregressive systems?"
+      ],
+      "mistakes": [
+        "Declaring one family best for every use.",
+        "Ignoring sampling latency."
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-llm-fine-tuning-and-generative-models"
+        },
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-image-and-multimodal-generation-systems"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2006.11239",
+        "https://arxiv.org/abs/1406.2661",
+        "https://arxiv.org/abs/1312.6114",
+        "https://arxiv.org/abs/2112.10752",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/autoencoders-vaes-gans"
+      ]
+    },
+    {
+      "id": "vae-blurry-collapse",
+      "tier": "often",
+      "question": "Why are VAE samples often blurry? What is posterior collapse, how do you detect it and how do you prevent it? What does β change?",
+      "tests": "VAE failure modes and the β trade-off.",
+      "answer": "**Why VAE samples are blurry:**\n- **The likelihood is pixel-wise.** A Gaussian (mean squared error) or Bernoulli (cross-entropy) decoder scores each pixel independently. When several sharp images are plausible for one code, the loss is minimised by their **average**, and averages of sharp images are blurry.\n- **Noisy codes.** During training each image is decoded from a random z near μ, and the KL term makes the distributions of different images overlap, so each code must serve several images: again an average.\n- **A small latent space** (2 numbers in the lesson's notebook) cannot store fine detail.\n\n**Fixes:** more latent dimensions; better likelihoods (perceptual or adversarial losses, as in VQGAN); hierarchical VAEs (NVAE, VDVAE); or discrete codes (VQ-VAE) with a strong prior over them.\n\n**Posterior collapse:** with a very powerful decoder (an autoregressive one, for text or images), the decoder can model the data without using z. The cheapest way to reduce the loss is then to set q(z | x) = p(z) for every x, so the KL is 0 and z carries no information. Signs: KL per dimension near 0 throughout training, and reconstructions that ignore the input. Remedies:\n- **KL annealing:** start with β = 0 and raise it gradually, so the model learns to use z before the KL penalty bites (Bowman and colleagues, 2016);\n- **free bits:** do not penalise the first few nats of KL per dimension (Kingma and colleagues, 2016);\n- weaken the decoder (word dropout for text), or use skip connections from z to every decoder layer.\n\n**The β trade-off.** β-VAE (Higgins and colleagues, 2017) uses β > 1 to push for a tidier, sometimes disentangled latent space, at the cost of reconstructions; β < 1 does the reverse. In the notebook's 2-number model, β mostly changes the shape of the cloud of codes: standard deviation about 2.1 at β = 0.25 and 1.1 at β = 4, with reconstruction loss between 261 and 264 and random samples more recognisable as β grows.",
+      "followUps": [
+        "How does KL annealing work?",
+        "Why are autoregressive decoders prone to posterior collapse?",
+        "How do VQ-VAEs avoid blurriness?"
+      ],
+      "mistakes": [
+        "Blaming blurriness only on the small latent size.",
+        "Reading a near-zero KL as a well-trained model."
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-vaes-elbo-kl-and-reparameterization"
+        }
+      ],
+      "sources": [
+        "https://openreview.net/forum?id=Sy2fzU9gl",
+        "https://arxiv.org/abs/1511.06349",
+        "https://arxiv.org/abs/1606.04934",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/autoencoders-vaes-gans"
+      ]
+    },
+    {
+      "id": "evaluate-generative",
+      "tier": "often",
+      "question": "How do you evaluate a generative image model? Explain FID and the Inception score and their pitfalls, and what else you would measure.",
+      "tests": "Automatic metrics for quality and diversity, their limits, and human evaluation.",
+      "answer": "Generative models have no single right output, so evaluation combines several measures:\n\n- **Fréchet Inception Distance (FID):** embed real and generated images with a pretrained Inception network, fit a Gaussian to each set of embeddings, and compute the Fréchet distance between the two Gaussians (means and covariances). Lower is better; it captures both quality and diversity. Pitfalls: biased by the number of samples (compare at the same count, often 50,000), depends on the reference set and on image preprocessing (resizing, compression), and Inception features reflect ImageNet, not your domain.\n- **Inception score (IS):** high when the classifier is confident on each sample (quality) and its predictions cover many classes (diversity); ignores the real data entirely and is easily gamed. The lesson's notebook uses a miniature version: a small classifier's confidence and class spread, and shows its weakness: random noise scores a confidence of 0.74.\n- **Precision and recall for generative models:** precision is the share of generated samples that fall near real data (quality), recall the share of real data near generated samples (coverage); they separate mode collapse from low quality, which FID mixes.\n- **Conditional models:** CLIPScore or similar for text-image alignment, accuracy of a classifier on class-conditional samples, VQA-based checks of prompt following.\n- **Human evaluation:** side-by-side preference tests on fixed prompts, rated for quality, prompt adherence and safety, the final judge for product decisions.\n- **Likelihood** (bits per dimension) for models that provide it (VAEs, autoregressive, diffusion bounds); good likelihood does not guarantee good samples.\n- **Memorisation and safety:** nearest-neighbour checks of samples against training data, and filters for unsafe or copyrighted output.\n\nFor a product, track a few automatic metrics on a fixed prompt set across versions, plus regular human evaluations, and report diversity explicitly, since FID alone can hide mode collapse.",
+      "followUps": [
+        "Why does FID depend on the number of samples?",
+        "How do precision and recall separate quality from coverage?",
+        "How would you check that a model does not memorise training images?"
+      ],
+      "mistakes": [
+        "Comparing FID across different sample counts or reference sets.",
+        "Relying on one metric that hides mode collapse."
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-image-and-multimodal-generation-systems"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1706.08500",
+        "https://arxiv.org/abs/1606.03498",
+        "https://arxiv.org/abs/1904.06991",
+        "https://arxiv.org/abs/2104.08718",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/autoencoders-vaes-gans"
+      ]
+    },
+    {
+      "id": "latent-diffusion-guidance",
+      "tier": "senior",
+      "question": "Why does Stable Diffusion run diffusion in a latent space, and what role does the autoencoder play? How is the model conditioned on text, and how does classifier-free guidance work?",
+      "tests": "Latent diffusion architecture, cross-attention conditioning and guidance.",
+      "answer": "**Latent diffusion** (Rombach and colleagues, 2022, the basis of Stable Diffusion) splits image generation in two:\n\n1. **An autoencoder** (a KL-regularised VAE, trained with perceptual and adversarial losses so it is sharp) compresses a 512 × 512 × 3 image into a 64 × 64 × 4 latent, 48 times fewer numbers, keeping the perceptually important content.\n2. **A diffusion model** (a U-Net or a transformer, as in DiT) learns to generate those latents by denoising. After sampling, the VAE's decoder turns the latent back into an image.\n\n**Why:** pixel-space diffusion spends most of its compute on imperceptible detail. In latent space each denoising step is much cheaper, so training and sampling cost far less at the same quality, and higher resolutions become practical. The autoencoder is trained once and reused.\n\n**Conditioning:** a text encoder (CLIP's text encoder, or T5) turns the prompt into a sequence of embeddings; the denoiser attends to them through **cross-attention** at each step. Other conditions (depth maps, poses, sketches) are added through extra inputs (ControlNet-style).\n\n**Classifier-free guidance (CFG):** train one network both with the condition and without it (dropping the prompt for about 10% of training examples). At sampling time, run both and extrapolate:\n\n**ε̂ = ε_uncond + w · (ε_cond − ε_uncond)**, with a guidance scale w around 5 to 10.\n\nLarger w follows the prompt more closely and looks more polished, but reduces diversity and can oversaturate; it doubles the cost per step unless distilled. It replaced classifier guidance, which needed a separate classifier trained on noisy images.\n\n**Architecture questions to expect:** what the U-Net's skip connections and attention blocks do, how the timestep is embedded (sinusoidal embedding added to the blocks), why noise prediction (or v-prediction) is used, and how video models extend this with temporal attention or space-time patches.",
+      "followUps": [
+        "What happens to samples as the guidance scale grows?",
+        "Why must the autoencoder be trained with perceptual and adversarial losses?",
+        "How is the timestep given to the denoising network?"
+      ],
+      "mistakes": [
+        "Thinking the VAE only compresses the final image.",
+        "Forgetting that guidance needs a conditional and an unconditional prediction."
+      ],
+      "reported": [
+        {
+          "company": "Wells Fargo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/research-deep-dive-model-details-coding-habits-and-diffusion-architecture"
+        },
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-the-forward-and-reverse-processes-of-diffusion-models"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2112.10752",
+        "https://arxiv.org/abs/2207.12598",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/autoencoders-vaes-gans"
+      ]
+    },
+    {
+      "id": "gan-objective-math",
+      "tier": "senior",
+      "question": "Show why the original minimax generator loss saturates early in training and why the non-saturating loss fixes it. What does the GAN game minimise at the optimal discriminator, and what does the Wasserstein GAN change?",
+      "tests": "The mathematics behind GAN losses and their instability.",
+      "answer": "**The saturation problem.** The original generator objective is to minimise log(1 − D(G(z))). Write D = σ(a), where a is the discriminator's logit. Early in training D rejects generated samples confidently, so a is very negative and D(G(z)) ≈ 0. The gradient of log(1 − σ(a)) with respect to a is −σ(a) ≈ 0: the generator gets almost no signal exactly when it is worst.\n\nThe **non-saturating** loss minimises −log D(G(z)) = −log σ(a) instead; its gradient with respect to a is −(1 − σ(a)) ≈ −1, strong when the generator is bad. Both have the same fixed point (D = 1/2 everywhere when p_G = p_data).\n\n```python\nimport torch\n\na = torch.tensor([-8.0, -4.0, 0.0, 4.0], requires_grad=True)     # discriminator logits on fake samples\nminimax = torch.log(1 - torch.sigmoid(a)).sum()                     # G minimises this\ngrad_minimax, = torch.autograd.grad(minimax, a)\nnon_saturating = -torch.log(torch.sigmoid(a)).sum()                 # G minimises this instead\ngrad_ns, = torch.autograd.grad(non_saturating, a)\nprint([round(v, 4) for v in grad_minimax.tolist()], [round(v, 4) for v in grad_ns.tolist()])\n# [-0.0003, -0.018, -0.5, -0.982] [-0.9997, -0.982, -0.5, -0.018]\n```\n\n**What the game optimises.** For a fixed generator, the best discriminator is D*(x) = p_data(x) / (p_data(x) + p_G(x)). Substituting it, the generator minimises 2 · JS(p_data ‖ p_G) − log 4. When the two distributions do not overlap (common for distributions on thin manifolds in high dimensions), JS is constant (log 2) and its gradient is zero, which explains vanishing gradients and instability.\n\n**Wasserstein GAN.** Replace the divergence with the Earth Mover's (Wasserstein-1) distance, which changes smoothly even for non-overlapping distributions. By Kantorovich-Rubinstein duality it equals the largest E[f(x_real)] − E[f(x_fake)] over 1-Lipschitz functions f; the \"critic\" f has no sigmoid, and the Lipschitz constraint is enforced by weight clipping (original WGAN) or better by a **gradient penalty** (WGAN-GP: penalise (‖∇f‖ − 1)² on points between real and fake samples) or spectral normalisation. The critic's loss then tracks sample quality, and training is far more stable.",
+      "followUps": [
+        "Derive the optimal discriminator.",
+        "Why is the Jensen-Shannon divergence uninformative for non-overlapping distributions?",
+        "How does the gradient penalty enforce the Lipschitz constraint?"
+      ],
+      "mistakes": [
+        "Assuming both generator losses give the same gradients.",
+        "Adding a sigmoid to a Wasserstein critic."
+      ],
+      "reported": [],
+      "sources": [
+        "https://arxiv.org/abs/1406.2661",
+        "https://arxiv.org/abs/1701.07875",
+        "https://arxiv.org/abs/1704.00028",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/autoencoders-vaes-gans"
+      ]
+    },
+    {
+      "id": "fast-diffusion-sampling",
+      "tier": "senior",
+      "question": "Diffusion sampling is too slow for your product. What are the options for generating images in fewer steps or less time, and what does each trade off?",
+      "tests": "Samplers, distillation, consistency models and systems optimisations for diffusion.",
+      "answer": "A DDPM needs one network evaluation per step, often 1,000, so a single image can take tens of seconds. Ways to speed it up, roughly in order of effort:\n\n- **Better samplers, no retraining:** DDIM treats sampling as a deterministic process that can skip steps (50 or fewer); higher-order ODE solvers (DPM-Solver, Heun as in EDM) reach good quality in 10 to 25 steps. Trade-off: some loss of detail or diversity at very few steps.\n- **Distillation:** progressive distillation trains a student to do two teacher steps in one, repeatedly (1,000 → 4 steps); **consistency models** learn to map any noisy point straight to the clean sample (1 to 4 steps); adversarial distillation (as in SDXL Turbo) adds a GAN loss to keep one-step samples sharp. Trade-off: extra training, slight quality and diversity loss, less flexibility for guidance.\n- **Cheaper steps:** latent diffusion instead of pixels; smaller or pruned denoisers; caching features that change slowly between steps; quantisation (int8, fp8) and compiled kernels; guidance distillation to avoid running the conditional and unconditional passes separately.\n- **Systems:** batching requests, GPU scheduling across steps, caching repeated prompts, generating at low resolution then upscaling with a fast super-resolution model.\n\n**Choosing:** define the budget (latency per image, cost per thousand images) and the quality bar (FID, human preference, prompt adherence) on a fixed prompt set; then compare step counts and methods on that curve. For an interactive product, a distilled 1-4 step model with a fast decoder; for offline high-quality generation, a strong sampler at 25-50 steps with guidance.\n\nFlow-matching and rectified-flow models (used in several recent image and video generators) learn straighter paths from noise to data, which also need fewer steps.",
+      "followUps": [
+        "How does DDIM skip steps without retraining?",
+        "What do consistency models learn?",
+        "How would you compare speed-ups fairly?"
+      ],
+      "mistakes": [
+        "Cutting steps without measuring quality and diversity.",
+        "Forgetting that guidance doubles the work per step."
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-image-and-multimodal-generation-systems"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2010.02502",
+        "https://arxiv.org/abs/2202.00512",
+        "https://arxiv.org/abs/2303.01469",
+        "https://arxiv.org/abs/2206.00364",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/autoencoders-vaes-gans"
+      ]
+    }
+  ]
+}

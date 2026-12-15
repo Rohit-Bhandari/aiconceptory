@@ -44,6 +44,9 @@ import { PrecisionExplorer } from '@/components/lesson/PrecisionExplorer';
 import { LossDoctor } from '@/components/lesson/LossDoctor';
 import { ConvExplorer } from '@/components/lesson/ConvExplorer';
 import { RnnGradients } from '@/components/lesson/RnnGradients';
+import { EmbeddingSearch } from '@/components/lesson/EmbeddingSearch';
+import { ContrastiveExplorer } from '@/components/lesson/ContrastiveExplorer';
+import { LatentExplorer } from '@/components/lesson/LatentExplorer';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -94,6 +97,9 @@ export function getMDXComponents(components?: MDXComponents) {
     LossDoctor,
     ConvExplorer,
     RnnGradients,
+    EmbeddingSearch,
+    ContrastiveExplorer,
+    LatentExplorer,
     ...components,
   } satisfies MDXComponents;
 }

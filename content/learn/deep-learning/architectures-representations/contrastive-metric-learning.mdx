@@ -3,10 +3,114 @@ title: "Contrastive and metric learning"
 description: "Train embeddings with contrastive losses, hard negatives and models like CLIP."
 id: "6-contrastive-metric-learning"
 number: "6.4"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 12
+minutes: 30
 difficulty: advanced
 topics: ["Triplet loss and InfoNCE","Hard negatives","SimCLR and CLIP at a high level","Why this matters for retrieval"]
 ---
+
+Lesson 6.3 learned embeddings as a side effect of classification. **Metric learning** trains them directly for the job they do: put matching things close together and everything else far apart. **Contrastive learning** is the most common way to do it, and it trains most of the embedding models in use today: face recognition, image search, CLIP's shared space of images and text, the sentence embeddings behind retrieval-augmented generation, and two-tower recommenders. It is a hot interview topic. In 2026 Uber asked candidates to implement CLIP's loss, Exa had them debug a PyTorch contrastive loss, ByteDance and Snapchat asked how CLIP is trained and where embedding retrieval falls short, and TikTok asked how to train a multimodal embedding model. By the end of this lesson you will be able to:
+
+- write the contrastive, triplet and InfoNCE losses, and explain the margin and the temperature,
+- explain why hard negatives matter, and the risks of the hardest and of false negatives,
+- describe how SimCLR learns from unlabelled images and how CLIP aligns images with text,
+- connect these losses to retrieval systems and their limits.
+
+## Metric learning: losses on pairs and triplets
+
+Metric learning starts from examples of what should match: two photos of the same person, a question and its answer, a product and the one users bought instead. An encoder f maps each input to a vector, usually normalised to length 1, and the loss compares distances.
+
+- **Contrastive (pair) loss** (Hadsell, Chopra and LeCun, 2006): for a matching pair, the loss is the squared distance d²; for a non-matching pair, it is max(0, m − d)². Matching pairs are pulled together; non-matching pairs are pushed apart only until they are at least the **margin** m apart.
+- **Triplet loss** (FaceNet, Schroff and colleagues, 2015): take an **anchor** a, a **positive** p (same identity) and a **negative** n:
+
+**loss = max(0, d(a, p) − d(a, n) + margin)**
+
+The negative only has to be farther than the positive by the margin; how far away it ends up does not matter. That *relative* goal suits retrieval, where only the order of neighbours counts. The margin stops the trivial answer of mapping everything to one point, where d(a, p) = d(a, n) = 0.
+
+Andrew Ng builds the triplet loss and explains why random triplets are too easy to teach anything:
+
+<VideoEmbed id="d2XB5-tuCWU" title="Triplet loss: the anchor, positive and negative, the margin, and choosing hard triplets" credit="DeepLearningAI" start={360} end={700} />
+
+## InfoNCE: one positive among many negatives
+
+Comparing one negative at a time wastes the batch. **InfoNCE** (the loss of CPC, SimCLR, CLIP and most modern embedding models) asks the anchor to pick its positive out of the positive plus N negatives, using cross-entropy over similarities divided by a **temperature** τ:
+
+**loss = −log( exp(s(a, p)/τ) / Σ over all candidates c of exp(s(a, c)/τ) )**, where s is cosine similarity.
+
+In code it is exactly `F.cross_entropy(similarities / τ, index_of_the_positive)`. With a batch of B pairs, the other B − 1 items in the batch serve as negatives for free (**in-batch negatives**), which is why contrastive training likes large batches.
+
+**The temperature decides which negatives matter.** The gradient pushes each negative away in proportion to its softmax probability. A small τ sharpens the softmax, so the few most similar negatives get almost all of the push; a large τ spreads it evenly over easy negatives too. In the notebook, at τ = 0.05 the 5 most similar of 255 negatives take 41% of the push, and at τ = 1 only 3%. Typical values are 0.05 to 0.2; CLIP learns τ during training (starting at 0.07, capped at 0.01).
+
+Explore a real batch from the notebook. Change the temperature and watch where the push goes:
+
+<ContrastiveExplorer />
+
+## Hard negatives
+
+A negative that is already far away gives zero triplet loss and almost no InfoNCE gradient. Random negatives are mostly like that: in the notebook, only a quarter of random triplets have any loss at the start of training, and a tenth by the end. **Hard negatives**, those similar to the anchor, are what teaches the model fine distinctions. Ways to get them:
+
+- **In-batch mining:** compute all distances in the batch and choose informative negatives. FaceNet used **semi-hard** negatives, farther than the positive but inside the margin. In the notebook semi-hard mining keeps about half of the triplets active and gives the best embedding (precision@5 0.868, against 0.839 with random negatives).
+- **Bigger pools:** large batches, or a queue of embeddings from recent batches (MoCo), give more chances of meeting a hard negative.
+- **Mined from a first model or from search:** for retrieval, take the top results of BM25 or of an earlier embedding model that are *not* the right answer (as in DPR for question answering).
+
+Hard negatives have two risks:
+- **Too hard, too early.** Always taking the single hardest negative gave the worst result in the notebook (0.759): the hardest examples are often noise or near-duplicates, and from a random start they can collapse the embedding. Start easier, or use semi-hard negatives.
+- **False negatives.** A "negative" that is really a match: another photo of the same product, a second correct answer, an image of the same class in self-supervised training. In the notebook's batch, 10% of negatives share the anchor's class, and at τ = 0.05 they receive 40% of the push. Remove known duplicates, filter mined negatives that score too close to the positive, or use labels when you have them (supervised contrastive learning treats every same-class item as a positive).
+
+## SimCLR and CLIP at a high level
+
+<Mermaid chart={`flowchart LR
+  subgraph S["SimCLR (no labels)"]
+    I["image"] --> A1["augment"] --> E1["encoder"] --> P1["projection head"] --> Z1["z₁"]
+    I --> A2["augment"] --> E2["same encoder"] --> P2["projection head"] --> Z2["z₂"]
+    Z1 <-->|"pull together;<br/>push from other images<br/>in the batch"| Z2
+  end
+  subgraph C["CLIP (image-text pairs)"]
+    IM["image"] --> IE["image encoder"] --> V["image vector"]
+    TX["caption"] --> TE["text encoder"] --> T["text vector"]
+    V <-->|"B × B similarities;<br/>diagonal = matches"| T
+  end`} />
+
+**SimCLR** (Chen and colleagues, 2020) learns from unlabelled images. Each image is augmented twice (random crops, colour changes, blur); the two views are a positive pair and the other 2B − 2 views in the batch are negatives. Two findings matter: the **augmentations define what the embedding ignores** (cropping is essential, and colour distortion stops the model matching views by colour statistics alone), and a small **projection head** used only during training improves the representation underneath it. SimCLR needed batches of 4,096 and hundreds of epochs; MoCo reached similar results with small batches and a queue of negatives, and BYOL and DINO later removed explicit negatives altogether. In the notebook's 3-epoch CPU run, SimCLR without labels raises precision@5 only from 0.720 (untrained) to 0.747, while a supervised model reaches 0.859: self-supervised learning pays off at scale and when labels are scarce.
+
+**CLIP** (Radford and colleagues, 2021) trains an image encoder and a text encoder on 400 million image-caption pairs from the web. In a batch of B pairs it computes all B × B image-text similarities and applies InfoNCE in both directions: each image must pick its own caption among B captions, and each caption its own image. The diagonal holds the matches. Samuel Albanie walks through the matrix and how it gives zero-shot classification:
+
+<VideoEmbed id="BcfAkQagEWU" title="CLIP: contrastive pre-training and zero-shot classification" credit="Samuel Albanie" start={1085} end={1231} />
+
+**Zero-shot classification** follows directly: write each class as a caption ("a photo of a dog"), embed the captions once, and label an image with the caption it is most similar to. The text encoder effectively writes the weights of a linear classifier from class names. SigLIP (2023) replaces the softmax over the batch with an independent sigmoid for every pair, which works well with smaller batches and scales more easily across devices.
+
+## Why this matters for retrieval
+
+Contrastive training produces **bi-encoders**: query and document are embedded separately, documents ahead of time, so search is a nearest-neighbour lookup over millions of vectors in milliseconds. That is the first stage of most search, recommendation and retrieval-augmented generation systems. Its limits:
+
+- **One vector per item** must summarise everything; fine detail, negation, exact numbers and rare names get lost. A **cross-encoder** that reads query and document together is more accurate but too slow for millions of documents, so it **reranks** the top 50 to 100 (lesson 7.6 covers both).
+- **Out-of-domain queries** and new vocabulary: combine dense vectors with keyword search (**hybrid** retrieval) and fine-tune on your own pairs.
+- **Popularity bias** in two-tower recommenders: in-batch negatives are drawn in proportion to popularity, so popular items are pushed away too often; the usual fix subtracts log of each item's sampling probability from its score (the **logQ correction**).
+- **Evaluation:** recall@k on held-out query-document pairs, with care that the test set's "negatives" are truly not relevant.
+
+## Notebook
+
+The notebook builds each idea in about 7 minutes on a CPU:
+
+- The triplet loss matches `nn.TripletMarginLoss`, InfoNCE matches `F.cross_entropy`, and CLIP's symmetric loss is built from it.
+- With labels, supervised contrastive learning beats a classifier's embedding for retrieval: precision@5 of 0.859 against 0.833, after the same 2 epochs.
+- Triplet mining: random negatives leave about 10% of triplets active by the end (precision@5 0.839), semi-hard mining about 55% (0.868), and the hardest negative 100% but the worst embedding (0.759).
+- Temperature: at τ = 0.05 the 5 hardest negatives get 41% of the push and same-class negatives 40%; at τ = 1, 3% and 12%.
+- SimCLR without labels: precision@5 from 0.720 to 0.747, and accuracy with 10 labels per class from 0.604 to 0.667.
+
+<OpenInColab notebook="notebooks/architectures-representations/contrastive-metric-learning.ipynb" />
+
+### Common mistakes
+
+- Forgetting to normalise embeddings before computing cosine similarities, or normalising along the batch dimension instead of the feature dimension.
+- Multiplying z1 by z2 instead of z2 transposed, or using labels that do not point to the diagonal.
+- Leaving each item's similarity with itself in the SimCLR matrix, so the "positive" is trivially itself.
+- Using only random negatives, so most of the batch has zero loss; or only the hardest, which can collapse training.
+- Treating every other item in the batch as a negative when duplicates or same-class items are common.
+- Choosing a temperature without tuning it: too low amplifies noise and false negatives, too high learns slowly.
+
+## Interview questions
+
+<InterviewQA lesson="6-contrastive-metric-learning" />

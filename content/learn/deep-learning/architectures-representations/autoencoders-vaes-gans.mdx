@@ -3,10 +3,134 @@ title: "Autoencoders, VAEs, GANs and diffusion (intro)"
 description: "Describe how generative models learn to create data, at an intro level."
 id: "6-autoencoders-vaes-gans"
 number: "6.5"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 11
+minutes: 30
 difficulty: advanced
 topics: ["Autoencoders and bottlenecks","VAEs and the latent space","GANs in one page","Where diffusion fits (details in Module 24)"]
 ---
+
+A classifier learns to *recognise* clothes; a **generative model** learns to *make* new ones. Four families of models did most of the work on this problem: autoencoders compress data, variational autoencoders (VAEs, 2013) turn that compression into a generator, generative adversarial networks (GANs, 2014) made the first photorealistic faces, and diffusion models (2020) now produce most AI images, video and audio. Diffusion even reuses a VAE inside it. Interviewers test the ideas behind each one: in 2026 Google asked candidates to explain the VAE loss and the reparameterization trick, Mistral AI and Wells Fargo asked how diffusion models add and remove noise, and Snap's interview guides list GANs and diffusion models among the deep-learning topics to prepare. By the end of this lesson you will be able to:
+
+- explain what an autoencoder learns and why it cannot generate new data on its own,
+- write the VAE loss, explain the reparameterization trick, and say why VAE samples are blurry,
+- describe how a GAN trains and why it suffers from mode collapse,
+- explain how a diffusion model adds and removes noise, and compare the four families.
+
+## Autoencoders and bottlenecks
+
+An **autoencoder** has two halves. The **encoder** squeezes the input into a short vector, the **latent code**; the **decoder** rebuilds the input from that code. Training only asks for a faithful copy: the loss compares the output with the input (mean squared error, or binary cross-entropy for pixels between 0 and 1).
+
+The trick is the **bottleneck**. If the code had as many numbers as the input, the network could learn to copy it without learning anything useful. With far fewer numbers, it has to keep what matters and drop the rest. In the notebook, an autoencoder with a 2-number code rebuilds clothing images recognisably, but blurrily. Other ways to stop it learning the identity: add noise to the input and ask for the clean original (**denoising** autoencoder), or penalise codes that use many active units (**sparse** autoencoder).
+
+Uses: compression, denoising, anomaly detection by reconstruction error (lesson 4.3), pretraining an encoder without labels, and, as you will see below, giving diffusion models a smaller space to work in. A linear autoencoder trained with mean squared error learns the same subspace as PCA (lesson 4.2); the non-linear layers let it capture curved structure that PCA cannot.
+
+**Why not generate with it?** To make a new image you need a code that did not come from a real image, and nothing tells you where good codes are. The encoder puts codes wherever helps reconstruction: in the notebook they spread over tens of units, centred far from 0. Random points from a standard normal all fall in one small region of that map, and decode to blends and to a narrow mix of items: the notebook's judge, a classifier, rates them a class spread of 0.62 on a 0 to 1 scale (real images: 1.00) and recognises them with low confidence.
+
+<Mermaid chart={`flowchart LR
+  subgraph AE["Autoencoder"]
+    X1["image x"] --> E1["encoder"] --> Z1["code z<br/>(2 numbers)"] --> D1["decoder"] --> R1["rebuilt x"]
+  end
+  subgraph VAE["Variational autoencoder"]
+    X2["image x"] --> E2["encoder"] --> MS["mean μ, spread σ"]
+    MS --> S["z = μ + σ · ε<br/>ε ~ N(0, I)"] --> D2["decoder"] --> R2["rebuilt x"]
+    MS -.->|"KL term pulls<br/>towards N(0, I)"| P["N(0, I)"]
+  end`} />
+
+## VAEs and the latent space
+
+A **variational autoencoder** (Kingma and Welling, 2013) makes the latent space usable for generation with two changes.
+
+1. **The encoder outputs a distribution, not a point.** For each image it gives a mean μ and a spread σ (in practice the log of the variance, for stability), and the decoder sees a random point z drawn from N(μ, σ²). Nearby codes must therefore decode to similar images, which makes the space smooth.
+2. **The loss adds a KL divergence** that pulls each image's distribution towards a standard normal N(0, I):
+
+**loss = reconstruction loss + β × KL( N(μ, σ²) ‖ N(0, I) )**, where for each latent number **KL = −½ (1 + log σ² − μ² − σ²)**, summed over the latent numbers.
+
+With β = 1 this loss is the negative of the **evidence lower bound (ELBO)**, a lower bound on the log-likelihood of the data, so minimising it is approximate maximum likelihood. The KL term packs the codes of all images into one overlapping cloud around 0. After training, you generate by drawing z from N(0, I) and decoding it.
+
+**The reparameterization trick.** You cannot backpropagate through "draw a random sample". Instead, draw ε from N(0, I), which needs no gradient, and compute **z = μ + σ · ε**. Now z is a simple function of μ and σ, and gradients flow into the encoder. Xander Steenbrugge (Arxiv Insights) explains both changes and the trick:
+
+<VideoEmbed id="9zKuYvjFFS8" title="Variational Autoencoders: the encoder's mean and spread, the loss and the reparameterization trick" credit="Arxiv Insights" start={337} end={521} />
+
+Explore the latent spaces of the notebook's two models. Drag the point around each map, and draw random samples from each:
+
+<LatentExplorer />
+
+**Why VAE samples are blurry.** The pixel-wise loss rewards the *average* of all images that could come from a code, and the noise added to z during training means each code must serve several images. Averages of sharp images are blurry. The notebook's VAE rebuilds test images slightly worse than the plain autoencoder (loss 261 against 258), the price of the KL term.
+
+**The β trade-off.** A larger β gives a tidier latent space (and in β-VAEs, Higgins and colleagues 2017, sometimes separate meaningful factors per latent number), usually at the cost of blurrier reconstructions; a smaller β does the reverse. In the notebook, with only 2 latent numbers, β barely changes the reconstruction loss (261 to 264) but changes the cloud of codes a lot: its standard deviation is 2.1 at β = 0.25 and 1.1 at β = 4, and random samples become more recognisable as β grows. Push the decoder to be very powerful and it may ignore z altogether (**posterior collapse**: the KL drops to 0 and z carries no information); common remedies are to start β at 0 and raise it slowly (KL annealing) or to let each latent number keep a minimum amount of KL ("free bits").
+
+## GANs in one page
+
+A **generative adversarial network** (Goodfellow and colleagues, 2014) trains two networks against each other:
+
+- the **generator** G turns random noise z into a sample, such as an image;
+- the **discriminator** D outputs the probability that its input is real rather than generated.
+
+They take turns. D is trained as a binary classifier on real samples (label 1) and G's samples (label 0). Then G is trained to make D call its samples real. The original objective is a minimax game, min over G, max over D, of **E[log D(x)] + E[log(1 − D(G(z)))]**. In practice G minimises **−log D(G(z))** instead (the **non-saturating** loss): early in training D rejects G's samples easily, and log(1 − D(G(z))) is then almost flat, which would give G almost no gradient.
+
+When it works, G produces sharp samples in a single forward pass. StyleGAN (2019) made the faces of "this person does not exist". The problems:
+
+- **Unstable training.** Two networks chase each other; losses oscillate and do not show progress the way a normal loss curve does.
+- **Mode collapse.** G finds a few outputs that fool the current D and keeps making only those, covering a fraction of the data. In the notebook, on a ring of 8 clusters, 3 of 4 training runs covered all 8 clusters; the fourth ended with only 6, having lost clusters it had covered earlier in training.
+- **No encoder and no likelihood**, so GANs are hard to evaluate and cannot easily map a real image back to a code.
+
+Fixes such as the Wasserstein loss with a gradient penalty (WGAN-GP), spectral normalisation and careful learning rates made GANs much more reliable. Mike Pound (Computerphile) explains the setup and mode collapse, and why it motivated diffusion:
+
+<VideoEmbed id="1CIpzeNxIhU" title="Generative adversarial networks and mode collapse" credit="Computerphile" start={51} end={170} />
+
+## Where diffusion fits
+
+A **diffusion model** (DDPM, Ho and colleagues, 2020) breaks generation into many small, easy steps:
+
+- **Forward process (fixed, no learning):** add a little Gaussian noise to a real image, over and over for T steps (often 1,000), until it is pure noise. A **noise schedule** sets how much noise each step adds. Because Gaussians add up, you can jump straight to any step: **x_t = √ᾱ_t · x_0 + √(1 − ᾱ_t) · ε**, where ᾱ_t is the share of the signal left after t steps.
+- **Training:** pick a real image, a random step t and random noise ε; make x_t; train a network to **predict ε** from x_t and t, with a plain mean squared error. No adversary, no collapse-prone game: training is as stable as regression.
+- **Reverse process (generation):** start from pure noise and run the network T times, each time removing a little of the predicted noise (and adding back a small amount of fresh noise).
+
+<VideoEmbed id="1CIpzeNxIhU" title="Diffusion: predicting the noise and removing it step by step" credit="Computerphile" start={474} end={703} />
+
+The cost is speed: one sample needs T network calls instead of a GAN's one. In the notebook, on the same ring of 8 clusters, the diffusion model covers 8 of 8 clusters with 0.89 of its samples on a cluster (the best GAN run: 0.93), but needs 200 network calls per sample. Faster samplers (DDIM) and distillation cut this to tens of steps or even one.
+
+Two more ideas make text-to-image systems work, and Module 24 covers both in detail:
+
+- **Latent diffusion.** Stable Diffusion runs diffusion not on pixels but in the latent space of an autoencoder, which compresses a 512 × 512 × 3 image to a 64 × 64 × 4 code, about 48 times fewer numbers. The decoder turns the final latent back into an image. The autoencoders of this lesson are a working part of today's image generators.
+- **Conditioning and guidance.** The noise-predicting network also receives a text embedding (for example from CLIP's text encoder, lesson 6.4), and **classifier-free guidance** pushes each step further in the direction the text suggests.
+
+### Comparing the four
+
+| | Autoencoder | VAE | GAN | Diffusion |
+|---|---|---|---|---|
+| Learns | to compress and rebuild | a smooth latent space you can sample | to fool a discriminator | to remove noise step by step |
+| Generates new data | not reliably | yes, often blurry | yes, sharp | yes, sharp and diverse |
+| Sampling cost | one pass | one pass | one pass | tens to 1,000 passes |
+| Training | stable | stable | unstable, mode collapse | stable |
+| Gives an encoder or likelihood | encoder | encoder and a likelihood bound | neither | a likelihood bound |
+| Used today for | compression, anomaly detection, latent spaces | latent spaces (inside latent diffusion), representation learning | fast or real-time generation, super-resolution | most image, video and audio generation |
+
+**Evaluating generators** is hard because there is no single right output. The **Fréchet Inception Distance (FID)** compares statistics of real and generated images in the embedding space of a pretrained classifier (lower is better); the **Inception score** rewards samples a classifier recognises confidently and that cover many classes, which is what the notebook's judge measures in miniature. Precision and recall for generative models separate quality from coverage, and human ratings remain the final check.
+
+## Notebook
+
+The notebook trains each family on a CPU in about 9 minutes:
+
+- An autoencoder with a 2-number code (test reconstruction loss 258 per image) whose codes spread far from 0; random codes decode to few kinds of item (judge's class spread 0.62).
+- A VAE with the same layers: its codes form a cloud around 0 (standard deviation about 1.5), and random codes decode to recognisable clothes from many classes (class spread 0.94), at a slightly higher reconstruction loss (261).
+- β = 0.25, 1 and 4: the trade-off between reconstruction, KL and sample quality.
+- A GAN on a ring of 8 clusters, trained with 4 random seeds: 3 runs cover all 8 clusters; one collapses to 6 during training.
+- A small diffusion model on the same data: all 8 clusters, precision 0.89, at 200 network calls per sample.
+
+<OpenInColab notebook="notebooks/architectures-representations/autoencoders-vaes-gans.ipynb" />
+
+### Common mistakes
+
+- Generating with a plain autoencoder by decoding random codes.
+- Sampling z inside the network without the reparameterization trick, so no gradient reaches the encoder.
+- Getting the sign or the variance term of the KL wrong, or adding the KL per pixel instead of per image so it is swamped by the reconstruction loss.
+- Reading GAN losses like normal loss curves; judge a GAN by its samples and by FID instead.
+- Saying diffusion models "learn to denoise images" without saying they predict the added noise for a given step, and that generation needs many steps.
+- Comparing FID scores computed with different numbers of samples or different reference sets.
+
+## Interview questions
+
+<InterviewQA lesson="6-autoencoders-vaes-gans" />
