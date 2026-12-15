@@ -3,10 +3,113 @@ title: "Activations, losses, initialisation"
 description: "Choose activations, loss functions and weight initialisation that train well."
 id: "5-activations-losses-init"
 number: "5.3"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 13
+minutes: 30
 difficulty: intermediate
 topics: ["ReLU, GELU and friends","Matching loss to task","Xavier and He initialisation","What goes wrong with bad choices"]
 ---
+
+A network's architecture says what it *could* learn; three quieter choices decide whether training gets there: the activation function after each layer, the loss that defines "good", and the weights it starts from. Get them wrong and a perfectly good network stalls at its first loss, explodes, or quietly learns nothing. These are standard interview questions: in 2025 and 2026 LinkedIn, Amazon, Netflix and ByteDance asked candidates to compare activations or losses, and Amazon and Tower to explain weight initialisation. By the end of this lesson you will be able to:
+
+- choose an activation function and explain dead ReLUs and saturation,
+- match the output layer and loss to the task, and compute losses stably from logits,
+- explain Xavier and He initialisation from a variance argument,
+- recognise the symptoms of bad choices and fix them.
+
+## ReLU, GELU and friends
+
+The activation's **slope** matters as much as its shape, because backpropagation multiplies by it at every layer (lesson 1.3):
+
+| Activation | Formula | Used in | Watch out for |
+|---|---|---|---|
+| Sigmoid | 1 / (1 + e⁻ᶻ) | Binary outputs, gates | Slope at most 0.25; outputs all positive; saturates |
+| tanh | (eᶻ − e⁻ᶻ) / (eᶻ + e⁻ᶻ) | Older networks, RNN gates | Saturates for large inputs |
+| ReLU | max(0, z) | The default for hidden layers | Units can "die" (always 0) |
+| Leaky ReLU | max(0.01z, z) | When dead units are a problem | One more choice (the slope) |
+| GELU | z · Φ(z) (Φ the normal CDF) | BERT, GPT and most transformers | Slightly more compute |
+| SiLU / Swish | z · sigmoid(z) | Vision models, gated units | Same |
+| SwiGLU | SiLU(xW) ⊙ (xV) | Feed-forward blocks of modern LLMs | Needs a third weight matrix |
+
+**Saturation**: sigmoid and tanh flatten out for large inputs, so their slope there is almost zero and gradients die. **Dead ReLU**: if a unit's input is negative for every example (often after a too-large update pushes its bias very negative), its output and gradient are zero everywhere and it never recovers. Lower learning rates, sensible initialisation, leaky variants or normalisation prevent it. GELU and SiLU are smooth versions of ReLU that let small negative values through; gated units such as SwiGLU (Shazeer, 2020) multiply two projections together and are now standard inside large language models.
+
+## Matching loss to task
+
+The output layer and the loss go together:
+
+| Task | Output layer | Loss |
+|---|---|---|
+| Regression | One linear unit (no activation) | Squared error (MSE); absolute error (MAE) or Huber when there are outliers |
+| Binary classification | One unit, sigmoid | Binary cross-entropy |
+| Multi-class (one label) | k units, softmax | Categorical cross-entropy |
+| Multi-label (several labels) | k units, a sigmoid each | Binary cross-entropy per label |
+
+Why cross-entropy rather than squared error for classification? Cross-entropy is the negative log-likelihood of the predicted probabilities (lesson 3.2), and its gradient with respect to the logit is simply p − y: largest exactly when the model is most wrong. Squared error on a sigmoid multiplies that by the sigmoid's slope p(1 − p), so a confidently wrong prediction gets almost no gradient. In the notebook, at a logit of −6 for a positive example, cross-entropy sends back a gradient of −0.998 and squared error only −0.005.
+
+**Compute it from logits.** Taking a softmax, then a logarithm, underflows: log(softmax) of logits [1000, 0, −1000] gives −∞ where the true answer is −1000. Combined functions use the log-sum-exp trick, log Σ eᶻ = m + log Σ e^(z − m) with m the largest logit, and stay exact. In PyTorch, give `CrossEntropyLoss` raw logits and use `BCEWithLogitsLoss` instead of a sigmoid followed by `BCELoss`.
+
+Two common refinements:
+
+- **Label smoothing** (Szegedy and colleagues, 2016) trains towards 1 − ε for the true class and spreads ε over the rest. It stops logits growing without limit and makes models less over-confident: in the notebook, ε = 0.1 lowers the average top probability from 0.97 to 0.85 with no loss in accuracy.
+- **Focal loss** (Lin and colleagues, 2017) multiplies cross-entropy by (1 − p_t)^γ, where p_t is the probability of the true class, so easy examples count for almost nothing and training focuses on hard ones. It was designed for object detection, where background examples vastly outnumber objects.
+
+## Xavier and He initialisation
+
+**Why not all zeros?** If every weight in a layer starts equal, every unit computes the same output and receives the same gradient, so they stay identical forever: the network has one unit per layer, however wide it is. Random starting weights break this symmetry. (Biases can start at zero.)
+
+**How big?** A unit's input is a sum of fan_in terms, the number of inputs feeding it. If each weight has variance Var(w) and each input has mean square E[x²], that sum has variance
+
+$$
+\text{Var}(z) = \text{fan\_in} \cdot \text{Var}(w) \cdot E[x^2]
+$$
+
+To keep the signal the same size from layer to layer, choose Var(w) ≈ 1/fan_in. Two named versions:
+
+- **Xavier (Glorot) initialisation** (Glorot and Bengio, 2010): Var(w) = 2 / (fan_in + fan_out), which balances the forward signal and the backward gradient. Suits tanh and sigmoid.
+- **He (Kaiming) initialisation** (He and colleagues, 2015): Var(w) = 2 / fan_in. ReLU sets half its inputs to zero, which halves E[x²], so the weights need twice the variance. Use it with ReLU and its relatives.
+
+PyTorch's `nn.Linear` defaults to a uniform distribution in ±1/√fan_in, a variance of 1/(3·fan_in), which is smaller than either. In the notebook, a plain 10-layer ReLU network with the default start never moves from its first loss, while the same network with He initialisation trains to about 96% test accuracy. (Normalisation layers, lesson 5.5, make networks far less sensitive to this.) See it layer by layer:
+
+<InitExplorer />
+
+Andrej Karpathy shows the same symptoms in a real network, first as a starting loss far above what it should be, then as activation statistics through the layers, and fixes both:
+
+<VideoEmbed id="P6sfmUTpUmc" title="Building makemore Part 3: Activations & Gradients, BatchNorm" credit="Andrej Karpathy" start={269} end={731} />
+
+<VideoEmbed id="P6sfmUTpUmc" title="Building makemore Part 3: Kaiming initialisation" credit="Andrej Karpathy" start={1691} end={2437} />
+
+**Check the first loss.** Before training, a k-class classifier should predict roughly 1/k for everything, so its cross-entropy should start near −ln(1/k): 2.30 for 10 classes. A much higher starting loss means the output layer is confidently wrong before it has learned anything; scale the last layer's weights down. For imbalanced binary problems, set the output bias to log(p / (1 − p)), where p is the positive rate, so the starting prediction matches it.
+
+## What goes wrong with bad choices
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| First loss far above −ln(1/k) | Over-confident output layer | Smaller last-layer weights; bias set to the base rate |
+| Loss stuck at its first value | Signal vanished: weights too small, saturated sigmoids, dead ReLUs | He or Xavier initialisation; ReLU-family activations; normalisation |
+| Loss becomes NaN or explodes | Weights or learning rate too large | Proper initialisation; lower learning rate; gradient clipping (lesson 5.6) |
+| Many units output exactly 0 | Dead ReLUs | Lower learning rate; leaky ReLU or GELU; check biases |
+| Over-confident probabilities | Cross-entropy pushing logits to extremes | Label smoothing; calibration (lesson 2.6) |
+| Minority class ignored | Easy majority examples dominate the loss | Class weights, focal loss, resampling (lesson 2.5) |
+
+In very deep and very wide models, initialisation still matters: GPT-2 scaled the weights of its residual layers by 1/√N, with N the number of residual layers, so that the residual stream does not grow with depth, and µP (Yang and colleagues, 2022) adjusts initialisation and learning rates with width so that settings tuned on a small model transfer to a large one.
+
+## Notebook
+
+The notebook plots activations and their slopes, shows a constant start never breaking symmetry, tracks the signal through 10 layers under five initialisations (including PyTorch's default), trains a 10-layer network on digits with each, compares the gradients of squared error and cross-entropy, shows the overflow of computing losses from probabilities, checks the starting loss, and tries label smoothing and focal loss.
+
+<OpenInColab notebook="notebooks/neural-network-fundamentals/activations-losses-init.ipynb" />
+
+### Common mistakes
+
+- Initialising all weights to the same value, or using N(0, 1) weights in a deep network.
+- Using Xavier initialisation with ReLU (too small) or He with tanh (too large) without checking.
+- Applying a softmax or sigmoid in the model and then a loss that applies it again.
+- Computing log(softmax) or log(sigmoid) in two steps instead of with a combined, stable function.
+- Using squared error for classification.
+- Ignoring a starting loss that is far from −ln(1/k).
+- Putting a ReLU or other activation on a regression output that can be negative.
+
+## Interview questions
+
+<InterviewQA lesson="5-activations-losses-init" />

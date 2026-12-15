@@ -3,10 +3,126 @@ title: "Backprop from scratch"
 description: "Build a tiny autograd engine and train a network with it."
 id: "5-backprop-from-scratch"
 number: "5.2"
-status: planned
+status: published
 hot: false
 lab: true
 minutes: 30
 difficulty: intermediate
 topics: ["The computation graph","Backward pass node by node","Micrograd-style engine","Lab: train a small MLP on your engine"]
 ---
+
+Lesson 1.3 showed what backpropagation computes with the chain rule, and lesson 0.4 built a small autograd engine for tensors. This lab puts the pieces together into a complete engine, in the style of Andrej Karpathy's micrograd, and trains a neural network with nothing else. It is one of the most common coding tasks in ML interviews: OpenAI, Anthropic and Waymo have all asked candidates to implement and debug backpropagation from scratch since 2025. By the end of this lesson you will be able to:
+
+- describe a computation graph and the local derivative of each operation,
+- explain why the backward pass runs in reverse topological order and why gradients must be added up,
+- build a scalar autograd engine and a small neural-network library on top of it,
+- explain what real frameworks do differently, and what backprop costs in memory.
+
+## The computation graph
+
+Every calculation can be drawn as a graph: leaves are inputs and parameters, and every other node is an operation on earlier nodes. Karpathy's running example is a single neuron with a tanh activation:
+
+<Mermaid chart={`flowchart LR
+  x1["x1 = 2"] --> m1["x1·w1 = -6"]
+  w1["w1 = -3"] --> m1
+  x2["x2 = 0"] --> m2["x2·w2 = 0"]
+  w2["w2 = 1"] --> m2
+  m1 --> s["s = -6"]
+  m2 --> s
+  s --> n["n = s + b = 0.881"]
+  b["b = 6.881"] --> n
+  n --> o["o = tanh(n) = 0.707"]`} />
+
+The **forward pass** fills in each node's value from left to right. An autograd engine also records, for every node, which nodes it came from and which operation produced it. That record is what makes the backward pass possible.
+
+## Backward pass node by node
+
+We want the gradient of the output with respect to every node: how much the output would change if we nudged that node. Start at the output with gradient 1 (∂o/∂o = 1) and walk backwards. At each node, the chain rule says:
+
+$$
+\text{gradient of an input} \mathrel{+}= \text{local derivative} \times \text{gradient of the node}
+$$
+
+Each operation only needs to know its own local derivative:
+
+| Operation | Value | Local derivative with respect to a |
+|---|---|---|
+| Add | a + b | 1 (the gradient passes straight through) |
+| Multiply | a · b | b (each input gets the *other* input's value) |
+| Power | aᵏ | k · aᵏ⁻¹ |
+| Exponential | eᵃ | eᵃ (the output itself) |
+| Logarithm | log a | 1 / a |
+| tanh | tanh a | 1 − tanh² a |
+| ReLU | max(0, a) | 1 if a > 0, else 0 |
+
+Two rules make the walk correct:
+
+- **Reverse topological order.** A node may only pass its gradient back once its own gradient is complete, that is, after every node that uses it has been processed. Sorting the graph so that each node comes after its inputs, then visiting it in reverse, guarantees this.
+- **Add, don't overwrite.** When a value feeds several later nodes, it receives a gradient from each use, and the multivariable chain rule says to add them. Overwriting keeps only the last contribution, a bug that gives wrong gradients silently.
+
+Step through it yourself. In the neuron, check each local derivative; then switch to the graph where `a` is used twice and untick "Add up gradients" to see the bug:
+
+<BackpropStepper />
+
+Karpathy automates exactly this, hits the overwrite bug on camera, and fixes it with `+=`:
+
+<VideoEmbed id="VMj-3S1tku0" title="The spelled-out intro to neural networks and backpropagation: building micrograd" credit="Andrej Karpathy" start={4652} end={5193} />
+
+## A micrograd-style engine
+
+The whole engine is one class. Each `Value` stores its number, its gradient, the values it was made from and a small function that applies its local derivative:
+
+```python
+class Value:
+    def __init__(self, data, _children=()):
+        self.data, self.grad = data, 0.0
+        self._prev, self._backward = set(_children), lambda: None
+
+    def __mul__(self, other):
+        out = Value(self.data * other.data, (self, other))
+        def _backward():
+            self.grad += other.data * out.grad     # local derivative times upstream gradient
+            other.grad += self.data * out.grad     # +=, because a value can be used many times
+        out._backward = _backward
+        return out
+
+    def backward(self):
+        order, seen = [], set()
+        def build(v):
+            if v not in seen:
+                seen.add(v)
+                for child in v._prev:
+                    build(child)
+                order.append(v)                     # inputs before the nodes that use them
+        build(self)
+        self.grad = 1.0
+        for v in reversed(order):
+            v._backward()
+```
+
+Add `+`, `**`, `exp`, `log`, `tanh` and `relu` the same way, and every formula built from them can be differentiated. On top of it, a neural-network library is three short classes: a `Neuron` holds a list of weight `Value`s and a bias, a `Layer` is a list of neurons, and an `MLP` is a list of layers. Training is the same loop as always: set every gradient to zero, run the forward pass and the loss, call `backward()`, and nudge each parameter against its gradient. In the notebook, this engine trains a 105-parameter network to 100% accuracy on XOR-shaped data, with gradients matching PyTorch to within 10⁻¹⁴.
+
+## What real frameworks do differently
+
+- **Tensors, not scalars.** Our engine creates a Python object for every multiplication: about 300 graph nodes for one input to a tiny network, and 150 training steps take about 30 seconds. PyTorch records one node per tensor operation (a whole matrix multiplication is one node) and runs it in optimised C++ and GPU kernels; the same training takes a fraction of a second. The mathematics is identical: the backward pass of a matrix multiplication is our `*` and `+` rules applied in bulk (lesson 1.3 derives it).
+- **Memory.** To apply local derivatives, the backward pass needs values from the forward pass, such as the inputs to every multiplication and the outputs of every tanh. Frameworks keep these "saved tensors" until the backward pass has used them, which is why training uses much more memory than inference and why memory grows with batch size and depth. **Activation checkpointing** (or rematerialisation) stores only some of them and recomputes the rest during the backward pass, trading extra compute for memory (Chen and colleagues, 2016).
+- **Custom operations.** When you need an operation autograd handles badly, such as one that is numerically unstable when differentiated step by step, PyTorch lets you write its forward and backward yourself with `torch.autograd.Function`, and `torch.autograd.gradcheck` compares your backward with finite differences.
+
+## Notebook
+
+The lab builds the full `Value` engine, checks it on Karpathy's neuron and on 100 random formulas against PyTorch, breaks it on purpose to show why gradients must be added up, builds `Neuron`, `Layer` and `MLP` classes, trains a classifier on XOR-shaped data with a numerically stable loss written from the engine's own operations, and compares its speed with the same network in PyTorch.
+
+<OpenInColab notebook="notebooks/neural-network-fundamentals/backprop-from-scratch.ipynb" />
+
+### Common mistakes
+
+- Overwriting gradients (`=`) instead of adding them (`+=`) when a value is used more than once.
+- Running backward steps in the wrong order, before a node's gradient is complete.
+- Forgetting to zero gradients between training steps, so they pile up across steps.
+- Getting a local derivative wrong, such as using tanh's output where its input is needed, or the reverse.
+- Computing a loss as log(sigmoid(z)) in two steps instead of a stable combined form.
+- Treating a scalar engine as practical: it is for understanding; real training uses tensors.
+
+## Interview questions
+
+<InterviewQA lesson="5-backprop-from-scratch" />

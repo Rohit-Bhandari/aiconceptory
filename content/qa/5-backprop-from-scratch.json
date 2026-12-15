@@ -1,0 +1,344 @@
+{
+  "lesson": "5-backprop-from-scratch",
+  "researched": "2026-12-15",
+  "questions": [
+    {
+      "id": "graph-topo-order",
+      "tier": "must",
+      "question": "What is a computation graph, and why does the backward pass visit nodes in reverse topological order?",
+      "tests": "How autograd organises the chain rule.",
+      "answer": "A **computation graph** is a directed acyclic graph: leaves are inputs and parameters; every other node is an operation whose inputs are earlier nodes. The forward pass evaluates nodes so that each node's inputs are ready; that order is a **topological order** (every node after all nodes it depends on).\n\nThe backward pass computes ∂L/∂v for every node v. By the multivariable chain rule, ∂L/∂v = Σ over each node u that uses v of (∂L/∂u)·(∂u/∂v). So v's gradient is complete only after **every** node that uses v has passed its contribution back.\n\nVisiting nodes in **reverse topological order** guarantees exactly that: a node is processed only after all of its consumers. Implementation: depth-first search that appends a node after visiting its inputs gives a topological order; reverse it, set ∂L/∂L = 1, and call each node's local backward function.\n\nWhy it matters: processing a node too early sends an incomplete gradient to its inputs, giving silently wrong results. Frameworks build this order automatically as you run the forward pass (PyTorch records each operation's `grad_fn` and walks the graph backwards from the loss).\n\nCost: one backward pass costs a small constant times the forward pass, regardless of the number of parameters, which is why reverse mode is used for training (lesson 0.4).",
+      "followUps": [
+        "How do you compute a topological order?",
+        "What happens with a cycle in the graph?",
+        "Why is the forward pass order also topological?"
+      ],
+      "mistakes": [
+        "Processing nodes in the order they were created, forward.",
+        "Forgetting that a node may have several consumers."
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-and-derive-backprop-from-scratch"
+        }
+      ],
+      "sources": [
+        "https://github.com/karpathy/micrograd",
+        "https://www.youtube.com/watch?v=VMj-3S1tku0",
+        "https://d2l.ai/chapter_multilayer-perceptrons/backprop.html"
+      ]
+    },
+    {
+      "id": "accumulate-gradients",
+      "tier": "must",
+      "question": "Why must gradients be accumulated (+=) when a value is used in several places? Give an example where overwriting gives the wrong answer.",
+      "tests": "The multivariable chain rule in practice.",
+      "answer": "If a value a feeds several nodes, a small change in a affects the loss through **every** path, so the total derivative is the sum over paths:\n\n∂L/∂a = Σ over each use u of (∂L/∂u)·(∂u/∂a)\n\nExample: f = d · e with d = a · b and e = a + b, at a = −2, b = 3. Then d = −6, e = 1, f = −6.\n- ∂f/∂d = e = 1, ∂f/∂e = d = −6.\n- Through d: ∂f/∂d · ∂d/∂a = 1 · b = 3.\n- Through e: ∂f/∂e · ∂e/∂a = −6 · 1 = −6.\n- Correct ∂f/∂a = 3 + (−6) = **−3** (check: f = a²b + ab², ∂f/∂a = 2ab + b² = −12 + 9 = −3).\n\nIf each backward step **overwrites** a.grad, only the last contribution survives: a.grad = −6 or 3 depending on order. The same happens with `b = a + a` (true gradient 2, overwritten 1).\n\nConsequences in frameworks:\n- Each operation **adds** into its inputs' `.grad`, which is why PyTorch accumulates across `backward()` calls and you must zero gradients each training step.\n- Weight sharing (the same embedding used for input and output, or tied weights in an RNN across time steps) relies on accumulation.",
+      "followUps": [
+        "Why does PyTorch accumulate gradients across backward calls?",
+        "How does weight tying use this?",
+        "Where is gradient accumulation used deliberately?"
+      ],
+      "mistakes": [
+        "Overwriting gradients in a hand-written engine.",
+        "Forgetting to zero gradients between steps in PyTorch."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-and-debug-backprop-in-numpy"
+        }
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=VMj-3S1tku0",
+        "https://github.com/karpathy/micrograd",
+        "https://docs.pytorch.org/docs/stable/notes/autograd.html"
+      ]
+    },
+    {
+      "id": "local-derivatives",
+      "tier": "must",
+      "question": "Write the backward rule (local derivative times upstream gradient) for add, multiply, power, exp, log, tanh, sigmoid and ReLU nodes.",
+      "tests": "Knowing the building blocks every engine needs.",
+      "answer": "For a node out = f(inputs) with upstream gradient g = ∂L/∂out, each input receives (local derivative) × g:\n\n- **add** out = a + b: a += g, b += g.\n- **multiply** out = a · b: a += b · g, b += a · g.\n- **power** out = aᵏ (constant k): a += k · aᵏ⁻¹ · g.\n- **exp** out = eᵃ: a += out · g (reuse the saved output).\n- **log** out = log a: a += g / a.\n- **tanh** out = tanh a: a += (1 − out²) · g.\n- **sigmoid** out = σ(a): a += out · (1 − out) · g.\n- **ReLU** out = max(0, a): a += (a > 0) · g.\n- **sub** and **div** follow from add, mul and power: a − b = a + (−1)·b; a / b = a · b⁻¹.\n- **sum** over elements: every input element += g. **mean**: += g / n.\n\nImplementation notes:\n- Save what the backward pass needs during the forward pass (inputs for mul, outputs for exp, tanh, sigmoid).\n- Use the output form where possible (it avoids recomputation and is numerically nicer).\n- For tensors, the same rules apply element-wise; matrix multiply out = A B gives A.grad += g Bᵀ and B.grad += Aᵀ g, and broadcasting in the forward pass becomes summing over the broadcast dimensions in the backward pass.",
+      "followUps": [
+        "Which values must be saved for the backward pass?",
+        "What is the gradient of max(a, b)?",
+        "How do you handle a broadcast bias in the backward pass?"
+      ],
+      "mistakes": [
+        "Using the input where the output is needed (tanh, sigmoid, exp).",
+        "Forgetting to sum gradients over broadcast dimensions."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-backprop-for-a-tiny-network"
+        }
+      ],
+      "sources": [
+        "https://github.com/karpathy/micrograd",
+        "https://d2l.ai/chapter_multilayer-perceptrons/backprop.html"
+      ]
+    },
+    {
+      "id": "implement-tiny-network",
+      "tier": "must",
+      "question": "Implement forward and backward passes for a two-layer network with a ReLU hidden layer and softmax cross-entropy output in NumPy, then a training loop.",
+      "tests": "Turning backprop into correct, vectorised code.",
+      "answer": "```python\nimport numpy as np\n\ndef init(d_in, d_h, k, rng):\n    return {\"W1\": rng.normal(0, np.sqrt(2 / d_in), (d_in, d_h)), \"b1\": np.zeros(d_h),\n            \"W2\": rng.normal(0, np.sqrt(1 / d_h), (d_h, k)), \"b2\": np.zeros(k)}\n\ndef forward_backward(p, X, y):\n    N = len(X)\n    Z1 = X @ p[\"W1\"] + p[\"b1\"]            # (N, h)\n    H = np.maximum(Z1, 0)\n    S = H @ p[\"W2\"] + p[\"b2\"]             # logits (N, k)\n    S = S - S.max(1, keepdims=True)       # stability: subtract the row max\n    logp = S - np.log(np.exp(S).sum(1, keepdims=True))\n    loss = -logp[np.arange(N), y].mean()\n    dS = np.exp(logp); dS[np.arange(N), y] -= 1; dS /= N      # softmax - one-hot, averaged\n    g = {\"W2\": H.T @ dS, \"b2\": dS.sum(0)}\n    dH = dS @ p[\"W2\"].T\n    dZ1 = dH * (Z1 > 0)\n    g[\"W1\"] = X.T @ dZ1; g[\"b1\"] = dZ1.sum(0)\n    return loss, g\n\ndef train(X, y, k, d_h=64, lr=0.1, steps=500, seed=0):\n    rng = np.random.default_rng(seed)\n    p = init(X.shape[1], d_h, k, rng)\n    for _ in range(steps):\n        loss, g = forward_backward(p, X, y)\n        for name in p:\n            p[name] -= lr * g[name]\n    return p, loss\n```\n\nPoints to explain:\n- Subtracting the row maximum before exponentiating (log-sum-exp) prevents overflow without changing the softmax.\n- The logit gradient is (softmax − one-hot) / N; bias gradients sum over the batch (the backward of broadcasting).\n- He initialisation for the ReLU layer.\n- **Verify** with finite differences on a few weights, or against PyTorch autograd, and check that the loss starts near ln(k) and falls; overfit a tiny batch first.",
+      "followUps": [
+        "How would you check these gradients?",
+        "How do you add L2 regularisation?",
+        "What changes for a sigmoid output with binary labels?"
+      ],
+      "mistakes": [
+        "Computing softmax without subtracting the maximum.",
+        "Forgetting to divide by N or to sum bias gradients.",
+        "Using the ReLU output instead of its input for the mask."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-backprop-for-a-tiny-network"
+        },
+        {
+          "company": "Waymo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-softmax-cross-entropy-forward-and-backward-passes-and-a-training-loop"
+        },
+        {
+          "company": "Anthropic",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-and-derive-backprop-from-scratch"
+        }
+      ],
+      "sources": [
+        "https://d2l.ai/chapter_multilayer-perceptrons/backprop.html",
+        "https://cs231n.github.io/optimization-2/"
+      ]
+    },
+    {
+      "id": "debug-backprop",
+      "tier": "often",
+      "question": "Your hand-written backpropagation trains, but the loss plateaus early, or gradients disagree with PyTorch. How do you find the bug?",
+      "tests": "Systematic debugging of gradient code.",
+      "answer": "1. **Gradient check**: compare analytic gradients with central differences (f(θ + h) − f(θ − h)) / 2h on a few parameters, using float64 and h ≈ 1e-5; relative error below about 1e-6 is good. Check each layer separately to localise the bug. (Turn off dropout and other randomness first.)\n2. **Compare with autograd**: run the same weights and batch through PyTorch and diff every intermediate gradient, layer by layer.\n3. **Shape audit**: print shapes of every gradient; the gradient of a parameter must have the parameter's shape. Broadcast mistakes often run without error but give wrong values (for example a bias gradient not summed over the batch).\n4. **Common culprits**:\n   - missing `+=` for values used twice; or forgetting to zero gradients between steps;\n   - using the activation's output where the input is needed (ReLU mask, tanh derivative);\n   - softmax computed without subtracting the max, giving inf or NaN;\n   - forgetting 1/N in the loss gradient, which effectively changes the learning rate;\n   - transposes in matrix gradients (dW = Xᵀ dZ, dX = dZ Wᵀ).\n5. **Training sanity checks**: the starting loss should be ≈ ln(k) for k classes; the model should overfit 5 to 10 examples to near-zero loss; the loss should fall with a small learning rate.",
+      "followUps": [
+        "Why use central differences instead of one-sided?",
+        "Why does gradient checking need float64?",
+        "How would ReLU's kink affect a gradient check?"
+      ],
+      "mistakes": [
+        "Checking gradients with dropout on.",
+        "Using a too-small h in float32."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-and-debug-backprop-in-numpy"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/build-and-troubleshoot-image-classification-and-backprop"
+        }
+      ],
+      "sources": [
+        "https://cs231n.github.io/neural-networks-3/#gradcheck",
+        "https://karpathy.github.io/2019/04/25/recipe/"
+      ]
+    },
+    {
+      "id": "scalar-vs-tensor",
+      "tier": "often",
+      "question": "Why are scalar autograd engines like micrograd slow, and what do tensor frameworks such as PyTorch do instead?",
+      "tests": "From the idea to practical systems.",
+      "answer": "A scalar engine creates one graph node (a Python object) for every single arithmetic operation. A tiny network of 105 parameters needs about 300 nodes per input example, so one batch builds tens of thousands of Python objects, each with interpreter overhead and poor memory locality. In this lesson's notebook, 150 training steps take about 30 seconds with the scalar engine and a fraction of a second in PyTorch.\n\n**Tensor frameworks** apply the same chain-rule ideas to whole arrays:\n- **One node per tensor operation**: a matrix multiply of thousands of numbers is one node with one backward rule (A.grad += G Bᵀ).\n- **Optimised kernels**: the work runs in compiled C++/CUDA, vectorised and parallel on CPUs and GPUs, using BLAS libraries and tensor cores.\n- **Saved tensors and graph recording**: each output records a `grad_fn` linking to its inputs; `backward()` walks this graph in reverse.\n- **Compilation**: `torch.compile` traces the graph and fuses many small operations into fewer kernels, cutting memory traffic.\n- **Memory management**: intermediate tensors are freed as soon as the backward pass no longer needs them.\n\nThe mathematics is identical, which is why building a scalar engine is a good way to understand what the framework does.",
+      "followUps": [
+        "What is a grad_fn?",
+        "What does operator fusion save?",
+        "Why does Python overhead matter less for big tensors?"
+      ],
+      "mistakes": [
+        "Thinking frameworks use a different algorithm than backprop.",
+        "Ignoring the memory cost of saved tensors."
+      ],
+      "reported": [],
+      "sources": [
+        "https://github.com/karpathy/micrograd",
+        "https://docs.pytorch.org/docs/stable/notes/autograd.html",
+        "https://docs.pytorch.org/tutorials/intermediate/torch_compile_tutorial.html"
+      ]
+    },
+    {
+      "id": "backprop-memory",
+      "tier": "often",
+      "question": "Why does training use much more memory than inference? What is activation checkpointing?",
+      "tests": "The memory side of backpropagation.",
+      "answer": "**Inference** only needs the current layer's input and output; each activation can be freed as soon as the next layer has used it.\n\n**Training** must run the backward pass, and most local derivatives need values from the forward pass (the input of each matrix multiply to compute the weight gradient, the output of each tanh, the mask of each ReLU). So the framework **keeps these activations** for every layer until the backward pass reaches it. Memory therefore scales with batch size × sequence length × depth × width. On top of that, training stores **gradients** (one per parameter) and **optimiser state** (Adam: two more per parameter), often in float32.\n\n**Activation checkpointing** (gradient checkpointing, rematerialisation; Chen and colleagues, 2016): store activations only at some layers (checkpoints) and **recompute** the others during the backward pass from the nearest checkpoint. Checkpointing every √n layers reduces activation memory from O(n) to O(√n) for about one extra forward pass of compute (typically 20 to 35% more training time). In PyTorch: `torch.utils.checkpoint.checkpoint` around blocks.\n\nOther memory tools: mixed precision (smaller activations), gradient accumulation (smaller micro-batches), sharding optimiser state and parameters across devices (ZeRO/FSDP), and activation offloading to CPU.",
+      "followUps": [
+        "What is the memory of Adam for a 7B-parameter model?",
+        "Which layers would you checkpoint in a transformer?",
+        "How does sequence length affect activation memory?"
+      ],
+      "mistakes": [
+        "Saying inference and training need the same memory.",
+        "Forgetting optimiser state."
+      ],
+      "reported": [
+        {
+          "company": "Roblox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/distributed-training-strategies-and-how-backpropagation-works-in-each"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1604.06174",
+        "https://docs.pytorch.org/docs/stable/checkpoint.html"
+      ]
+    },
+    {
+      "id": "matrix-backprop",
+      "tier": "often",
+      "question": "Derive the gradients for a chain of linear layers y = W₃W₂W₁x with loss L(y). How do they generalise to batches?",
+      "tests": "Matrix calculus without memorising.",
+      "answer": "Name the intermediates: h₁ = W₁x, h₂ = W₂h₁, y = W₃h₂, and let g = ∂L/∂y (a column vector).\n\nFor a linear map out = W·in, with upstream gradient G = ∂L/∂out:\n- ∂L/∂W = G · inᵀ (outer product, same shape as W);\n- ∂L/∂in = Wᵀ · G (passed to the previous layer).\n\nSo, walking back:\n- ∂L/∂W₃ = g h₂ᵀ, and ∂L/∂h₂ = W₃ᵀ g;\n- ∂L/∂W₂ = (W₃ᵀ g) h₁ᵀ, and ∂L/∂h₁ = W₂ᵀ W₃ᵀ g;\n- ∂L/∂W₁ = (W₂ᵀ W₃ᵀ g) xᵀ.\n\n**Shape check** is the quickest way to get these right: ∂L/∂W must have W's shape, and the only way to combine a (out × 1) and a (1 × in) vector into (out × in) is the outer product.\n\n**Batches** with rows as examples (Y = X W₁ᵀ W₂ᵀ W₃ᵀ in PyTorch's layout, or Y = X A for A = in × out): ∂L/∂A = Xᵀ G and ∂L/∂X = G Aᵀ, which sums the per-example outer products over the batch.\n\n**Why it matters**: products of many matrices (W₂ᵀ W₃ᵀ …) are why gradients vanish or explode with depth, and why initialisation keeps each layer's scale near 1. Note the product of linear layers is itself linear, so without activations this network is just one matrix.",
+      "followUps": [
+        "What changes if there is a ReLU between layers?",
+        "Why does the gradient of W₁ depend on W₂ and W₃?",
+        "How do you derive these with a shape check only?"
+      ],
+      "mistakes": [
+        "Getting transposes wrong.",
+        "Treating the batch gradient as an average without dividing by N in the loss."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/derive-backpropagation-for-matrix-product-layers"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-minigpt-and-backpropagate-matmul"
+        }
+      ],
+      "sources": [
+        "https://cs231n.github.io/optimization-2/",
+        "https://d2l.ai/chapter_multilayer-perceptrons/backprop.html"
+      ]
+    },
+    {
+      "id": "custom-autograd-function",
+      "tier": "senior",
+      "question": "When and how would you write a custom autograd function in PyTorch? Show the forward and backward for a numerically stable operation.",
+      "tests": "Extending autograd safely.",
+      "answer": "**When**: an operation's naive autograd graph is numerically unstable, too memory-hungry, or impossible (a call to non-PyTorch code, a straight-through estimator for a non-differentiable step, a fused kernel).\n\n**How**: subclass `torch.autograd.Function` with static `forward(ctx, ...)` and `backward(ctx, grad_out)`. Save what backward needs with `ctx.save_for_backward`; return one gradient per input (None for non-tensors).\n\nExample: log(1 + eˣ) (softplus) computed naively overflows for large x; its derivative is sigmoid(x).\n\n```python\nimport torch\n\nclass StableSoftplus(torch.autograd.Function):\n    @staticmethod\n    def forward(ctx, x):\n        ctx.save_for_backward(x)\n        return torch.clamp(x, min=0) + torch.log1p(torch.exp(-x.abs()))\n\n    @staticmethod\n    def backward(ctx, grad_out):\n        (x,) = ctx.saved_tensors\n        return grad_out * torch.sigmoid(x)\n\nx = torch.randn(8, dtype=torch.float64, requires_grad=True)\nassert torch.autograd.gradcheck(StableSoftplus.apply, (x,))\n```\n\nPractices: verify with `torch.autograd.gradcheck` in float64; save outputs rather than inputs when cheaper; handle `ctx.needs_input_grad` to skip unused gradients; support double backward only if needed (for example for second-order methods); prefer composing existing ops unless there is a real reason, since custom functions can block `torch.compile` optimisations.\n\nAnother example interviewers like: the backward of a prefix product without division (inputs may be zero), computed with prefix and suffix products in linear time.",
+      "followUps": [
+        "What is a straight-through estimator?",
+        "How do you test a custom backward?",
+        "How would you implement the prefix-product backward without division?"
+      ],
+      "mistakes": [
+        "Returning the wrong number of gradients from backward.",
+        "Saving tensors as attributes on ctx instead of save_for_backward."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/hand-written-gradients-prefix-product-backward-pass-and-stable-cross-entropy"
+        }
+      ],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/notes/extending.html",
+        "https://docs.pytorch.org/docs/stable/generated/torch.autograd.gradcheck.gradcheck.html"
+      ]
+    },
+    {
+      "id": "prefix-product-backward",
+      "tier": "senior",
+      "question": "Given y_i = x_1 · x_2 · … · x_i (a prefix product), write the backward pass ∂L/∂x in linear time without dividing (inputs may contain zeros).",
+      "tests": "Deriving and implementing a non-trivial backward rule.",
+      "answer": "∂y_i/∂x_j = Π_{k ≤ i, k ≠ j} x_k for j ≤ i, and 0 for j > i. With upstream gradients g_i = ∂L/∂y_i:\n\n∂L/∂x_j = Σ_{i ≥ j} g_i · Π_{k ≤ i, k ≠ j} x_k = P_{j−1} · Σ_{i ≥ j} g_i · Π_{j < k ≤ i} x_k\n\nwhere P_{j−1} = x_1 ⋯ x_{j−1} (P_0 = 1). The naive version divides y_i by x_j, which fails when x_j = 0, and is O(n²) if done per pair.\n\nDefine the suffix accumulator S_j = Σ_{i ≥ j} g_i · Π_{j < k ≤ i} x_k. It satisfies a backward recurrence:\n\nS_n = g_n,   S_j = g_j + x_{j+1} · S_{j+1}\n\nSo:\n\n```python\ndef prefix_product_backward(x, g):\n    n = len(x)\n    P = [1.0] * (n + 1)                 # P[j] = x[0] * ... * x[j-1]\n    for j in range(n):\n        P[j + 1] = P[j] * x[j]\n    grad, S = [0.0] * n, 0.0\n    for j in range(n - 1, -1, -1):\n        S = g[j] + (x[j + 1] * S if j + 1 < n else 0.0)\n        grad[j] = P[j] * S\n    return grad\n```\n\nO(n) time, no division, correct with zeros. Verify against autograd on `torch.cumprod` (whose own backward handles zeros carefully) and with finite differences.",
+      "followUps": [
+        "How would you vectorise this for a batch of sequences?",
+        "Why does division fail even with no exact zeros?",
+        "How would you test it?"
+      ],
+      "mistakes": [
+        "Dividing by x_j.",
+        "An O(n²) double loop."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/hand-written-gradients-prefix-product-backward-pass-and-stable-cross-entropy"
+        }
+      ],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/generated/torch.cumprod.html",
+        "https://prachub.com/interview-questions/hand-written-gradients-prefix-product-backward-pass-and-stable-cross-entropy"
+      ]
+    },
+    {
+      "id": "backprop-distributed",
+      "tier": "senior",
+      "question": "How do the forward pass, backpropagation and weight updates split across devices in data parallel, tensor parallel and pipeline parallel training?",
+      "tests": "Backprop at scale.",
+      "answer": "- **Data parallel (DDP)**: every device holds a full copy of the model and processes a different slice of the batch. Forward and backward run locally; gradients are **averaged with all-reduce** (overlapped with the backward pass, bucket by bucket); every device applies the same update. **FSDP/ZeRO** shards parameters, gradients and optimiser state across devices and gathers each layer's weights just in time, cutting memory.\n- **Tensor (model) parallel**: a single layer's matrices are split across devices (for example W₁ by columns, W₂ by rows in an MLP block). Each device computes part of the matmul; an all-reduce (or all-gather) combines partial results in the forward pass, and the mirrored communication happens in the backward pass. Needs fast interconnect within a node.\n- **Pipeline parallel**: layers are split into stages on different devices. The batch is cut into micro-batches that flow through the stages; activations pass forward and gradients pass backward between stages. Schedules such as 1F1B (one forward, one backward) keep devices busy and limit stored activations; the idle time at the start and end is the \"bubble\".\n- Large models combine all three (3D parallelism), plus sequence/context parallelism for long inputs and expert parallelism for mixture-of-experts layers.\n\nIn every case backprop itself is unchanged; what changes is where each partial product lives and which collective operation reassembles the gradients.",
+      "followUps": [
+        "What is the pipeline bubble and how do you shrink it?",
+        "Why is tensor parallelism usually kept within a node?",
+        "How does FSDP save memory compared with DDP?"
+      ],
+      "mistakes": [
+        "Saying data parallel averages weights rather than gradients.",
+        "Ignoring communication cost."
+      ],
+      "reported": [
+        {
+          "company": "Roblox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/distributed-training-strategies-and-how-backpropagation-works-in-each"
+        }
+      ],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/notes/ddp.html",
+        "https://arxiv.org/abs/1909.08053",
+        "https://arxiv.org/abs/1910.02054"
+      ]
+    },
+    {
+      "id": "nondifferentiable-ops",
+      "tier": "often",
+      "question": "How does backpropagation handle operations that are not differentiable everywhere, such as ReLU at 0, max-pooling, argmax and rounding?",
+      "tests": "Subgradients, routing and straight-through estimators.",
+      "answer": "- **Kinks (ReLU at 0, |x| at 0)**: the function has no derivative at a single point; frameworks pick a **subgradient** (PyTorch uses 0 for ReLU at exactly 0). Hitting exactly 0 is rare in floating point, and any value between the one-sided slopes is a valid choice for optimisation.\n- **max and max-pooling**: the gradient is **routed** to the input that was the maximum (1 for it, 0 for the others); ties are broken by convention. The forward pass saves which input won.\n- **Piecewise constant functions (argmax, rounding, thresholding, sampling a discrete value)**: the true derivative is 0 almost everywhere, so no learning signal flows. Options:\n  - **straight-through estimator (STE)**: use the step in the forward pass but pretend it was the identity (or a smooth function) in the backward pass; used for quantisation-aware training and binary networks; in PyTorch: `x + (round(x) - x).detach()`;\n  - **relaxations**: replace argmax with softmax (with a temperature), or sampling with **Gumbel-softmax**;\n  - **score-function (REINFORCE) estimators** for sampled discrete choices, with variance reduction;\n  - redesign the model so the non-differentiable step happens outside training (for example thresholds tuned after training).\n- **Clipping and clamping**: gradient is passed where the input is inside the range and 0 outside.\n\nImplementation: these rules are just the backward functions of those operations; a custom `torch.autograd.Function` lets you define an STE or other surrogate explicitly.",
+      "followUps": [
+        "How does quantisation-aware training use a straight-through estimator?",
+        "What is the Gumbel-softmax trick?",
+        "Why is ReLU's kink not a practical problem?"
+      ],
+      "mistakes": [
+        "Saying backprop cannot work with ReLU.",
+        "Using argmax inside a training loss and expecting gradients."
+      ],
+      "reported": [],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/notes/extending.html",
+        "https://arxiv.org/abs/1308.3432",
+        "https://arxiv.org/abs/1611.01144"
+      ]
+    }
+  ]
+}

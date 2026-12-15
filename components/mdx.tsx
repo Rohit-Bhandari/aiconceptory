@@ -34,6 +34,9 @@ import { PCAExplorer } from '@/components/lesson/PCAExplorer';
 import { IsolationExplorer } from '@/components/lesson/IsolationExplorer';
 import { RecommenderExplorer } from '@/components/lesson/RecommenderExplorer';
 import { BacktestExplorer } from '@/components/lesson/BacktestExplorer';
+import { XorExplorer } from '@/components/lesson/XorExplorer';
+import { BackpropStepper } from '@/components/lesson/BackpropStepper';
+import { InitExplorer } from '@/components/lesson/InitExplorer';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -74,6 +77,9 @@ export function getMDXComponents(components?: MDXComponents) {
     IsolationExplorer,
     RecommenderExplorer,
     BacktestExplorer,
+    XorExplorer,
+    BackpropStepper,
+    InitExplorer,
     ...components,
   } satisfies MDXComponents;
 }
