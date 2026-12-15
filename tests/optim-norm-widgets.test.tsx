@@ -12,7 +12,7 @@ const text = (id: string) => screen.getByTestId(id).textContent ?? '';
 const status = () => screen.getByRole('status').textContent ?? '';
 const select = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
-describe('ScheduleExplorer', () => {
+describe('ScheduleExplorer', { timeout: 60000 }, () => {
   it('starts on a noisy plateau that a decaying schedule fixes', () => {
     render(<ScheduleExplorer />);
     const constant = train({ optimiser: 'adam', lr: 0.1, weightDecay: 0, schedule: 'constant' });

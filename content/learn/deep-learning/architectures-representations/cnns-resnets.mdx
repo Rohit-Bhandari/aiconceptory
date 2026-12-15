@@ -3,10 +3,110 @@ title: "CNNs and ResNets"
 description: "Explain convolutions and why skip connections made very deep networks trainable."
 id: "6-cnns-resnets"
 number: "6.1"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 30
 difficulty: intermediate
 topics: ["Convolution, stride and pooling","Feature maps and receptive fields","ResNet skip connections","Transfer learning with pretrained CNNs"]
 ---
+
+A dense layer treats an image as a long list of unrelated numbers. A 224 × 224 colour image has 150,528 inputs, so a single dense layer of 1,000 units needs 150 million weights, ignores the fact that nearby pixels belong together, and has to relearn a pattern separately for every position. Convolutional networks (CNNs) fix all three problems with one idea: a small set of weights slid across the image. They powered the deep learning boom in vision from AlexNet in 2012, and ResNets, which added skip connections, made networks with 100+ layers trainable. Interviewers test both the arithmetic and the reasoning: in 2025 and 2026 Tesla, Apple and Qualcomm asked candidates to compute convolution shapes and parameter counts, Apple and Waymo had them write a convolution in code, and Amazon, Roblox and Snapchat asked why CNNs suit images and how they compare with transformers. By the end of this lesson you will be able to:
+
+- compute a convolution by hand, and the output size and parameter count of a convolutional layer,
+- explain feature maps, pooling and receptive fields,
+- explain the degradation problem and how residual blocks solve it,
+- reuse a pretrained CNN through feature extraction or fine-tuning.
+
+## Convolution, stride and pooling
+
+A **convolution** slides a small grid of weights, the **kernel** or **filter**, over the image. At each position it multiplies the kernel by the pixels under it and adds everything up, giving one number of the output. Doing this at every position produces a **feature map**: a picture of where the pattern the kernel describes appears. Deep-learning libraries do not flip the kernel first, so strictly this is cross-correlation, but everyone calls it convolution.
+
+Grant Sanderson (3Blue1Brown) shows how a 3 × 3 kernel blurs an image or finds its edges, and how a CNN learns its kernels from data:
+
+<VideoEmbed id="KuXjwB4LzSA" title="But what is a convolution? (image kernels)" credit="3Blue1Brown" start={515} end={771} />
+
+Three choices shape the output:
+- **Kernel size k:** usually 3 × 3 in modern networks (sometimes 1 × 1, 5 × 5 or 7 × 7).
+- **Stride s:** how far the kernel moves each step. Stride 2 roughly halves the width and height.
+- **Padding p:** zeros added around the border. "Same" padding (p = ⌊k / 2⌋ with stride 1) keeps the size unchanged.
+
+The output size is **⌊(n + 2p − k) / s⌋ + 1** for an n × n input. Real layers have several input channels (3 for RGB) and many output channels: each output channel has its own k × k × C_in kernel, so a layer has **k × k × C_in × C_out + C_out** parameters, whatever the image size. A 3 × 3 layer from 64 to 128 channels has 73,856 parameters, the same for a 32 × 32 image as for a 1,000 × 1,000 one.
+
+**Pooling** shrinks feature maps: 2 × 2 max pooling keeps the largest value in each 2 × 2 block, halving width and height and making the output tolerant to small shifts. Many modern networks replace pooling with stride-2 convolutions, and end with **global average pooling**, which averages each channel over the whole map, so the network works at any input size. A **1 × 1 convolution** looks at one position but mixes channels: it is a dense layer applied at every pixel, used to change the number of channels cheaply.
+
+Try it on real Fashion-MNIST images. The last two kernels are real first-layer filters from a small CNN trained on this data; they are messier than the hand-made ones, but still clearly respond to edges at particular angles:
+
+<ConvExplorer />
+
+## Feature maps and receptive fields
+
+Stacking convolutional layers builds a hierarchy. The first layer responds to edges and colour blobs, later layers combine those into textures and parts, and the last layers respond to whole objects (Zeiler and Fergus visualised exactly this in 2014).
+
+The **receptive field** of a unit is the patch of input pixels it depends on. Each layer adds (k − 1) times the total stride so far: **r = r_prev + (k − 1) × j_prev**, where j is the step between neighbouring units, multiplied by each layer's stride. Two consequences:
+- **Two 3 × 3 layers see a 5 × 5 patch, and three see 7 × 7**, the same as one 7 × 7 layer, but with 27 C² weights instead of 49 C² and two extra non-linearities. This is why VGG and almost everything since use stacks of 3 × 3 convolutions.
+- **Strides and pooling make the field grow fast.** ResNet-18's last layer has a theoretical receptive field of 435 pixels, larger than its 224-pixel input. The *effective* receptive field, where the gradient is actually large, is much smaller and roughly Gaussian (Luo and colleagues, 2016).
+
+Two properties come from sharing weights across positions. Convolutions are **translation-equivariant**: shift the input and the feature map shifts the same way. Pooling and global averaging add some **invariance**: the final answer changes little when the object moves. In the notebook, moving every test image 2 pixels drops an MLP from 86.4% to 38.9% accuracy, but a small CNN only from 87.3% to 60.8%, with 11 times fewer parameters. A CNN is not fully shift-invariant, though; random shifts and crops during training (data augmentation) close the rest of the gap.
+
+## ResNet skip connections
+
+By 2015, networks with 20 to 30 layers trained well thanks to good initialisation (lesson 5.3) and BatchNorm (lesson 5.5), yet making them deeper made them **worse**, and not through overfitting: a 56-layer plain network had *higher training error* than a 20-layer one on CIFAR-10. He and colleagues called this the **degradation problem**. A deeper network could in principle copy the shallow one and set the extra layers to the identity, but optimisers struggle to find that solution through a stack of non-linear layers.
+
+Their fix, the **residual block**, adds the block's input to its output: **y = ReLU(F(x) + x)**. The layers only need to learn the change F(x) = y − x, and "change nothing" is just F = 0, which is easy to reach when the weights are small. The addition also gives gradients a direct path back through the network (lesson 5.5 covers that side). Andrew Ng explains why this means extra residual blocks rarely hurt:
+
+<VideoEmbed id="RYth6EbBUqM" title="Why ResNets Work" credit="DeepLearning.AI (Andrew Ng)" start={58} end={345} />
+
+<Mermaid chart={`flowchart LR
+  X["x<br/>(C channels, H × W)"] --> C1["3 × 3 conv<br/>BatchNorm, ReLU"] --> C2["3 × 3 conv<br/>BatchNorm"] --> ADD(("+")) --> R["ReLU"] --> Y["y = ReLU(F(x) + x)"]
+  X -->|"identity shortcut<br/>(1 × 1 conv, stride 2,<br/>when the shape changes)"| ADD`} />
+
+Details that come up in interviews:
+- **When shapes differ** (more channels, or stride 2 to halve the size), the shortcut becomes a 1 × 1 convolution with stride 2, a **projection shortcut**, so the two tensors can be added.
+- **Bottleneck blocks** in ResNet-50 and deeper use 1 × 1 (reduce channels), 3 × 3, then 1 × 1 (expand) convolutions: cheaper than two 3 × 3 layers at high channel counts.
+- **Results:** a 152-layer ResNet won ImageNet classification in 2015 with 3.57% top-5 error (an ensemble), and the paper trained a 1,202-layer network on CIFAR-10 without optimisation trouble.
+
+In the notebook, plain networks of 8, 32 and 56 layers reach training losses of 0.573, 0.755 and 1.237 after 3 epochs: deeper is worse. With residual connections, 32 layers trains best (0.517) and 56 layers (0.673) stays far ahead of its plain twin.
+
+Skip connections spread everywhere: DenseNet concatenates all earlier feature maps, U-Net links encoder and decoder layers for segmentation, and every transformer block wraps attention and its feed-forward layer in a residual connection. Pure CNNs remain strong: ConvNeXt (2022) modernised ResNet's design and matched vision transformers at similar size, and CNNs still dominate on phones and edge devices, where their efficiency matters.
+
+## Transfer learning with pretrained CNNs
+
+Training a CNN from scratch needs a lot of labelled data. The usual alternative is to start from a network pretrained on a large dataset such as ImageNet, whose early layers already detect edges, textures and shapes that are useful almost everywhere:
+
+- **Feature extraction (linear probe):** freeze the pretrained network, remove its final layer, and train only a new small classifier on its outputs. Cheap, works with very few labels, best when your images look like the pretraining images.
+- **Fine-tuning:** replace the final layer and continue training the whole network with a small learning rate (often 10 times smaller for the pretrained layers than for the new head). Better when you have more data or your images differ from the pretraining data.
+
+In the notebook, with only 30 Fashion-MNIST images per class, fine-tuning an ImageNet ResNet-18 reaches 80.7%, against 75.1% for a small CNN trained from scratch; the frozen features alone give 77.5%. With 100 images per class: 85.6% fine-tuned, 82.5% from scratch, 82.1% frozen. Greyscale clothing images are far from ImageNet's colour photos, so adapting the whole network pays off more than reusing frozen features.
+
+Practical points:
+- **Preprocess exactly as in pretraining:** the same input size range, three channels, and the same normalisation (ImageNet's mean and standard deviation).
+- **BatchNorm with small fine-tuning batches:** keep the pretrained running statistics (put BatchNorm layers in eval mode) or use larger batches (lesson 5.5).
+- **Use data augmentation** (random crops, flips, colour jitter) when data is scarce.
+- Self-supervised and image-text backbones (DINOv2, CLIP) often transfer better than ImageNet classifiers; module 6.4 covers how they are trained.
+
+## Notebook
+
+The notebook builds and tests each idea in this lesson on Fashion-MNIST, in about 10 minutes on a CPU (2 on a Colab GPU):
+
+- A convolution written with loops matches `F.conv2d` to about 10⁻⁷, and every output size follows ⌊(n + 2p − k) / s⌋ + 1.
+- A small CNN (9,226 parameters, 87.3%) beats an MLP (101,770 parameters, 86.4%), and keeps 60.8% when every test image is shifted 2 pixels, against the MLP's 38.9%.
+- Receptive fields measured by backpropagating from one unit match the formula: 5, 6, 10 and 12 pixels through the CNN's layers.
+- Plain networks of 8, 32 and 56 layers reach training losses of 0.573, 0.755 and 1.237 after 3 epochs; the 32-layer residual network reaches 0.517.
+- A pretrained ResNet-18 fine-tuned on 30 images per class reaches 80.7%, against 75.1% for a CNN trained from scratch and 77.5% for frozen features.
+
+<OpenInColab notebook="notebooks/architectures-representations/cnns-resnets.ipynb" />
+
+### Common mistakes
+
+- Forgetting padding and getting a smaller feature map than expected, or mixing up the output-size formula.
+- Counting convolution parameters as if they depended on the image size.
+- Using a dense layer on raw pixels for image tasks.
+- Explaining residual connections only as "fixing vanishing gradients", without the degradation problem.
+- Adding a shortcut when the shapes differ, without a projection.
+- Feeding a pretrained network images normalised differently from its training data.
+- Fine-tuning a pretrained network with the large learning rate used for training from scratch.
+
+## Interview questions
+
+<InterviewQA lesson="6-cnns-resnets" />

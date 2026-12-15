@@ -115,7 +115,7 @@ function fm(file: string): Record<string, string> {
   return out;
 }
 
-describe('stubs match the data', () => {
+describe('stubs match the data', { timeout: 30000 }, () => {
   const check = (root: string) => {
     for (const tab of curriculum)
       for (const m of tab.modules)

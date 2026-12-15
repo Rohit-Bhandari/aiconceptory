@@ -42,6 +42,8 @@ import { DepthExplorer } from '@/components/lesson/DepthExplorer';
 import { NormAxes } from '@/components/lesson/NormAxes';
 import { PrecisionExplorer } from '@/components/lesson/PrecisionExplorer';
 import { LossDoctor } from '@/components/lesson/LossDoctor';
+import { ConvExplorer } from '@/components/lesson/ConvExplorer';
+import { RnnGradients } from '@/components/lesson/RnnGradients';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -90,6 +92,8 @@ export function getMDXComponents(components?: MDXComponents) {
     NormAxes,
     PrecisionExplorer,
     LossDoctor,
+    ConvExplorer,
+    RnnGradients,
     ...components,
   } satisfies MDXComponents;
 }

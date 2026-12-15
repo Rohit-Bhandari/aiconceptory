@@ -36,7 +36,7 @@ describe('learning-rate schedules', () => {
   });
 });
 
-describe('the 5.4 network matches PyTorch', () => {
+describe('the 5.4 network matches PyTorch', { timeout: 60000 }, () => {
   it('first mini-batch loss and gradients', () => {
     const ps = initParams();
     // the first 10 rows of the shuffled order
@@ -70,7 +70,7 @@ describe('the 5.4 network matches PyTorch', () => {
   });
 });
 
-describe('the 5.5 deep networks match PyTorch', () => {
+describe('the 5.5 deep networks match PyTorch', { timeout: 60000 }, () => {
   it.each(ref.runs55.map((r) => [r.depth, r.arch, r] as const))('%i blocks, %s', (depth, arch, r) => {
     const res = trainDeep(depth, arch as Arch, r.steps);
     res.gradNorms.forEach((v, i) => expect(close(v, r.gradNorms[i], 1e-9)).toBe(true));

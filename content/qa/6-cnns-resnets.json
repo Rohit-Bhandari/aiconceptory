@@ -1,0 +1,421 @@
+{
+  "lesson": "6-cnns-resnets",
+  "researched": "2026-12-15",
+  "questions": [
+    {
+      "id": "conv-shapes-params",
+      "tier": "must",
+      "question": "A convolutional layer takes a 32 × 32 × 3 input and has 64 filters of size 5 × 5, stride 1, padding 2. What is the output shape, how many parameters does it have, and how many multiply-accumulates does it need? What changes with stride 2?",
+      "tests": "Computing convolution shapes, parameters and compute exactly.",
+      "answer": "For an input of H × W × C_in, a layer with C_out filters of size k × k, stride s and padding p:\n\n- **Output size:** H_out = ⌊(H + 2p − k) / s⌋ + 1 (same for W), with C_out channels.\n- **Parameters:** each filter has k × k × C_in weights plus one bias, so **k² · C_in · C_out + C_out**. This does not depend on the image size.\n- **Multiply-accumulates (MACs):** every output value needs k² · C_in of them, so **H_out · W_out · C_out · k² · C_in** (FLOPs are usually counted as 2 × MACs).\n\nExample: 32 × 32 × 3 input, 64 filters of 5 × 5, stride 1, padding 2:\n- output 32 × 32 × 64 (padding 2 = ⌊5 / 2⌋ keeps the size);\n- parameters 5 · 5 · 3 · 64 + 64 = **4,864**;\n- MACs 32 · 32 · 64 · 75 = **4,915,200** (about 4.9 million).\n\nChange the stride to 2 and the output becomes 16 × 16 × 64: same parameters, a quarter of the compute.\n\n```python\nimport torch\nfrom torch import nn\n\nlayer = nn.Conv2d(3, 64, kernel_size=5, stride=1, padding=2)\nout = layer(torch.zeros(1, 3, 32, 32))\nparams = sum(p.numel() for p in layer.parameters())\nmacs = out.shape[2] * out.shape[3] * 64 * 5 * 5 * 3\nprint(tuple(out.shape), params, macs)      # (1, 64, 32, 32) 4864 4915200\n```\n\nPoints that catch people out:\n- **Each filter spans all input channels**, so C_in multiplies the parameters; a 3 × 3 conv from 256 to 256 channels has 590,080 parameters.\n- **Bias is often dropped** (`bias=False`) when BatchNorm follows, because BatchNorm's shift makes it redundant.\n- **Grouped and depthwise convolutions** divide the parameters by the number of groups (see the efficiency question).\n- **Memory for activations** (H_out · W_out · C_out per image, kept for the backward pass) often matters more than parameter memory in early layers.",
+      "followUps": [
+        "How many parameters does a 3 × 3 convolution from 256 to 256 channels have?",
+        "Why can the bias be dropped before BatchNorm?",
+        "Which uses more memory in early layers, weights or activations?"
+      ],
+      "mistakes": [
+        "Forgetting that each filter spans all input channels.",
+        "Thinking the parameter count depends on the image size.",
+        "Forgetting the bias, or the floor in the output-size formula."
+      ],
+      "reported": [
+        {
+          "company": "Tesla",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/compute-conv2d-parameter-counts"
+        },
+        {
+          "company": "Apple",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-cnn-shapes-params-and-trade-offs"
+        },
+        {
+          "company": "Qualcomm",
+          "year": 2026,
+          "source": "https://dataford.io/interview-guides/qualcomm/machine-learning-engineer"
+        }
+      ],
+      "sources": [
+        "https://cs231n.github.io/convolutional-networks/",
+        "https://docs.pytorch.org/docs/stable/generated/torch.nn.Conv2d.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/cnns-resnets"
+      ]
+    },
+    {
+      "id": "why-cnn",
+      "tier": "must",
+      "question": "Why do convolutional networks work better than fully connected networks on images? Explain the inductive biases and what you gain from them.",
+      "tests": "Explaining locality, weight sharing and equivariance, not just 'fewer parameters'.",
+      "answer": "Three built-in assumptions (inductive biases) make convolutions far better suited to images than dense layers:\n\n1. **Locality.** Each output depends on a small neighbourhood, because nearby pixels are strongly related and distant ones much less. A dense layer connects every pixel to every unit.\n2. **Weight sharing.** The same filter is applied at every position, so a pattern learned in one place is detected everywhere, and the number of parameters is independent of image size. A dense layer from a 224 × 224 × 3 image to 1,000 units needs 150 million weights; a 3 × 3 conv to 64 channels needs 1,792.\n3. **Translation equivariance.** Shift the input and the feature map shifts the same way. Pooling and global averaging then add some **invariance**, so the final prediction changes little when the object moves.\n\nStacking layers builds a **hierarchy**: edges, then textures, parts and objects, with each layer's receptive field growing.\n\nConsequences:\n- **Far fewer parameters and better generalisation from less data.** In this lesson's notebook, a CNN with 9,226 parameters beats an MLP with 101,770 on Fashion-MNIST (87.3% against 86.4%), and when every test image is shifted by 2 pixels it keeps 60.8% while the MLP drops to 38.9%.\n- **Works on any image size** (with global pooling at the end).\n\nWhen the assumptions do not hold, dense layers or attention do better: tabular data has no spatial structure, and tasks that need long-range interactions from the first layer favour attention. CNNs also suit any grid-like data: audio spectrograms, 1D signals (1D convolutions), video (3D convolutions).",
+      "followUps": [
+        "What kinds of data are a poor fit for convolutions?",
+        "What is the difference between equivariance and invariance?",
+        "How would you use convolutions on audio?"
+      ],
+      "mistakes": [
+        "Saying only 'CNNs have fewer parameters' without explaining why that is safe.",
+        "Claiming CNNs are fully translation-invariant."
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/contrast-cnns-and-fully-connected-networks"
+        },
+        {
+          "company": "Roblox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-overfitting-and-its-remedies-then-how-cnns-work-and-avoid-overfitting"
+        },
+        {
+          "company": "Microsoft",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/compare-cnn-rnn-lstm-and-implement-k-means"
+        }
+      ],
+      "sources": [
+        "https://cs231n.github.io/convolutional-networks/",
+        "https://d2l.ai/chapter_convolutional-neural-networks/index.html",
+        "https://www.youtube.com/watch?v=KuXjwB4LzSA"
+      ]
+    },
+    {
+      "id": "degradation-problem",
+      "tier": "must",
+      "question": "The ResNet paper starts from the 'degradation problem'. What is it, why is it neither overfitting nor simply vanishing gradients, and how do residual blocks fix it? What do you do when the block changes the number of channels?",
+      "tests": "Understanding why ResNets were needed, beyond 'skip connections help gradients'.",
+      "answer": "**The observation (He and colleagues, 2015):** a 56-layer plain CNN had higher **training** error than a 20-layer one on CIFAR-10, and the same on ImageNet (34 versus 18 layers).\n\n**Why it is not overfitting:** overfitting means low training error and high test error. Here the deeper network is worse on the training set itself.\n\n**Why it is not just vanishing gradients:** the networks used careful initialisation and BatchNorm, and the authors checked that gradients and activations had healthy sizes. The deeper network *could* match the shallow one (copy its layers and make the extra layers the identity), so the problem is **optimisation**: SGD does not find that solution through a stack of non-linear layers.\n\n**The fix, residual learning:** let each block learn a change to its input, **y = F(x) + x**, instead of a whole new mapping. If the identity is close to optimal, the block only has to drive F towards zero, which small weights already do. Extra blocks therefore start near \"do nothing\" and can only add value. The shortcut also gives gradients a direct path back (∂y/∂x = I + ∂F/∂x), and the network behaves partly like an ensemble of shallower paths (Veit and colleagues, 2016). Results: ResNet-152 won ImageNet 2015 with 3.57% top-5 error (ensemble), and a 1,202-layer network trained on CIFAR-10.\n\n**When shapes differ** (channels double and the size halves at a stage boundary), x cannot be added directly. Options: a **projection shortcut**, a 1 × 1 convolution with stride 2 (most common), or zero-padding the extra channels with a strided identity.\n\n**Later refinement:** \"pre-activation\" ResNets (He and colleagues, 2016) move BatchNorm and ReLU before the convolutions so the shortcut path is a pure identity end to end, which trains even deeper networks (1,001 layers).\n\nThis lesson's notebook reproduces the effect on Fashion-MNIST: after 3 epochs, plain networks of 8, 32 and 56 layers reach training losses of 0.573, 0.755 and 1.237, while the 32-layer residual network reaches 0.517.",
+      "followUps": [
+        "What is a pre-activation ResNet?",
+        "Why does a residual block find the identity easily?",
+        "How would you test whether a deeper model suffers from degradation?"
+      ],
+      "mistakes": [
+        "Calling degradation overfitting.",
+        "Explaining ResNets only as a vanishing-gradient fix.",
+        "Adding tensors of different shapes without a projection."
+      ],
+      "reported": [
+        {
+          "company": "Pinterest",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/prevent-vanishing-gradients-in-deep-networks"
+        },
+        {
+          "company": "C3 AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/identify-what-does-not-fix-vanishing-gradients"
+        },
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-dataset-size-generalization-and-u-net-skips"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1512.03385",
+        "https://arxiv.org/abs/1603.05027",
+        "https://www.youtube.com/watch?v=RYth6EbBUqM"
+      ]
+    },
+    {
+      "id": "transfer-learning",
+      "tier": "must",
+      "question": "You have 500 labelled images for a new classification task. How would you use a pretrained CNN? Compare feature extraction and fine-tuning, and list the details that make fine-tuning work.",
+      "tests": "Practical transfer learning: when to freeze, learning rates, preprocessing.",
+      "answer": "With 500 labelled images, do not train from scratch. Start from a network pretrained on a large dataset (ImageNet, or a self-supervised backbone such as DINOv2 or CLIP's image encoder) and adapt it:\n\n**1. Feature extraction (linear probe).** Freeze the backbone, remove its classification head, compute features once, and train a small classifier (logistic regression or one linear layer) on them. Cheap, hard to overfit, a strong baseline with very few labels, best when your images resemble the pretraining data.\n\n**2. Fine-tuning.** Replace the head and train the whole network:\n- **small learning rate** for the pretrained layers (often 10 times smaller than for the new head, e.g. 1e-4 versus 1e-3 with AdamW), sometimes **discriminative learning rates** that grow from early to late layers;\n- **train the head first** for a few epochs with the backbone frozen, then unfreeze, so random head gradients do not damage good features;\n- **freeze BatchNorm statistics** (eval mode) when batches are small;\n- **strong data augmentation** (random resized crops, flips, colour jitter) and early stopping on a validation set.\n\n**3. Preprocess as in pretraining:** same input resolution range, 3 channels, and the same normalisation (ImageNet mean and standard deviation). Feeding 0–255 values or a different normalisation silently ruins the features.\n\n**Which to choose:** a rough guide from Yosinski and colleagues (2014) and Kornblith and colleagues (2019): early layers (edges, textures) transfer almost everywhere; later layers are more task-specific; the less similar your data, the more layers you should fine-tune. In this lesson's notebook (Fashion-MNIST, very unlike ImageNet), with 30 images per class: from scratch 75.1%, linear probe 77.5%, fine-tuning 80.7%; with 100 per class: 82.5%, 82.1%, 85.6%.\n\n**Evaluate honestly:** with 500 images, use stratified cross-validation or a held-out set of at least 100, and report variance across seeds; differences of 1 to 2 points can be noise.",
+      "followUps": [
+        "Why train the new head first before unfreezing?",
+        "When does a linear probe beat fine-tuning?",
+        "How would you choose between an ImageNet backbone and DINOv2 or CLIP?"
+      ],
+      "mistakes": [
+        "Fine-tuning with the from-scratch learning rate.",
+        "Using different normalisation from the pretrained model.",
+        "Judging a 1-point difference on a tiny validation set."
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/adapt-a-pretrained-model-to-new-hardware-features-using-few-labels-and-unaligned-data"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-would-you-build-an-image-classifier-with-dirty-data"
+        },
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-image-copyright-violation-detection-system"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1411.1792",
+        "https://arxiv.org/abs/1805.08974",
+        "https://docs.pytorch.org/tutorials/beginner/transfer_learning_tutorial.html"
+      ]
+    },
+    {
+      "id": "implement-conv2d",
+      "tier": "often",
+      "question": "Implement a 2D convolution in NumPy: first a valid convolution of an image with a kernel, then a version with channels, stride and padding. How would you make it fast?",
+      "tests": "Writing correct convolution code and knowing how libraries compute it.",
+      "answer": "A direct implementation, then a vectorised one using **im2col** (unfold every patch into a column so the convolution becomes one matrix multiplication, which is how many libraries do it):\n\n```python\nimport numpy as np\n\ndef conv2d_valid(image, kernel):\n    m, n = image.shape\n    km, kn = kernel.shape\n    out = np.zeros((m - km + 1, n - kn + 1))\n    for i in range(out.shape[0]):\n        for j in range(out.shape[1]):\n            out[i, j] = np.sum(image[i:i + km, j:j + kn] * kernel)   # no kernel flip, like deep-learning libraries\n    return out\n\ndef conv2d(x, w, b, stride=1, pad=0):\n    \"\"\"x: (C_in, H, W), w: (C_out, C_in, k, k), b: (C_out,) -> (C_out, H_out, W_out), via im2col.\"\"\"\n    c_in, h, wd = x.shape\n    c_out, _, k, _ = w.shape\n    x = np.pad(x, ((0, 0), (pad, pad), (pad, pad)))\n    h_out = (h + 2 * pad - k) // stride + 1\n    w_out = (wd + 2 * pad - k) // stride + 1\n    cols = np.empty((c_in * k * k, h_out * w_out))\n    for i in range(h_out):\n        for j in range(w_out):\n            patch = x[:, i * stride:i * stride + k, j * stride:j * stride + k]\n            cols[:, i * w_out + j] = patch.ravel()\n    return (w.reshape(c_out, -1) @ cols + b[:, None]).reshape(c_out, h_out, w_out)\n\nprint(conv2d_valid(np.arange(16.0).reshape(4, 4), np.array([[1.0, 0], [0, -1]])))   # every entry is -5\n```\n\nCheck against PyTorch:\n\n```python\nimport torch\nimport torch.nn.functional as F\n\nrng = np.random.default_rng(0)\nx, w, b = rng.normal(size=(3, 9, 9)), rng.normal(size=(4, 3, 3, 3)), rng.normal(size=4)\nmine = conv2d(x, w, b, stride=2, pad=1)\nref = F.conv2d(torch.tensor(x)[None], torch.tensor(w), torch.tensor(b), stride=2, padding=1)[0].numpy()\nprint(mine.shape, np.abs(mine - ref).max())      # (4, 5, 5) and a difference around 1e-15\n```\n\nThings to say while coding:\n- **Valid** means no padding: output (m − km + 1) × (n − kn + 1).\n- Deep-learning \"convolution\" is **cross-correlation**; true convolution flips the kernel, which only matters when comparing with signal-processing libraries (`scipy.signal.convolve2d` flips; `correlate2d` does not).\n- **Complexity:** O(H_out · W_out · C_out · C_in · k²) time; im2col costs extra memory (each pixel is copied up to k² times) in exchange for one fast matrix multiply. FFT-based convolution wins only for large kernels; Winograd speeds up 3 × 3.\n- For integer images, watch the output type: accumulate in a wider integer or float.",
+      "followUps": [
+        "What is the time complexity?",
+        "How does im2col trade memory for speed?",
+        "What changes for the backward pass?"
+      ],
+      "mistakes": [
+        "Getting the output size wrong at the borders.",
+        "Flipping the kernel when comparing with PyTorch.",
+        "Overflowing integer types when accumulating."
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/compute-a-valid-2d-convolution-of-an-integer-image-with-a-kernel-no-padding"
+        },
+        {
+          "company": "Waymo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-stable-softmax-multi-head-attention-and-a-cnn-layer-in-numpy"
+        }
+      ],
+      "sources": [
+        "https://cs231n.github.io/convolutional-networks/",
+        "https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.conv2d.html",
+        "https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.correlate2d.html"
+      ]
+    },
+    {
+      "id": "receptive-field",
+      "tier": "often",
+      "question": "How do you compute the receptive field of a unit in a CNN? Why do modern networks stack 3 × 3 convolutions, and what is the difference between the theoretical and effective receptive field?",
+      "tests": "Receptive field arithmetic and its design consequences.",
+      "answer": "The **receptive field** of a unit is the input region it depends on. For a stack of layers with kernel sizes k_l and strides s_l:\n\n**r_l = r_(l−1) + (k_l − 1) × j_(l−1)**, with **j_l = j_(l−1) × s_l**, starting from r_0 = 1, j_0 = 1.\n\nj is the distance in input pixels between neighbouring units of a layer. Strides and pooling multiply it, so later layers grow the field fast.\n\n```python\ndef receptive_field(layers):\n    r, j = 1, 1\n    for k, s in layers:\n        r, j = r + (k - 1) * j, j * s\n    return r, j\n\nprint(receptive_field([(3, 1)] * 3))                     # (7, 1): three 3x3 convs see 7x7\nprint(receptive_field([(7, 2), (3, 2)] + [(3, 1)] * 4))  # (43, 4): ResNet stem, max-pool, stage 1\n```\n\n**Why stacks of 3 × 3 layers (VGG):** two 3 × 3 layers see 5 × 5, three see 7 × 7, with 18 C² or 27 C² weights instead of 25 C² or 49 C², and an extra non-linearity between them.\n\n**Ways to grow the field faster:** strides and pooling (but they lose resolution), **dilated convolutions** (a k × k kernel with gaps of d − 1 covers d(k − 1) + 1 pixels with the same weights; used in segmentation and WaveNet), larger kernels (ConvNeXt uses 7 × 7 depthwise), or attention (global from the first layer).\n\n**Theoretical versus effective:** the formula gives the maximum region; the **effective** receptive field, where the gradient is substantial, is much smaller and roughly Gaussian, concentrated at the centre (Luo and colleagues, 2016). ResNet-18's theoretical field is 435 pixels, more than its 224-pixel input, but its units mostly use a much smaller central patch.\n\nWhy it matters: the field must cover the objects or context the task needs (a detector for large objects needs units that see them whole), which guides depth, strides and dilation.",
+      "followUps": [
+        "How does a dilated convolution change the receptive field?",
+        "Why might a detector for large objects need more stride?",
+        "How would you measure an effective receptive field?"
+      ],
+      "mistakes": [
+        "Adding kernel sizes without multiplying by earlier strides.",
+        "Assuming units use their whole theoretical receptive field."
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-cnn-shapes-params-and-trade-offs"
+        },
+        {
+          "company": "Microsoft",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/compare-cnn-rnn-lstm-and-implement-k-means"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1409.1556",
+        "https://arxiv.org/abs/1701.04128",
+        "https://distill.pub/2019/computing-receptive-fields/"
+      ]
+    },
+    {
+      "id": "pooling-1x1-gap",
+      "tier": "often",
+      "question": "What do pooling layers, 1 × 1 convolutions and global average pooling each do? Why did modern CNNs replace large fully connected heads with global average pooling?",
+      "tests": "Knowing the building blocks around convolutions and why designs changed.",
+      "answer": "**Pooling** summarises small windows. 2 × 2 **max pooling** with stride 2 keeps the largest value in each window: it halves width and height (a quarter of the compute for the next layer), adds tolerance to small shifts, and has no parameters. **Average pooling** keeps the mean. Many modern networks downsample with **stride-2 convolutions** instead, which learn how to downsample.\n\n**1 × 1 convolutions** look at a single position but mix all channels: a dense layer applied at every pixel (Network-in-Network, 2013). Uses:\n- **change the number of channels cheaply:** reduce 256 to 64 channels before an expensive 3 × 3 layer and expand back after it (ResNet bottlenecks, Inception);\n- **projection shortcuts** in ResNets when shapes change;\n- **add non-linearity** and cross-channel interactions at low cost;\n- the **pointwise** half of a depthwise separable convolution (MobileNet).\n\nCost: a 1 × 1 layer from C_in to C_out channels has C_in · C_out weights (plus biases) versus 9 · C_in · C_out for 3 × 3.\n\n**Global average pooling (GAP)** averages each channel over the whole feature map, giving one number per channel, followed by a single linear layer. It replaced the large fully connected heads of AlexNet and VGG (VGG-16's dense layers hold about 120 of its 138 million parameters):\n- far fewer parameters and less overfitting;\n- the network accepts **any input size**;\n- each channel maps to a class score, which makes class activation maps (CAM) possible for seeing where the network looked.\n\nOne caution: max pooling and stride without low-pass filtering cause **aliasing**, which is why CNNs are less shift-invariant than people assume (Zhang, 2019).",
+      "followUps": [
+        "How many parameters does a 1 × 1 convolution from 256 to 64 channels have?",
+        "What is a class activation map?",
+        "Why can max pooling cause aliasing?"
+      ],
+      "mistakes": [
+        "Calling a 1 × 1 convolution useless because it sees one pixel.",
+        "Forgetting that pooling has no parameters."
+      ],
+      "reported": [
+        {
+          "company": "Qualcomm",
+          "year": 2026,
+          "source": "https://dataford.io/interview-guides/qualcomm/machine-learning-engineer"
+        },
+        {
+          "company": "Apple",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-cnn-shapes-params-and-trade-offs"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1312.4400",
+        "https://arxiv.org/abs/1512.04150",
+        "https://cs231n.github.io/convolutional-networks/"
+      ]
+    },
+    {
+      "id": "invariance",
+      "tier": "often",
+      "question": "Is a CNN translation-invariant? Explain equivariance versus invariance, what breaks invariance in practice, and how you would make a classifier robust to shifts.",
+      "tests": "Precise understanding of what convolutions do and do not guarantee.",
+      "answer": "**Not exactly.** Convolution is translation **equivariant**: shift the input and the feature map shifts by the same amount (ignoring the borders). The network becomes approximately **invariant** (output unchanged) only through pooling, global average pooling and training.\n\nSeveral things break invariance in practice:\n- **Strides and pooling subsample** the map, so a 1-pixel shift of the input can change which values survive. Without blurring first, this is aliasing, and Zhang (2019) showed classifiers changing their prediction when an image moves by a single pixel; adding a small blur before each downsampling (\"anti-aliased CNNs\") improves it.\n- **Padding** at the borders tells the network where the edge is, so absolute position leaks in.\n- **Dense layers** at the end (instead of global pooling) depend on where features are.\n\nIn this lesson's notebook, shifting every test image 2 pixels drops a small CNN from 87.3% to 60.8% accuracy (an MLP falls from 86.4% to 38.9%). The CNN is much more robust, but not invariant: its final dense layer has seen objects only at their usual positions.\n\n**How to get the invariance you need:**\n- **data augmentation**: random crops, shifts, flips, scaling, rotation (whatever should not change the label);\n- **global average pooling** instead of a position-specific dense head;\n- **anti-aliased downsampling** (blur before stride or pooling).\n\nAlso note what you do *not* want to be invariant to: rotating a 6 makes a 9, and flipping text changes its meaning, so augmentations must match the task. CNNs are not built to be rotation- or scale-invariant; those come from data or special architectures.",
+      "followUps": [
+        "What is an anti-aliased CNN?",
+        "Which augmentations would be wrong for digit recognition?",
+        "How does padding leak position information?"
+      ],
+      "mistakes": [
+        "Saying CNNs are invariant to translation, rotation and scale.",
+        "Augmenting with transformations that change the label."
+      ],
+      "reported": [
+        {
+          "company": "Roblox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-overfitting-and-its-remedies-then-how-cnns-work-and-avoid-overfitting"
+        },
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/contrast-cnns-and-fully-connected-networks"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1904.11486",
+        "https://aiconceptory.vercel.app/learn/deep-learning/architectures-representations/cnns-resnets",
+        "https://d2l.ai/chapter_convolutional-neural-networks/index.html"
+      ]
+    },
+    {
+      "id": "efficient-convs",
+      "tier": "often",
+      "question": "How do bottleneck blocks and depthwise separable convolutions reduce compute? Work out the savings, and explain when fewer FLOPs does not mean faster.",
+      "tests": "Efficiency arithmetic for real deployments.",
+      "answer": "Compute for a k × k convolution on an H × W map: H · W · k² · C_in · C_out multiply-accumulates. Two standard ways to cut it:\n\n**1. Bottleneck blocks (ResNet-50 and deeper).** Instead of two 3 × 3 layers at 256 channels, use 1 × 1 (256 → 64), 3 × 3 (64 → 64), 1 × 1 (64 → 256). Per pixel:\n- two 3 × 3 at 256: 2 × 9 × 256 × 256 = 1,179,648 MACs;\n- bottleneck: 256·64 + 9·64·64 + 64·256 = 69,632 MACs, about **17 times less**.\n\n**2. Depthwise separable convolutions (MobileNet).** Split a k × k convolution into a **depthwise** k × k convolution that filters each channel separately (k² · C_in) and a **pointwise** 1 × 1 convolution that mixes channels (C_in · C_out). The cost ratio to a full convolution is **1/C_out + 1/k²**, about 8 to 9 times less for 3 × 3.\n\n```python\nimport torch\nfrom torch import nn\n\nc, k = 256, 3\nfull = nn.Conv2d(c, c, k, padding=1, bias=False)\nseparable = nn.Sequential(nn.Conv2d(c, c, k, padding=1, groups=c, bias=False),   # depthwise\n                          nn.Conv2d(c, c, 1, bias=False))                          # pointwise\ncount = lambda m: sum(p.numel() for p in m.parameters())\nprint(count(full), count(separable), round(count(full) / count(separable), 1))   # 589824 67840 8.7\n```\n\nOther levers: **grouped convolutions** (ResNeXt) split channels into g groups (g times fewer parameters); **channel and resolution scaling** (EfficientNet scales depth, width and resolution together); **quantisation** to INT8 (about 4 times less memory and much faster on mobile and edge accelerators); **pruning** and **knowledge distillation**.\n\nCaveat for the interview: fewer FLOPs is not always faster. Depthwise convolutions have low arithmetic intensity and can be memory-bound, so on some GPUs a dense 3 × 3 convolution runs faster than its separable version. Always measure latency on the target hardware.",
+      "followUps": [
+        "What is a grouped convolution?",
+        "Why can depthwise convolutions be memory-bound?",
+        "How does INT8 quantisation change latency on mobile?"
+      ],
+      "mistakes": [
+        "Assuming FLOPs predict latency.",
+        "Forgetting the pointwise convolution in a separable block."
+      ],
+      "reported": [
+        {
+          "company": "Qualcomm",
+          "year": 2026,
+          "source": "https://dataford.io/interview-guides/qualcomm/machine-learning-engineer"
+        },
+        {
+          "company": "Apple",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-cnn-shapes-params-and-trade-offs"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1704.04861",
+        "https://arxiv.org/abs/1512.03385",
+        "https://arxiv.org/abs/1905.11946"
+      ]
+    },
+    {
+      "id": "cnn-vs-vit",
+      "tier": "senior",
+      "question": "Compare CNNs and Vision Transformers: inductive biases, data and compute needs, long-range dependencies, and where each is used today. How would you choose for a new vision product?",
+      "tests": "Architecture trade-offs grounded in data, hardware and pretraining.",
+      "answer": "**Inductive biases.** CNNs build in locality, weight sharing and translation equivariance. Vision Transformers (ViT) cut the image into patches (e.g. 16 × 16), embed each as a token and apply self-attention, so every patch can interact with every other from the first layer, with almost no built-in assumptions beyond the patch split and position embeddings.\n\n**Data and compute.** Strong priors make CNNs data-efficient. ViTs need more data or strong augmentation and regularisation: the original ViT underperformed ResNets when trained on ImageNet-1k alone and overtook them when pretrained on 14 to 300 million images. DeiT later trained ViTs well on ImageNet-1k with heavy augmentation and distillation.\n\n**Long-range dependencies.** A CNN's receptive field grows with depth; global context arrives late. Attention is global in one layer, which helps tasks that need relationships between distant parts of an image.\n\n**Cost.** Attention is quadratic in the number of tokens, so high-resolution images (detection, segmentation) are expensive for plain ViTs; CNNs scale linearly with pixels. Swin Transformer restores locality with windowed attention for this reason.\n\n**Where things stand:**\n- With modern training recipes the gap is small at similar size: **ConvNeXt** (2022) modernised ResNet (larger kernels, LayerNorm, fewer activations, inverted bottlenecks) and matched Swin.\n- ViTs dominate large-scale pretraining and multimodal models (CLIP, DINOv2 and vision-language models), because they scale well and share architecture with language models.\n- CNNs remain the default for small data, real-time and edge deployment (mature, efficient kernels, good INT8 support) and are widely used as detection and segmentation backbones.\n- **Hybrids** combine both: convolutional stems or early stages with attention later (CoAtNet, MobileViT), or convolutional position information inside transformers.\n\nA good interview answer ends with how you would choose: data size, latency and hardware, input resolution, and whether a strong pretrained checkpoint exists for either family.",
+      "followUps": [
+        "Why did the original ViT need so much pretraining data?",
+        "What did ConvNeXt change in ResNet?",
+        "Why is plain ViT costly for high-resolution segmentation?"
+      ],
+      "mistakes": [
+        "Declaring transformers strictly better.",
+        "Ignoring deployment hardware and latency."
+      ],
+      "reported": [
+        {
+          "company": "Snapchat",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/compare-convolutions-and-transformers"
+        },
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-imbalance-metrics-bias-variance-transformers-vs-cnns"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2010.11929",
+        "https://arxiv.org/abs/2201.03545",
+        "https://arxiv.org/abs/2103.14030"
+      ]
+    },
+    {
+      "id": "noisy-image-classifier",
+      "tier": "senior",
+      "question": "You must build an image classifier for a CIFAR-like dataset with an estimated 8 to 15% label noise, some corrupted images and class imbalance. Walk through your plan.",
+      "tests": "Data-centric engineering for vision, not just architecture choice.",
+      "answer": "Treat it as a data problem first, then a modelling problem.\n\n**1. Baseline quickly.** Fine-tune a pretrained ResNet-18/50 or a small ConvNeXt with standard augmentation, a stratified train/validation split, and per-class metrics (macro-F1, confusion matrix), not only accuracy, because of the imbalance. Keep a small, **carefully re-labelled test set** (a few hundred images) as the only trustworthy measure.\n\n**2. Find bad data.**\n- **Corrupted files:** decode every image, check sizes, channels, all-black or constant images, near-duplicates (hashing or embedding similarity), and train/test duplicates.\n- **Label noise:** train with cross-validation and flag examples whose given label gets low out-of-fold probability, or whose loss stays high; confident learning (cleanlab, Northcutt and colleagues) estimates the noise matrix this way. Embedding neighbours that disagree with an example's label are another signal. Review the flagged examples by hand, worst first.\n\n**3. Train robustly to the noise that remains.**\n- label smoothing, early stopping (networks fit clean labels first and memorise noisy ones later), mixup;\n- robust losses (generalised cross-entropy, symmetric cross-entropy) or small-loss selection (co-teaching);\n- for imbalance: class-weighted loss or balanced sampling, threshold tuning per class, and augmentation focused on rare classes.\n\n**4. Iterate.** Fix labels, retrain, compare on the clean test set, and track per-class error so you know whether fixes help the classes that matter.\n\n**What interviewers listen for:** measuring before acting (estimate the noise rate on a sample), not trusting a noisy validation set, the order \"clean data, then robust training\", and a way to keep the pipeline clean as new data arrives (validation checks at ingestion, a labelling review queue).",
+      "followUps": [
+        "How does confident learning find mislabelled examples?",
+        "Why does early stopping help with noisy labels?",
+        "How would you keep new data clean?"
+      ],
+      "mistakes": [
+        "Trusting a noisy validation set.",
+        "Jumping to a bigger model before checking the data."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/build-and-troubleshoot-image-classification-and-backprop"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-would-you-build-an-image-classifier-with-dirty-data"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1911.00068",
+        "https://github.com/cleanlab/cleanlab",
+        "https://arxiv.org/abs/1710.09412"
+      ]
+    },
+    {
+      "id": "domain-shift-adaptation",
+      "tier": "senior",
+      "question": "A model was trained on lots of data from an old device. A new device produces different inputs for the same labels, and you have only a few labelled new examples plus plenty of unlabelled ones. How do you adapt the model?",
+      "tests": "Domain adaptation with scarce labels and unlabelled target data.",
+      "answer": "The model's inputs come from a new distribution (a new sensor, camera, hospital or device) while the labels mean the same thing. Options, from cheapest:\n\n**1. Measure the gap.** Evaluate the old model on the few labelled new-device examples, compare per-class errors and feature statistics (embedding distributions, a domain classifier's accuracy). This sets the baseline and tells you how far the domains are.\n\n**2. Fix the input pipeline.** Match resolution, colour space, normalisation and calibration where possible; a simple preprocessing mismatch is often most of the gap.\n\n**3. Re-estimate normalisation statistics.** Recompute BatchNorm running means and variances on *unlabelled* new-device data (AdaBN). It needs no labels and often recovers a lot of accuracy.\n\n**4. Use the unlabelled new data.**\n- **self-supervised continued pretraining** (contrastive or masked-image objectives, lesson 6.4) on the new device's data, then fine-tune;\n- **pseudo-labelling / self-training:** label confident new examples with the old model, train on them, repeat;\n- **domain-adversarial training** or feature alignment (DANN, CORAL), which pushes features of both domains to look alike while keeping the task loss.\n\n**5. Fine-tune carefully on the few labels.** Freeze most of the network, adapt the early layers (the input statistics changed) or the head, use a small learning rate, and keep some old-domain data or a regulariser to avoid forgetting if both devices stay in use. Parameter-efficient methods (adapters, LoRA, or only normalisation layers) suit very few labels.\n\n**6. If the new device has extra or different features** (channels that did not exist before), add a new input stem or adapter that maps them into the old feature space, initialised so the model starts from the old behaviour.\n\nValidate with the small labelled set using cross-validation, and keep a held-out set from the new device. Then monitor after launch, because devices drift too.",
+      "followUps": [
+        "What does AdaBN do and why does it need no labels?",
+        "How does domain-adversarial training work?",
+        "How do you avoid forgetting the old device?"
+      ],
+      "mistakes": [
+        "Fine-tuning the whole network on a handful of labels.",
+        "Ignoring the unlabelled new-device data."
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/adapt-a-pretrained-model-to-new-hardware-features-using-few-labels-and-unaligned-data"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1603.04779",
+        "https://arxiv.org/abs/1505.07818",
+        "https://arxiv.org/abs/2304.07193"
+      ]
+    }
+  ]
+}

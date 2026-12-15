@@ -3,10 +3,109 @@ title: "RNNs, LSTMs and why attention replaced them"
 description: "Explain what recurrent networks solved and why attention replaced them."
 id: "6-rnns-lstms"
 number: "6.2"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 30
 difficulty: intermediate
 topics: ["Recurrence and hidden state","LSTM and GRU gates","Vanishing gradients over long sequences","Why attention won"]
 ---
+
+Text, speech, prices and sensor readings arrive as sequences, often of different lengths, where order matters. Recurrent neural networks (RNNs) were built for exactly this: they read one step at a time and carry a memory forward. From about 2014 to 2017, LSTMs, a gated kind of RNN, powered state-of-the-art speech recognition and machine translation, including Google Translate's 2016 neural system. Then attention and the Transformer replaced them for most tasks. Knowing why is one of the most common deep-learning interview topics. In 2025 and 2026 Microsoft, Citadel, TikTok and C3 AI asked candidates to compare RNNs, LSTMs and transformers, and Pinterest and Snapchat asked why gradients vanish in recurrent networks. By the end of this lesson you will be able to:
+
+- write the RNN update and explain weight sharing across time,
+- explain why gradients vanish or explode over long sequences,
+- describe the gates of an LSTM and a GRU and why they help,
+- explain why attention replaced recurrence, and where recurrent ideas are coming back.
+
+## Recurrence and hidden state
+
+An RNN keeps a **hidden state** h, a vector that summarises everything it has read so far. At each step it combines the new input x_t with the previous state:
+
+**h_t = tanh(W_xh x_t + W_hh h_(t−1) + b)**, and an output, if needed, **y_t = W_hy h_t**.
+
+The **same weights are used at every step**. That is what lets one network handle sequences of any length, and its number of parameters does not depend on the length. To train it, unroll the loop into one copy per step and backpropagate through the whole unrolled graph: **backpropagation through time** (BPTT).
+
+<Mermaid chart={`flowchart LR
+  X1["x₁"] --> C1["RNN cell"]
+  X2["x₂"] --> C2["RNN cell"]
+  X3["x₃"] --> C3["RNN cell"]
+  H0["h₀ = 0"] --> C1 -->|"h₁"| C2 -->|"h₂"| C3 -->|"h₃"| Y["output<br/>(e.g. class)"]
+  W["same weights<br/>W_xh, W_hh, b"] -.-> C1 & C2 & C3`} />
+
+The same cell supports several shapes of task:
+- **many-to-one:** read a sequence, classify it from the last state (sentiment, the label of a sensor trace);
+- **many-to-many:** one output per step (tagging each word, frame-by-frame speech);
+- **sequence-to-sequence:** an encoder RNN reads the input, a decoder RNN generates the output one token at a time (translation, summarisation). During training the decoder is fed the true previous token (**teacher forcing**).
+
+Common extras: **bidirectional** RNNs run a second RNN backwards and combine both states (useful when the whole sequence is available, not for generation), and **stacked** RNNs feed one layer's states into the next.
+
+Josh Starmer (StatQuest) unrolls an RNN and shows the problem this section ends with:
+
+<VideoEmbed id="AsNTP8Kwu80" title="Recurrent Neural Networks (RNNs): weight sharing and the vanishing/exploding gradient problem" credit="StatQuest with Josh Starmer" start={672} end={950} />
+
+## Vanishing gradients over long sequences
+
+To learn that the output at step T depends on the input at step k, the gradient has to travel back through every step in between. Each step multiplies it by the same kind of matrix, W_hhᵀ times the tanh slopes (at most 1), so after T − k steps its size behaves roughly like **(largest singular value of W_hh × average tanh slope)^(T − k)**:
+- below 1, the gradient **vanishes** exponentially, and the RNN cannot learn long-range dependencies;
+- above 1, it can **explode**, and a single step throws the weights far away.
+
+This is the same problem as in deep feedforward networks (lessons 1.2 and 5.3), but worse: the "depth" is the sequence length, often hundreds of steps, and the *same* matrix is reused at every step, so its effect compounds. Exploding gradients have a cheap fix, **gradient clipping** (lesson 5.6). Vanishing gradients need a different architecture. Very long sequences are also trained with **truncated BPTT**: backpropagate only through the last k steps while carrying the hidden state forward.
+
+See it with a real RNN and LSTM:
+
+<RnnGradients />
+
+## LSTM and GRU gates
+
+The **LSTM** (Hochreiter and Schmidhuber, 1997; the forget gate was added by Gers and colleagues in 2000) adds a second state, the **cell state** c, that is updated by **addition** and controlled by three gates. Each gate is a sigmoid layer that outputs numbers between 0 and 1 from the current input and the previous hidden state:
+
+- **forget gate** f_t: how much of the old cell state to keep;
+- **input gate** i_t: how much of the new candidate g_t = tanh(…) to write;
+- **output gate** o_t: how much of the cell to show as the hidden state.
+
+**c_t = f_t ⊙ c_(t−1) + i_t ⊙ g_t** and **h_t = o_t ⊙ tanh(c_t)** (⊙ is element-wise multiplication).
+
+The key is the first equation: along the cell state, the gradient from c_t to c_(t−1) is just f_t, element by element, with **no weight matrix and no squashing**. When the forget gate stays close to 1, gradients and information survive many steps. In the widget above, an LSTM with forget bias 0 (average forget gate about 0.5) loses its gradient as fast as the RNN; with forget bias 5 the gate is about 0.99 and the first input still gets a few per cent of the gradient after 100 steps. This is why the forget-gate bias is usually initialised to 1 or more (Jozefowicz and colleagues, 2015).
+
+Josh Starmer walks through the cell state and the three gates with numbers:
+
+<VideoEmbed id="YCzL96nL7j0" title="Long Short-Term Memory (LSTM): the cell state and the three gates" credit="StatQuest with Josh Starmer" start={360} end={872} />
+
+The **GRU** (Cho and colleagues, 2014) merges the cell and hidden state and uses two gates: an **update gate** z that mixes the old state with a new candidate, and a **reset gate** r that controls how much of the old state the candidate sees. In PyTorch's convention, **h_t = z_t ⊙ h_(t−1) + (1 − z_t) ⊙ n_t**. It has 3 sets of weights to the LSTM's 4, so about 25% fewer parameters, and in practice the two usually perform similarly (Chung and colleagues, 2014). A layer with input size D and hidden size H has 4 × (H(D + H) + 2H) parameters as an LSTM and 3 × (H(D + H) + 2H) as a GRU in PyTorch, which keeps two bias vectors.
+
+Gates make long memory *possible*, not automatic. In the notebook, on a task that needs the first of 30 digits, default-initialised LSTMs and GRUs stay at chance after 2,000 training steps, while a forget-gate (or update-gate) bias of 3 makes them learn it perfectly.
+
+## Why attention won
+
+The first crack was the **bottleneck** of sequence-to-sequence models: the encoder had to squeeze a whole sentence into one final hidden vector. **Attention** (Bahdanau and colleagues, 2014) let the decoder look back at *all* encoder states and take a weighted average of the relevant ones at each output step, which greatly improved translation of long sentences. The **Transformer** ("Attention is all you need", Vaswani and colleagues, 2017) then removed recurrence altogether. Three reasons it won:
+
+1. **Short paths.** Any two positions are connected in one attention step, so learning a dependency 100 steps back does not require a gradient to survive 100 multiplications.
+2. **Parallel training.** An RNN must compute step t before step t + 1; attention processes all positions at once with large matrix multiplications, which is what GPUs do best. Training on much more data in the same time beat any architectural advantage of RNNs.
+3. **Scaling.** Transformers kept improving as data and model size grew, the basis of today's language models (modules 7 and 8).
+
+The cost: attention compares every pair of positions, so time and memory grow as n² with sequence length, and generating each token needs the stored keys and values of all previous tokens (the KV cache). An RNN needs constant memory per step. Speed depends on the hardware: in the notebook, on a CPU, an LSTM layer is faster than a transformer layer at every length tried (230 ms against 2,332 ms for 1,024 steps), and the transformer's time grows about 11-fold when the sequence grows 4-fold. Attention's advantage is that it needs a constant number of sequential steps instead of T, which parallel hardware (GPUs, TPUs) turns into much faster training. That is why recurrent ideas are back in **state-space models** and **linear RNNs**, such as S4, Mamba (2023), RWKV and xLSTM (2024): their recurrences are linear, so training can run in parallel like attention, while generation keeps a fixed-size state like an RNN. Hybrids mix both (Jamba combines Mamba and attention layers). Small LSTMs and GRUs are still a sensible choice for low-latency streaming, on-device models and many time-series problems.
+
+## Notebook
+
+The notebook builds and measures each idea in this lesson, in about 6 minutes on a CPU:
+
+- A hand-written RNN step matches `nn.RNN`; with 64 inputs and 128 hidden units an RNN layer has 24,832 parameters, a GRU 74,496 and an LSTM 99,328, whatever the sequence length.
+- With default initialisation, the gradient reaching the first of 100 inputs underflows to 0 for the RNN and is 4.6 × 10⁻²² of the last input's for the LSTM; a forget-gate bias of 3 raises it to 1.2 × 10⁻².
+- On a task that needs the first of 30 digits, default LSTMs and GRUs stay at chance after 2,000 training steps while a gate bias of 3 makes both perfect; at 100 digits only the GRU with update bias 3 learns it, and a tiny attention model solves both lengths.
+- On a CPU the LSTM layer is faster than a transformer layer at every length, and the transformer's cost grows quadratically; the notebook invites you to repeat the timing on a GPU.
+
+<OpenInColab notebook="notebooks/architectures-representations/rnns-lstms.ipynb" />
+
+### Common mistakes
+
+- Saying LSTMs "solve" vanishing gradients completely: they make them much less severe when the forget gate stays near 1.
+- Forgetting gradient clipping when training RNNs.
+- Using a bidirectional RNN for a task that generates text left to right, or for real-time streaming.
+- Using the padded steps of a batch as if they were real data (pack sequences, or mask the padding and take the last real state).
+- Mixing up the order of an LSTM's gates or biases when initialising them by hand (PyTorch: input, forget, cell, output; GRU: reset, update, new).
+- Claiming attention is strictly better: it costs quadratic time and memory in the sequence length.
+
+## Interview questions
+
+<InterviewQA lesson="6-rnns-lstms" />
