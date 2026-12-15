@@ -40,6 +40,8 @@ import { InitExplorer } from '@/components/lesson/InitExplorer';
 import { ScheduleExplorer } from '@/components/lesson/ScheduleExplorer';
 import { DepthExplorer } from '@/components/lesson/DepthExplorer';
 import { NormAxes } from '@/components/lesson/NormAxes';
+import { PrecisionExplorer } from '@/components/lesson/PrecisionExplorer';
+import { LossDoctor } from '@/components/lesson/LossDoctor';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -86,6 +88,8 @@ export function getMDXComponents(components?: MDXComponents) {
     ScheduleExplorer,
     DepthExplorer,
     NormAxes,
+    PrecisionExplorer,
+    LossDoctor,
     ...components,
   } satisfies MDXComponents;
 }

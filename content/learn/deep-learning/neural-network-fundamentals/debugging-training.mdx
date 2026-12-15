@@ -3,10 +3,105 @@ title: "Debugging training"
 description: "Find out why a network is not learning, step by step."
 id: "5-debugging-training"
 number: "5.7"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 30
 difficulty: intermediate
 topics: ["Overfit a single batch first","Exploding and vanishing gradients","Reading loss curves","A checklist for silent bugs"]
 ---
+
+Most neural network bugs do not crash. The code runs, the loss goes down a little, and the model is quietly worse than it should be. Debugging training is therefore a skill of its own: a fixed order of cheap checks, and the ability to read what a loss curve is telling you. It is also a favourite interview topic, often as a "here is a broken training script, find the bugs" round: in 2025 and 2026 OpenAI, Startups.com, Luma AI, Edgebot and Applied Intuition gave candidates broken PyTorch training code to fix, and Mistral AI and Amazon are reported to run similar debugging rounds. By the end of this lesson you will be able to:
+
+- run the checks that catch most bugs before real training starts,
+- recognise exploding and vanishing gradients and find where a NaN begins,
+- diagnose common problems from their loss curves,
+- work through a checklist of silent bugs, and automate it.
+
+## Overfit a single batch first
+
+Start as simple as possible (a small model, a subset of the data, default settings, no regularisation), then check, in order:
+
+1. **Look at the data.** Plot a few inputs with their labels, after all preprocessing. Check the input statistics (mean near 0 and standard deviation near 1 after standardising) and the label counts. A surprising number of bugs are visible right here.
+2. **Check the first loss.** An untrained k-class classifier should score about −ln(1/k): 2.303 for 10 classes (lesson 5.3). Much higher means it is confidently wrong before learning anything.
+3. **Overfit one small batch.** Train repeatedly on the same 8 to 32 examples. A correct model and loop drive the loss essentially to zero. If they cannot, the bug is in the model, the loss or the optimisation, and no amount of data or tuning will fix it.
+4. **Compare with a known result**: a simple baseline (logistic regression, a published number, an official implementation) so you know what "good" looks like.
+
+The single-batch test has a blind spot. In the notebook it catches softmax before the loss (stuck at 1.58) and a missing `zero_grad` (stuck at 0.60), but with 32 random labels the loss still reaches zero, because a network can memorise 32 arbitrary answers. Wrong labels only show up on held-out data.
+
+Josh Tobin of Full Stack Deep Learning explains the single-batch test and what each failure looks like:
+
+<VideoEmbed id="f1JRFu7X-c8" title="Troubleshooting Deep Neural Networks: overfit a single batch" credit="Full Stack Deep Learning (Josh Tobin)" start={1555} end={1695} />
+
+## Exploding and vanishing gradients
+
+**Exploding:** the loss suddenly jumps or becomes NaN, and the gradient norm (logged every step, lesson 5.6) spikes first. Usual causes: a learning rate that is too high or a missing warm-up, a numerically unsafe operation (`log` of a softmax written by hand, division by a tiny number), float16 overflow, or a bad batch. Fixes: lower the learning rate, warm up, clip gradients, use stable built-ins (`F.cross_entropy`, `F.log_softmax`), and skip or remove the bad data.
+
+**Vanishing:** the loss barely moves, and the early layers' gradients are orders of magnitude smaller than the late ones, or exactly zero. Usual causes: saturating activations, poor initialisation (lesson 5.3), dead ReLUs, or a deep plain network without residual connections and normalisation (lesson 5.5).
+
+**Find where it starts.** Log the gradient norm of each layer and the share of ReLU units that are off for every input. In the notebook, feeding raw 0–255 pixels instead of standardised ones makes the first loss 14.5 and, after 20 steps, leaves every unit of the first hidden layer dead and the first two layers with gradients of exactly zero. For NaNs, a forward hook on every module reports the first one whose output is not finite; `torch.autograd.set_detect_anomaly(True)` does the same for the backward pass, but slowly, so turn it on only while debugging.
+
+## Reading loss curves
+
+Plot the training and validation loss (and a metric such as accuracy) every epoch. Each problem leaves its own signature:
+
+| What you see | Likely cause |
+|---|---|
+| NaN, or the loss shoots up | Learning rate far too high, numerical instability, float16 overflow |
+| Loss grows steadily every step | Gradients never reset (no `zero_grad`), or the sign of the loss is flipped |
+| Loss bounces and never settles | Learning rate too high; corrupted or shuffled labels |
+| Both losses fall, but very slowly | Learning rate too low |
+| Loss stuck at exactly ln k, accuracy at chance | The output does not depend on the input: dead units, unnormalised inputs, a detached graph |
+| Loss plateaus high while accuracy is fine | Wrong loss input (softmax applied twice), wrong loss for the task |
+| Training loss falls, validation loss falls then rises | Overfitting |
+| Validation at chance while training loss falls | Labels do not match inputs; training and validation processed differently |
+| Validation better than it should be, or tracking training exactly | Leakage between training and validation |
+| Training loss above validation loss | Often fine: dropout and augmentation handicap training, and the training loss is averaged over an epoch while the weights improve |
+
+Try it on ten real runs:
+
+<LossDoctor />
+
+## A checklist for silent bugs
+
+Josh Tobin's five most common bugs: wrong tensor shapes (often hidden by broadcasting), wrong preprocessing, the wrong input to the loss function, forgetting train or eval mode, and numerical instability.
+
+<VideoEmbed id="f1JRFu7X-c8" title="Troubleshooting Deep Neural Networks: the most common bugs" credit="Full Stack Deep Learning (Josh Tobin)" start={1173} end={1251} />
+
+A fuller checklist, roughly in the order the bugs bite:
+
+- **Data:** inputs and labels still paired after shuffling or joining; the same preprocessing for training and validation, using training statistics; no overlap between splits (check by hashing inputs); no label leaking into the features.
+- **Shapes:** print shapes through the forward pass; watch for silent broadcasting (a `(N,)` prediction minus an `(N, 1)` target becomes `(N, N)`) and for a loss averaged over the wrong dimension.
+- **Loss:** raw logits into `CrossEntropyLoss` and `BCEWithLogitsLoss`; the right reduction; masks for padding.
+- **Loop:** `zero_grad` once per step; `model.train()` and `model.eval()` in the right places; the scheduler stepped at the right frequency; the loss divided by the accumulation steps; nothing detached by accident (`.item()`, `.detach()` or `.numpy()` inside the loss).
+- **Evaluation:** `torch.no_grad()`; metrics averaged over examples, not batches; the same output for an example alone or in a batch.
+- **Numerics:** stable built-ins; float32 for losses and normalisation under mixed precision; check for NaN and stop early.
+
+Turn the cheap checks into tests that run on every change: the first loss, a single-batch overfit, split overlap, eval-mode determinism and batch independence. A bug that is fixed and tested cannot come back silently. Andrej Karpathy's essay "A Recipe for Training Neural Networks" is the classic longer version of this advice.
+
+## Notebook
+
+The notebook runs every check in this lesson on Fashion-MNIST, in about a minute on a CPU:
+
+- The first loss is 2.315 with standardised inputs (expected 2.303) and 14.5 with raw pixels.
+- Overfitting 32 images: the correct loop reaches a loss of 0.0000, softmax before the loss sticks at 1.58, a missing `zero_grad` at 0.60, and 32 random labels still reach 0.0000.
+- Ten 15-epoch runs, each with one problem, reproduce the curves in the widget above, from NaN to leakage (94% "validation" accuracy against 84% on new images).
+- With raw pixels, after 20 steps every unit of the first hidden layer is dead and the first two layers' gradients are exactly zero.
+- A forward hook finds that a hand-written log-softmax produces the first NaN; `F.log_softmax` stays finite.
+- Four automatic checks (split overlap by hashing, eval determinism, batch independence, loss decrease) pass on the correct setup and catch the leaked validation set.
+
+<OpenInColab notebook="notebooks/neural-network-fundamentals/debugging-training.ipynb" />
+
+### Common mistakes
+
+- Tuning hyperparameters before checking the data and the first loss.
+- Skipping the single-batch test, or trusting it to catch label errors.
+- Changing several things at once, so you cannot tell which change helped.
+- Watching only the training loss, or only accuracy.
+- Assuming "the loss went down" means the model works.
+- Starting with a large model, heavy augmentation and regularisation before a simple version works.
+- Not logging gradient norms, so instability is noticed only after the loss is NaN.
+
+## Interview questions
+
+<InterviewQA lesson="5-debugging-training" />

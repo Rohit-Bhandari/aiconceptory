@@ -3,10 +3,133 @@ title: "The PyTorch training loop"
 description: "Write a complete PyTorch training loop with mixed precision and gradient clipping."
 id: "5-pytorch-training-loop"
 number: "5.6"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 10
+minutes: 30
 difficulty: intermediate
 topics: ["Dataset, DataLoader, model, loss, optimiser","Mixed precision and gradient accumulation","Gradient clipping","Saving and loading checkpoints"]
 ---
+
+Lesson 0.4 introduced the five lines at the heart of every PyTorch training loop. Real training needs a little more around them: a data pipeline, a separate evaluation pass, 16-bit arithmetic to make it fast, gradient accumulation when a batch does not fit, clipping to survive bad steps, and checkpoints so a crash does not cost a day. Interviewers ask about exactly these details: in 2025 and 2026 Figma, LinkedIn and Waymo asked candidates to write a full training pipeline; ByteDance, Adobe and Mistral AI asked about float16, bfloat16 and loss scaling; and OpenAI screens planted bugs in the order of the mixed-precision steps. By the end of this lesson you will be able to:
+
+- write a training loop with a `Dataset`, a `DataLoader` and separate training and evaluation passes,
+- use mixed precision correctly, and explain why float16 needs loss scaling and bfloat16 does not,
+- accumulate gradients without changing the effective learning rate,
+- clip gradients and read the gradient norm,
+- save checkpoints that let training resume exactly.
+
+## Dataset, DataLoader, model, loss, optimiser
+
+A **`Dataset`** says how many examples there are (`__len__`) and returns example *i* (`__getitem__`), reading from memory, disk or a database. A **`DataLoader`** turns it into mini-batches:
+
+- `shuffle=True` for training (with a seeded `generator` for reproducible orders), `shuffle=False` for evaluation;
+- `num_workers` > 0 prepares the next batches in background processes so the GPU never waits, and `pin_memory=True` speeds up copies to the GPU;
+- `drop_last=True` avoids a tiny final batch, which matters for BatchNorm and for exact accumulation.
+
+Keep training and evaluation as separate functions, because they differ in three ways: `model.train()` versus `model.eval()` (dropout and BatchNorm, lesson 5.5), gradients versus `torch.no_grad()`, and updating versus only measuring.
+
+<Mermaid chart={`flowchart LR
+  D["DataLoader<br/>next batch"] --> F["forward<br/>(autocast)"] --> L["loss<br/>÷ accumulation steps"] --> B["backward<br/>grads add up"]
+  B -->|"every k micro-batches"| C["unscale and<br/>clip grad norm"] --> S["optimizer.step()<br/>zero_grad()<br/>scheduler.step()"]
+  S --> D
+  S -->|"each epoch"| E["evaluate<br/>eval() + no_grad()"] --> K["checkpoint<br/>if best"]`} />
+
+## Mixed precision and gradient accumulation
+
+**Mixed precision** runs most of the work in 16-bit numbers, which halves memory traffic and uses the GPU's tensor cores, typically making training 2 to 3 times faster. Two 16-bit formats exist, and they spend their bits differently:
+
+| Format | Exponent bits | Mantissa bits | Smallest normal value | Largest value | Loss scaling? |
+|---|---|---|---|---|---|
+| float32 | 8 | 23 | about 1.2 × 10⁻³⁸ | about 3.4 × 10³⁸ | no |
+| float16 | 5 | 10 | about 6.1 × 10⁻⁵ | 65,504 | yes |
+| bfloat16 | 8 | 7 | about 1.2 × 10⁻³⁸ | about 3.4 × 10³⁸ | no |
+
+bfloat16 keeps float32's range and gives up precision; float16 keeps more precision but has a far smaller range. Gradients are often tiny, and in float16 many of them round to zero: those weights silently stop learning. The fix (Micikevicius and colleagues, 2018) is **loss scaling**: multiply the loss by a large factor before `backward()`, so every gradient is multiplied too, then divide it back out before the optimiser step. See it with 3,000 real gradients from a network trained on Fashion-MNIST:
+
+<PrecisionExplorer />
+
+In PyTorch you never cast tensors by hand. Wrap the forward pass and the loss in `torch.autocast`: it runs matrix multiplies in 16 bits and keeps sensitive operations (softmax, normalisation, loss) in float32. The weights, gradients and optimiser state stay in float32, the "master weights", because a small update added to a large weight is lost in 16 bits. With bfloat16 that is all you need; with float16 add a `GradScaler`, which also adjusts the scale automatically: it skips any step whose gradients contain infinity and halves the scale, and slowly raises it again otherwise.
+
+```python
+scaler = torch.amp.GradScaler("cuda")             # only for float16
+for x, y in loader:
+    with torch.autocast(device_type="cuda", dtype=torch.float16):
+        loss = loss_fn(model(x), y)
+    optimizer.zero_grad()
+    scaler.scale(loss).backward()
+    scaler.unscale_(optimizer)                    # true gradient sizes, for clipping
+    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+    scaler.step(optimizer)                        # skipped if any gradient is inf or NaN
+    scaler.update()
+```
+
+Andrej Karpathy explains the two formats and switches GPT-2 training to bfloat16 autocast:
+
+<VideoEmbed id="l8pRSuU81PU" title="Let's reproduce GPT-2 (124M): bfloat16 and autocast" credit="Andrej Karpathy" start={6004} end={6380} />
+
+**Gradient accumulation** simulates a large batch when it does not fit in memory: run k micro-batches, let `backward()` add up their gradients, and step once. Because the loss is an average over each micro-batch, divide it by k, or the summed gradient is k times too large, the same as multiplying the learning rate by k. In the notebook, 4 micro-batches of 32 give a gradient exactly 4.0 times too large without the division, and match a real batch of 128 to within about 10⁻⁸ with it. Karpathy shows the same bug on a toy example:
+
+<VideoEmbed id="l8pRSuU81PU" title="Let's reproduce GPT-2 (124M): gradient accumulation" credit="Andrej Karpathy" start={9397} end={9905} />
+
+Two caveats: BatchNorm still normalises over each micro-batch, so accumulation does not fix its small-batch problem; and with multiple GPUs, wrap the non-final micro-batches in DDP's `no_sync()` so gradients are only averaged across GPUs once per step.
+
+## Gradient clipping
+
+`torch.nn.utils.clip_grad_norm_(params, max_norm)` computes the **global** norm of all gradients together and, if it exceeds `max_norm`, scales them all down by the same factor, keeping the direction of the update. It returns the norm before clipping: log it every step, because a rising or spiking gradient norm is often the first warning of instability. (`clip_grad_value_` clips each gradient value separately instead, which changes the direction and is rarely used.)
+
+Choose the limit above the usual norm, so only spikes are clipped. In the notebook the gradient norm sits around 1.3 with spikes up to about 6; a limit of 1.0 clips 396 of 469 steps, quietly shrinking almost every update like a lower learning rate. Large language models commonly clip at 1.0 because their gradient norms usually sit below it. With a `GradScaler`, call `scaler.unscale_(optimizer)` before clipping, or you clip the scaled gradients.
+
+## Saving and loading checkpoints
+
+A checkpoint you can resume from contains more than the weights:
+
+```python
+torch.save({
+    "model": model.state_dict(),
+    "optimizer": optimizer.state_dict(),     # Adam's running averages
+    "scheduler": scheduler.state_dict(),
+    "scaler": scaler.state_dict(),           # if using float16
+    "epoch": epoch, "step": step,
+    "rng": torch.get_rng_state(),            # plus torch.cuda.get_rng_state_all() on GPUs
+}, "checkpoint.pt")
+
+ckpt = torch.load("checkpoint.pt", map_location="cpu")
+model.load_state_dict(ckpt["model"])
+optimizer.load_state_dict(ckpt["optimizer"])
+scheduler.load_state_dict(ckpt["scheduler"])
+torch.set_rng_state(ckpt["rng"])
+```
+
+In the notebook, a run stopped after 2 of 4 epochs and resumed from such a checkpoint ends bit-for-bit identical to an uninterrupted run. Reloading only the weights restarts AdamW's averages and the schedule's peak learning rate: the weights end up different and accuracy is about a point lower (87.4% against 88.3%). Good habits: save `state_dict`s rather than whole model objects; write to a temporary file and rename it, so a crash mid-save cannot corrupt the last good checkpoint; keep the last checkpoint and the best one by validation loss; and load with `map_location` so a GPU checkpoint opens on a CPU. Since PyTorch 2.6, `torch.load` defaults to `weights_only=True`, which refuses to unpickle arbitrary Python objects, so a checkpoint made of tensors, numbers and strings loads safely.
+
+For speed on a GPU, `torch.compile(model)` turns the model into fused kernels and often makes training a further 1.3 to 2 times faster; it is one line and changes nothing else in the loop.
+
+## Notebook
+
+The notebook builds a complete training setup for Fashion-MNIST and tests each piece, in a few minutes on a CPU:
+
+- A plain loop with a `Dataset`, `DataLoader`, and separate training and evaluation functions reaches 87.2% test accuracy in 3 epochs.
+- Gradient accumulation over 4 micro-batches of 32: without dividing the loss the gradient is exactly 4.0 times too large; with the division it matches a real batch of 128 to within about 10⁻⁸.
+- Logging the gradient norm shows a typical value of about 1.3 with spikes up to 6.1; a clipping limit of 1.0 would clip 396 of 469 steps.
+- A forward hook captures real gradients and casts them: in float16, 6.6% become zero without scaling and 0% with a scale of 2¹⁶, while 2²⁸ overflows 6.5% of them; bfloat16 loses none.
+- A run stopped and resumed from a full checkpoint is bit-for-bit identical to an uninterrupted one; reloading only the weights gives 87.4% instead of 88.3%.
+- The final `fit` function with AdamW, a one-cycle schedule, clipping and best-checkpoint saving reaches 88.8% in 5 epochs.
+
+<OpenInColab notebook="notebooks/neural-network-fundamentals/pytorch-training-loop.ipynb" />
+
+### Common mistakes
+
+- Forgetting to divide the loss by the number of accumulation steps.
+- Calling `scheduler.step()` per micro-batch instead of per optimiser step.
+- Clipping before `scaler.unscale_()`, or setting the clipping limit below the usual gradient norm.
+- Calling `.half()` on the model instead of using `autocast`, so the weights and optimiser updates lose precision.
+- Using float16 without a `GradScaler`.
+- Evaluating without `model.eval()` and `torch.no_grad()`.
+- Averaging per-batch losses without weighting by batch size when the last batch is smaller.
+- Saving only the model weights and then "resuming" training.
+- Standardising the validation data with its own statistics instead of the training set's.
+
+## Interview questions
+
+<InterviewQA lesson="5-pytorch-training-loop" />

@@ -1,0 +1,459 @@
+{
+  "lesson": "5-pytorch-training-loop",
+  "researched": "2026-12-15",
+  "questions": [
+    {
+      "id": "full-training-loop",
+      "tier": "must",
+      "question": "Write a complete PyTorch training setup: a Dataset, DataLoaders, a training function, an evaluation function and a fit function that keeps the best checkpoint. What details matter?",
+      "tests": "Producing a correct, complete loop beyond the five basic lines.",
+      "answer": "A complete loop has five parts: data, model, loss and optimiser, a training pass, an evaluation pass, plus checkpointing.\n\n```python\nimport torch\nfrom torch import nn\nfrom torch.utils.data import Dataset, DataLoader\n\nclass ArrayDataset(Dataset):\n    def __init__(self, x, y):\n        self.x, self.y = x, y\n    def __len__(self):\n        return len(self.x)\n    def __getitem__(self, i):\n        return self.x[i], self.y[i]\n\ndef train_one_epoch(model, loader, loss_fn, opt, sched, device):\n    model.train()\n    total, n = 0.0, 0\n    for x, y in loader:\n        x, y = x.to(device, non_blocking=True), y.to(device, non_blocking=True)\n        loss = loss_fn(model(x), y)\n        opt.zero_grad(set_to_none=True)\n        loss.backward()\n        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)\n        opt.step()\n        sched.step()                         # per-step schedule\n        total += loss.item() * len(x); n += len(x)\n    return total / n\n\n@torch.no_grad()\ndef evaluate(model, loader, loss_fn, device):\n    model.eval()\n    total, correct, n = 0.0, 0, 0\n    for x, y in loader:\n        x, y = x.to(device), y.to(device)\n        logits = model(x)\n        total += loss_fn(logits, y).item() * len(x)   # weight by batch size\n        correct += (logits.argmax(1) == y).sum().item()\n        n += len(x)\n    return total / n, correct / n\n\ndef fit(model, train_ds, val_ds, epochs=5, lr=1e-3, device=\"cpu\", path=\"best.pt\"):\n    g = torch.Generator().manual_seed(0)\n    train_dl = DataLoader(train_ds, batch_size=128, shuffle=True, generator=g, drop_last=True)\n    val_dl = DataLoader(val_ds, batch_size=512)\n    model.to(device)\n    loss_fn = nn.CrossEntropyLoss()\n    opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)\n    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=epochs * len(train_dl))\n    best = float(\"inf\")\n    for epoch in range(epochs):\n        tr = train_one_epoch(model, train_dl, loss_fn, opt, sched, device)\n        vl, acc = evaluate(model, val_dl, loss_fn, device)\n        print(f\"epoch {epoch}: train {tr:.3f}  val {vl:.3f}  acc {acc:.3f}\")\n        if vl < best:\n            best = vl\n            torch.save({\"model\": model.state_dict(), \"opt\": opt.state_dict(),\n                        \"sched\": sched.state_dict(), \"epoch\": epoch}, path)\n    return best\n```\n\nPoints interviewers listen for:\n- **Separate train and eval functions**: `model.train()` / `model.eval()` and `torch.no_grad()` in evaluation.\n- **Weighted averages**: multiply each batch's mean loss by its size, so a smaller last batch is not over-weighted.\n- **The scheduler steps at the frequency it was built for** (per step here, because `total_steps` counts steps).\n- **Shuffle training data only**, with a seeded generator for reproducible order.\n- **Keep the best checkpoint by validation loss**, with optimiser and scheduler state so training can resume.\n- `zero_grad(set_to_none=True)` (the default since PyTorch 2.0) frees gradient memory instead of filling it with zeros.\n\nOn GPU add `pin_memory=True` and `num_workers` to the loaders, and mixed precision (see the other questions in this lesson).",
+      "followUps": [
+        "How would you change this loop for mixed precision?",
+        "Why weight each batch's loss by its size in evaluation?",
+        "Where should the scheduler step if it was built per epoch?"
+      ],
+      "mistakes": [
+        "Averaging per-batch losses without weighting by batch size.",
+        "Evaluating in training mode or with gradients enabled.",
+        "Saving only the weights for a checkpoint meant for resuming."
+      ],
+      "reported": [
+        {
+          "company": "Figma",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/complete-a-pytorch-training-pipeline-to-extract-highlight-snippets-from-text"
+        },
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-a-text-embedding-recommender-training-pipeline"
+        },
+        {
+          "company": "Waymo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-softmax-cross-entropy-forward-and-backward-passes-and-a-training-loop"
+        }
+      ],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/data.html",
+        "https://docs.pytorch.org/tutorials/beginner/saving_loading_models.html",
+        "https://www.reddit.com/r/learnmachinelearning/comments/1ok43vr/what_to_expect_in_a_pytorch_ml_round/"
+      ]
+    },
+    {
+      "id": "fp16-vs-bf16",
+      "tier": "must",
+      "question": "Why does float16 mixed-precision training need loss scaling while bfloat16 does not? Explain what loss scaling does and how dynamic loss scaling adjusts.",
+      "tests": "Understanding floating-point range versus precision and why gradients underflow.",
+      "answer": "Both formats have 16 bits, but they split them differently:\n\n| | exponent bits | mantissa bits | smallest normal | largest |\n|---|---|---|---|---|\n| float32 | 8 | 23 | about 1.2e-38 | about 3.4e38 |\n| float16 | 5 | 10 | about 6.1e-5 | 65,504 |\n| bfloat16 | 8 | 7 | about 1.2e-38 | about 3.4e38 |\n\n**The problem with float16 is range, not precision.** Many gradients are tiny, often 1e-6 to 1e-9. float16 cannot store anything below about 6e-8 (its smallest subnormal), and loses precision below 6e-5, so a large share of gradients **round to zero** and those weights silently stop learning. NVIDIA's mixed-precision guide shows an SSD detector where 31% of activation gradients became zero in float16.\n\n**Loss scaling** (Micikevicius and colleagues, 2018) fixes this: multiply the loss by a factor S (say 2¹⁶) before `backward()`. By the chain rule every gradient is multiplied by S, which shifts the tiny values up into float16's range. Before the optimiser step, divide the gradients by S again (in float32), so the update is unchanged. **Dynamic** scaling (`torch.amp.GradScaler`) starts with a large S; if any gradient overflows to inf or NaN it skips that step and halves S, and after a run of good steps (2,000 by default) it doubles S again.\n\n**bfloat16 keeps float32's 8 exponent bits**, so its range is the same as float32's: gradients that are representable in float32 do not underflow or overflow in bfloat16. It needs no scaler. The cost is precision (7 mantissa bits, about 2 to 3 significant decimal digits), which is acceptable for activations and gradients but not for accumulating weight updates, so weights stay in float32.\n\nIn this lesson's widget, with 3,000 real gradients: in float16 without scaling, 16% round to zero and 67% are subnormal (low precision); a scale of 2¹⁶ loses only 4; 2²⁸ overflows 151; in bfloat16 none are lost at any scale.\n\n**In practice:** use bfloat16 on hardware that supports it (NVIDIA Ampere or newer, TPUs, recent CPUs), and float16 plus GradScaler on older GPUs such as V100 or T4.",
+      "followUps": [
+        "What happens to a gradient of 1e-9 in float16, and after scaling by 2¹⁶?",
+        "Why does the scaler skip a step instead of clipping the infinite gradient?",
+        "When would you still pick float16 over bfloat16?"
+      ],
+      "mistakes": [
+        "Saying bfloat16 is 'more precise' than float16 (it has less precision, more range).",
+        "Forgetting to unscale before clipping or before the optimiser step.",
+        "Thinking loss scaling changes the learning rate."
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/distributed-training-with-fsdp-sharding-model-state-and-the-pytorch-hooks-behind-it"
+        },
+        {
+          "company": "Adobe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/optimize-llm-training-and-serving"
+        },
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/answer-an-llm-systems-quick-fire-interview"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1710.03740",
+        "https://arxiv.org/abs/1905.12322",
+        "https://docs.nvidia.com/deeplearning/performance/mixed-precision-training/index.html",
+        "https://docs.pytorch.org/docs/stable/amp.html"
+      ]
+    },
+    {
+      "id": "gradient-clipping",
+      "tier": "must",
+      "question": "What does clip_grad_norm_ do exactly, how is it different from clipping by value, and how do you choose the threshold?",
+      "tests": "Knowing global-norm clipping, its return value and how to set it from data.",
+      "answer": "`torch.nn.utils.clip_grad_norm_(params, max_norm)`:\n1. computes the **global** L2 norm of all gradients together, ‖g‖ = √(sum of every squared gradient value);\n2. if ‖g‖ > max_norm, multiplies **every** gradient by max_norm / ‖g‖;\n3. returns ‖g‖ **before** clipping.\n\nSo the update keeps its direction and only its length is capped. Call it after `backward()` and before `optimizer.step()`.\n\n```python\nimport torch\n\nparams = [torch.nn.Parameter(torch.zeros(3)), torch.nn.Parameter(torch.zeros(2))]\nparams[0].grad = torch.tensor([3.0, 0.0, 0.0])\nparams[1].grad = torch.tensor([0.0, 4.0])\nnorm = torch.nn.utils.clip_grad_norm_(params, max_norm=1.0)\nprint(norm)                                   # tensor(5.)  : the norm before clipping\nprint(params[0].grad, params[1].grad)         # [0.6, 0, 0] and [0, 0.8]: same direction, length 1\n```\n\n**By value** (`clip_grad_value_`) clamps each gradient entry to [-c, c] on its own. That changes the direction of the update (large components are cut, small ones are not) and is rarely used for neural networks.\n\n**Why clip:** a single bad batch, a sharp cliff in the loss surface (common in RNNs, Pascanu and colleagues, 2013) or an attention logit blow-up can produce one enormous gradient that throws the weights far away. Clipping bounds the damage of one step.\n\n**Choosing max_norm:** log the gradient norm (the return value) for a while and set the limit above its usual range so that only spikes are clipped. If most steps are clipped, the limit is too low and you have effectively lowered the learning rate. In this lesson's notebook the norm sits around 1.3; a limit of 1.0 clipped 396 of 469 steps, 5.0 clipped only the spikes. LLM recipes use 1.0 because their norms usually sit well below it.\n\n**Two gotchas:** with float16 and a GradScaler, call `scaler.unscale_(optimizer)` first or you clip the scaled gradients; and with FSDP use the model's own `clip_grad_norm_` method, because each GPU holds only a shard of the gradients.",
+      "followUps": [
+        "Why is the global norm used instead of each layer's norm?",
+        "What does a steadily rising gradient norm tell you?",
+        "What is adaptive gradient clipping?"
+      ],
+      "mistakes": [
+        "Setting the threshold below the usual gradient norm so almost every step is clipped.",
+        "Clipping before unscaling with a GradScaler.",
+        "Clipping after optimizer.step()."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/debug-and-fix-a-pytorch-transformer-training-loop"
+        },
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-binary-logistic-regression-training-code"
+        },
+        {
+          "company": "DRW",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-transformers-activations-and-training-optimization"
+        }
+      ],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/generated/torch.nn.utils.clip_grad_norm_.html",
+        "https://arxiv.org/abs/1211.5063",
+        "https://www.youtube.com/watch?v=l8pRSuU81PU"
+      ]
+    },
+    {
+      "id": "resumable-checkpoint",
+      "tier": "must",
+      "question": "Training crashed after two days. What must a checkpoint contain so you can resume exactly where you left off, and what happens if you save only the model weights?",
+      "tests": "Knowing which training state lives outside the weights.",
+      "answer": "To resume **exactly**, save every piece of state that changes during training:\n\n```python\nimport os\nimport torch\n\ndef save_checkpoint(path, model, opt, sched, scaler, epoch, step):\n    state = {\n        \"model\": model.state_dict(),\n        \"optimizer\": opt.state_dict(),       # e.g. Adam's running averages and step counts\n        \"scheduler\": sched.state_dict(),     # where in the schedule we are\n        \"scaler\": scaler.state_dict() if scaler is not None else None,\n        \"epoch\": epoch, \"step\": step,\n        \"torch_rng\": torch.get_rng_state(),\n        \"cuda_rng\": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,\n    }\n    tmp = path + \".tmp\"\n    torch.save(state, tmp)\n    os.replace(tmp, path)                    # atomic: a crash never leaves a half-written file\n\ndef load_checkpoint(path, model, opt, sched, scaler=None):\n    ck = torch.load(path, map_location=\"cpu\")    # weights_only=True by default since PyTorch 2.6\n    model.load_state_dict(ck[\"model\"])\n    opt.load_state_dict(ck[\"optimizer\"])\n    sched.load_state_dict(ck[\"scheduler\"])\n    if scaler is not None and ck[\"scaler\"] is not None:\n        scaler.load_state_dict(ck[\"scaler\"])\n    torch.set_rng_state(ck[\"torch_rng\"])\n    if ck[\"cuda_rng\"] is not None:\n        torch.cuda.set_rng_state_all(ck[\"cuda_rng\"])\n    return ck[\"epoch\"], ck[\"step\"]\n```\n\n**Why each piece matters:**\n- **Optimiser state.** Adam keeps two running averages per parameter. Reloading only the weights restarts them from zero, so the first steps after resuming are badly scaled. In the lesson's notebook, resuming without optimiser and scheduler state gave different weights (largest difference 0.257) and lower accuracy (87.4% against 88.3%); resuming with them was bit-for-bit identical.\n- **Scheduler state.** Without it the learning rate jumps back to its warm-up or peak value.\n- **Step, epoch and random states.** These keep the data order, dropout masks and augmentation the same; for mid-epoch resumes also save the sampler or data-loader position.\n\n**Good habits:** save `state_dict`s, not pickled model objects (they break when code moves); write atomically; keep the latest checkpoint and the best one by validation loss; load with `map_location` so GPU checkpoints open anywhere. With `torch.compile`, save the original module's `state_dict` (the compiled wrapper prefixes keys with `_orig_mod.`).",
+      "followUps": [
+        "How would you resume in the middle of an epoch?",
+        "Why save state_dicts rather than whole model objects?",
+        "What changed about torch.load in PyTorch 2.6?"
+      ],
+      "mistakes": [
+        "Saving only the model weights and calling it a resumable checkpoint.",
+        "Overwriting the only checkpoint in place, so a crash mid-save corrupts it.",
+        "Loading a GPU checkpoint without map_location on a CPU machine."
+      ],
+      "reported": [
+        {
+          "company": "Jane Street",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-an-end-to-end-training-framework"
+        },
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/distributed-training-with-fsdp-sharding-model-state-and-the-pytorch-hooks-behind-it"
+        },
+        {
+          "company": "Netflix",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-scheduler-for-ml-training-and-batch-inference-jobs"
+        }
+      ],
+      "sources": [
+        "https://docs.pytorch.org/tutorials/beginner/saving_loading_models.html",
+        "https://docs.pytorch.org/docs/stable/notes/randomness.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/neural-network-fundamentals/pytorch-training-loop"
+      ]
+    },
+    {
+      "id": "amp-step-order",
+      "tier": "often",
+      "question": "Write the training step with autocast, GradScaler, gradient accumulation and clipping in the right order. What goes wrong with each common ordering mistake?",
+      "tests": "Getting the mixed-precision API order right, a frequent planted bug.",
+      "answer": "The correct order, with float16 and gradient accumulation:\n\n```python\nimport torch\nfrom torch import nn\n\ndevice = \"cuda\" if torch.cuda.is_available() else \"cpu\"\ndtype = torch.float16 if device == \"cuda\" else torch.bfloat16\nmodel = nn.Sequential(nn.Linear(20, 64), nn.ReLU(), nn.Linear(64, 5)).to(device)\nopt = torch.optim.AdamW(model.parameters(), lr=1e-3)\nscaler = torch.amp.GradScaler(device, enabled=(dtype == torch.float16))\ndata = [(torch.randn(16, 20, device=device), torch.randint(0, 5, (16,), device=device)) for _ in range(8)]\nk = 4                                                         # accumulation steps\n\nfor i, (x, y) in enumerate(data):\n    with torch.autocast(device_type=device, dtype=dtype):     # 1. forward and loss under autocast\n        loss = nn.functional.cross_entropy(model(x), y) / k\n    scaler.scale(loss).backward()                             # 2. backward OUTSIDE autocast, on the scaled loss\n    if (i + 1) % k == 0:\n        scaler.unscale_(opt)                                  # 3. true gradient sizes\n        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)   # 4. clip\n        scaler.step(opt)                                      # 5. skipped if any gradient is inf/NaN\n        scaler.update()                                       # 6. adjust the scale\n        opt.zero_grad(set_to_none=True)\n```\n\nWhat breaks when the order is wrong:\n- **Clipping before `unscale_`**: the gradients are still multiplied by the scale (e.g. 65,536), so the threshold is meaningless and nearly every step is clipped to a tiny update.\n- **`opt.step()` instead of `scaler.step(opt)`**: steps are taken with scaled gradients, and inf/NaN steps are not skipped.\n- **Forgetting `scaler.update()`**: the scale never adapts, so after one overflow every later step may be skipped.\n- **`unscale_` twice before a step** raises an error; call it once per optimiser step, only on the step that applies the accumulated gradients.\n- **`backward()` inside autocast**: allowed but unnecessary; the backward pass uses the same dtypes as the forward ops anyway.\n- **Calling `.half()` on the model instead of autocast**: the weights and the optimiser updates become float16, and small updates are lost.\n\nAlso: with bfloat16, drop the scaler entirely (the code above disables it); and compute the loss inside autocast, because autocast already runs `cross_entropy` and softmax in float32.",
+      "followUps": [
+        "Why is backward called outside the autocast block?",
+        "What does scaler.step do if a gradient is infinite?",
+        "Which operations does autocast keep in float32?"
+      ],
+      "mistakes": [
+        "Clipping before scaler.unscale_.",
+        "Calling optimizer.step() directly with a GradScaler.",
+        "Using model.half() instead of autocast for training."
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/debug-a-transformer-training-pipeline"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/diagnose-transformer-training-and-inference-bugs"
+        },
+        {
+          "company": "Jane Street",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-an-end-to-end-training-framework"
+        }
+      ],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/notes/amp_examples.html",
+        "https://docs.pytorch.org/docs/stable/amp.html",
+        "https://pytorch.org/blog/what-every-user-should-know-about-mixed-precision-training-in-pytorch/"
+      ]
+    },
+    {
+      "id": "accumulation-pitfalls",
+      "tier": "often",
+      "question": "Gradient accumulation is supposed to match a larger batch. When does it not match, and how do you fix each case?",
+      "tests": "Knowing accumulation's interactions with token counts, BatchNorm, DDP and schedules.",
+      "answer": "Basic accumulation (divide each micro-batch loss by k, step every k micro-batches) matches a real batch of k × b for a plain model. It stops matching in four situations:\n\n**1. Variable-length sequences.** Language-model losses average over tokens. If micro-batches contain different numbers of real (non-padding) tokens, \"average per micro-batch, then divide by k\" weights every micro-batch equally, not every token. Divide the **summed** loss by the total token count of the whole accumulated batch instead:\n\n```python\nimport torch\nimport torch.nn.functional as F\n\ntorch.manual_seed(0)\nlogits = [torch.randn(n, 10, requires_grad=True) for n in (5, 30)]   # two micro-batches, 5 and 30 tokens\ntargets = [torch.randint(0, 10, (n,)) for n in (5, 30)]\ntotal_tokens = sum(len(t) for t in targets)\n\nnaive = sum(F.cross_entropy(l, t) / 2 for l, t in zip(logits, targets))\ncorrect = sum(F.cross_entropy(l, t, reduction=\"sum\") / total_tokens for l, t in zip(logits, targets))\nfull = F.cross_entropy(torch.cat(logits), torch.cat(targets))\nprint(round(naive.item(), 4), round(correct.item(), 4), round(full.item(), 4))   # only \"correct\" equals \"full\"\n```\n\nThis exact bug was found in several popular libraries in 2024 (Hugging Face fixed its Trainer's accumulation loss in October 2024).\n\n**2. BatchNorm.** It normalises each micro-batch with that micro-batch's statistics, so accumulation does not give BatchNorm a bigger batch. Use GroupNorm/LayerNorm or SyncBatchNorm if small batches hurt.\n\n**3. Multiple GPUs (DDP).** DDP all-reduces gradients during every `backward()`. Wrap the first k − 1 micro-batches in `with model.no_sync():` so gradients are only averaged once per optimiser step, saving k − 1 rounds of communication.\n\n**4. Schedules, clipping and logging.** Step the scheduler, clip and log once per **optimiser** step, not per micro-batch, and compute `total_steps` for the scheduler in optimiser steps. With a GradScaler, call `unscale_` only on the accumulation boundary.\n\nAlso: accumulation saves memory but not time (the same number of examples is processed sequentially), and dropping a partial accumulation at the end of an epoch is fine as long as you zero the gradients.",
+      "followUps": [
+        "How would you check numerically that your accumulation matches a full batch?",
+        "Why does accumulation not speed training up?",
+        "What does DDP's no_sync do?"
+      ],
+      "mistakes": [
+        "Averaging token losses per micro-batch when micro-batches have different token counts.",
+        "Stepping the scheduler every micro-batch.",
+        "Expecting accumulation to help BatchNorm."
+      ],
+      "reported": [
+        {
+          "company": "Startups.Com",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-and-scale-a-pytorch-training-loop"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-minigpt-and-backpropagate-matmul"
+        },
+        {
+          "company": "Imc",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/diagnose-a-pytorch-training-bottleneck-from-profiler-traces"
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/blog/gradient_accumulation",
+        "https://docs.pytorch.org/docs/stable/generated/torch.nn.parallel.DistributedDataParallel.html",
+        "https://www.youtube.com/watch?v=l8pRSuU81PU"
+      ]
+    },
+    {
+      "id": "dataloader-design",
+      "tier": "often",
+      "question": "Design the Dataset and DataLoader for a dataset too large for memory. Which DataLoader settings matter, which bugs are common, and how do you tell that the GPU is starved for data?",
+      "tests": "Practical input-pipeline knowledge, from workers to seeding.",
+      "answer": "**Dataset:** `__len__` and `__getitem__` that return one example. For data that does not fit in memory, read lazily from disk (memory-mapped arrays, sharded files such as WebDataset or parquet) instead of loading everything in `__init__`. For streams with no random access use an `IterableDataset`.\n\n**DataLoader knobs:**\n- `batch_size`, `shuffle=True` (training only) with a seeded `generator` for reproducibility;\n- `num_workers` > 0: separate processes prepare batches in parallel; start around the number of CPU cores per GPU and measure;\n- `pin_memory=True` plus `.to(device, non_blocking=True)`: faster, asynchronous host-to-GPU copies;\n- `persistent_workers=True`: workers are not restarted every epoch; `prefetch_factor`: batches queued per worker;\n- `collate_fn`: how examples become a batch, e.g. padding variable-length sequences (or bucketing by length to waste less padding);\n- `drop_last=True` for training when the last small batch would hurt BatchNorm or break an exact accumulation;\n- with DDP, a `DistributedSampler` and **`sampler.set_epoch(epoch)`** every epoch, or every epoch uses the same order.\n\n**Classic bugs:**\n- **Duplicate randomness in workers.** Each worker starts with a copy of the parent's NumPy random state; with older PyTorch versions, NumPy-based augmentation then gave identical \"random\" crops in every worker. Seed per worker:\n\n```python\nimport random\nimport numpy as np\nimport torch\n\ndef seed_worker(worker_id):\n    seed = torch.initial_seed() % 2**32      # PyTorch already gives each worker a different base seed\n    np.random.seed(seed)\n    random.seed(seed)\n\ng = torch.Generator().manual_seed(0)\n# DataLoader(ds, batch_size=64, shuffle=True, num_workers=4, worker_init_fn=seed_worker, generator=g)\n```\n\n- **Copy-on-access memory growth** with many workers and a large Python list of objects in the dataset (reference counts touch every page); store data in NumPy arrays or tensors instead.\n- **Heavy work in the main process**, such as decoding images in the training loop, or a `.item()` every step, which forces the CPU to wait for the GPU.\n\n**Diagnosing a starved GPU:** utilisation swinging between high and low, or the profiler showing the step waiting in `DataLoader.__next__`, means the input pipeline is too slow. Time a loop that only iterates the DataLoader: if it is slower than a training step, add workers, move augmentation to the GPU, cache decoded data, or use a faster format.",
+      "followUps": [
+        "Why does a DistributedSampler need set_epoch?",
+        "How would you batch variable-length sequences efficiently?",
+        "Why can many workers make memory grow?"
+      ],
+      "mistakes": [
+        "Using num_workers=0 on a GPU machine and blaming the model for slowness.",
+        "Forgetting set_epoch with a DistributedSampler.",
+        "Doing heavy preprocessing in the training loop."
+      ],
+      "reported": [
+        {
+          "company": "Tower",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-oscillating-gpu-utilization-during-training"
+        },
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/keep-gpus-fed-with-an-efficient-data-preparation-pipeline"
+        },
+        {
+          "company": "Imc",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/diagnose-a-pytorch-training-bottleneck-from-profiler-traces"
+        }
+      ],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/data.html",
+        "https://docs.pytorch.org/docs/stable/notes/randomness.html",
+        "https://docs.pytorch.org/tutorials/recipes/recipes/tuning_guide.html"
+      ]
+    },
+    {
+      "id": "master-weights",
+      "tier": "often",
+      "question": "In mixed-precision training, why are the weights and optimiser state kept in float32, and why is calling model.half() for training a mistake?",
+      "tests": "Understanding precision loss in weight updates.",
+      "answer": "**Because small updates disappear in 16 bits.** A weight update is often thousands of times smaller than the weight. With 7 mantissa bits (bfloat16), numbers near 1.0 are spaced 2⁻⁷ ≈ 0.0078 apart, so 1.0 + 0.001 rounds back to exactly 1.0. In float16 (spacing 2⁻¹⁰ ≈ 0.001 near 1.0), 1.0 + 0.0001 is lost too.\n\n```python\nimport torch\n\nw = torch.tensor(1.0)\nprint((w.bfloat16() + 1e-3).item())    # 1.0       : the update is lost\nprint((w.half() + 1e-3).item())        # 1.0009765625\nprint((w.half() + 1e-4).item())        # 1.0       : lost in float16 too\nprint((w + 1e-4).item())               # 1.0001    : float32 keeps it\n```\n\nOver thousands of steps, updates that individually vanish add up to real learning that a 16-bit model never gets, so training stalls or ends worse.\n\n**Mixed precision therefore keeps three things in float32:**\n- the **master weights** that the optimiser updates;\n- the **optimiser state** (Adam's running averages, whose squared gradients easily underflow or overflow in float16);\n- **sensitive operations** inside autocast: softmax, log, normalisation layers, losses and large reductions.\n\nMatrix multiplies and convolutions run in 16 bits (with float32 accumulation inside the tensor cores), which is where the speed comes from. autocast casts weights to 16 bits on the fly for those operations.\n\n**Why not `model.half()`:** it converts the weights themselves, so the optimiser updates 16-bit numbers and small updates vanish, BatchNorm and LayerNorm statistics lose precision, and the loss is computed in 16 bits. It is fine for **inference**, where there are no updates.\n\n**Memory:** mixed precision saves activation memory (the bulk for large batches), not weight memory: the float32 master copy plus Adam's state is 12 to 16 bytes per parameter either way. Pure bfloat16 training with tricks such as stochastic rounding or Kahan summation exists, but it is a deliberate trade-off, not the default.",
+      "followUps": [
+        "Which operations does autocast run in 16 bits, and which in float32?",
+        "How much memory per parameter does mixed-precision AdamW use?",
+        "What is stochastic rounding?"
+      ],
+      "mistakes": [
+        "Thinking mixed precision halves the memory needed for weights and optimiser state.",
+        "Training with model.half() and a plain optimiser."
+      ],
+      "reported": [
+        {
+          "company": "Adobe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/optimize-llm-training-and-serving"
+        },
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/distributed-training-with-fsdp-sharding-model-state-and-the-pytorch-hooks-behind-it"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1710.03740",
+        "https://docs.pytorch.org/docs/stable/amp.html",
+        "https://docs.nvidia.com/deeplearning/performance/mixed-precision-training/index.html"
+      ]
+    },
+    {
+      "id": "speed-up-training",
+      "tier": "often",
+      "question": "Your PyTorch training job on one GPU is slow. How would you make it several times faster without changing the model's results?",
+      "tests": "A methodical, measured approach to training throughput.",
+      "answer": "Measure first, then change one thing at a time. A sensible order:\n\n1. **Profile.** Use `torch.profiler` (or simple timers with `torch.cuda.synchronize()`) to see whether time goes to waiting for data, to the CPU launching many small kernels, to GPU kernels, or to communication.\n2. **Feed the GPU.** If the step waits for data: more DataLoader workers, `pin_memory=True` with `non_blocking=True` copies, persistent workers, augmentation on the GPU, a faster storage format.\n3. **Mixed precision.** bfloat16 autocast (or float16 plus GradScaler) uses tensor cores: often 2 to 3 times faster for matrix-heavy models, and lower activation memory allows a bigger batch.\n4. **`torch.compile(model)`.** Fuses element-wise operations and cuts Python and kernel-launch overhead; commonly 1.3 to 2 times faster on transformers after a one-off compile time. Keep tensor shapes fixed (or mark dynamic dimensions) to avoid recompiles.\n5. **Remove synchronisation points.** Every `.item()`, `.cpu()`, `print(loss)` or Python `if` on a GPU value makes the CPU wait for the GPU. Log every N steps and accumulate metrics on the GPU.\n6. **Faster building blocks.** Fused AdamW (`fused=True`), `F.scaled_dot_product_attention` (FlashAttention kernels), `channels_last` memory format for CNNs, TF32 matmuls on Ampere (`torch.set_float32_matmul_precision(\"high\")`).\n7. **Bigger batch.** Use the freed memory; retune the learning rate (lesson 5.4). Activation checkpointing trades extra compute for memory when the batch does not fit.\n8. **More GPUs** (DDP, then FSDP) once one GPU is used well.\n\nAndrej Karpathy's GPT-2 reproduction walks through exactly this sequence (TF32, bfloat16, torch.compile, FlashAttention, \"nice\" dimension sizes, fused AdamW) and takes one step from about 1,000 ms to under 100 ms on an A100.\n\nCheck after each change that the loss curve still matches the float32 baseline, because a speed-up that changes the result is a bug.",
+      "followUps": [
+        "Why does calling loss.item() every step slow training down?",
+        "What does torch.compile actually change?",
+        "How do you check a speed-up did not change the results?"
+      ],
+      "mistakes": [
+        "Optimising without profiling first.",
+        "Adding GPUs before the single GPU is used well.",
+        "Accepting a speed-up that changes the loss curve."
+      ],
+      "reported": [
+        {
+          "company": "Imc",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/diagnose-a-pytorch-training-bottleneck-from-profiler-traces"
+        },
+        {
+          "company": "Startups.Com",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-and-scale-a-pytorch-training-loop"
+        },
+        {
+          "company": "Adobe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/optimize-llm-training-and-serving"
+        }
+      ],
+      "sources": [
+        "https://docs.pytorch.org/tutorials/recipes/recipes/tuning_guide.html",
+        "https://docs.pytorch.org/tutorials/intermediate/torch_compile_tutorial.html",
+        "https://www.youtube.com/watch?v=l8pRSuU81PU"
+      ]
+    },
+    {
+      "id": "fault-tolerant-checkpointing",
+      "tier": "senior",
+      "question": "You are training a large model on thousands of GPUs for weeks. Design the checkpointing and restart strategy: what you save, how you save it without stalling training, and how often.",
+      "tests": "Large-scale training reliability: sharded, async, atomic checkpoints and their frequency.",
+      "answer": "At scale, failures are routine: with thousands of GPUs a hardware fault every few hours is normal (Meta's OPT-175B logbook records dozens of restarts). The checkpoint design has to make restarts cheap and correct.\n\n**What to save:** sharded model and optimiser state, scheduler, step, RNG states, the data-loader position (which samples have been consumed) and the config and code version. Without the data position, a restart re-reads or skips data.\n\n**How to save it:**\n- **Sharded, parallel writes.** With FSDP or tensor parallelism each GPU writes its own shard; `torch.distributed.checkpoint` (DCP) does this and can **reshard** on load, so a job saved on 512 GPUs can restart on 256.\n- **Asynchronous checkpointing.** Copy the state to CPU memory quickly (seconds), let training continue, and write to storage in a background thread. DCP's `async_save` does this.\n- **Atomicity.** Write to a temporary location and mark complete (a rename or a \"done\" file) only after every shard is written; on restart, load the latest complete checkpoint.\n- **Retention.** Keep the last few checkpoints plus milestones; copy to durable object storage.\n\n**How often:** a trade-off between time spent saving and work lost after a crash. Young's classic approximation: checkpoint about every √(2 × save time × mean time between failures). For example, a 2-minute save and a failure every 12 hours gives about √(2 × 2 × 720) ≈ 54 minutes. Async saving makes the effective save time small, so large runs checkpoint every few minutes to tens of minutes.\n\n**Restart automation:** a supervisor detects failures (hangs as well as crashes, using timeouts on collective operations), removes bad nodes, restarts from the latest checkpoint, and alerts on repeated failures at the same step, which point to a data or numerical problem rather than hardware (lesson 5.4).\n\n**Verify** that restarts are correct: a run stopped and resumed should match an uninterrupted run (exactly on one GPU, or within floating-point noise at scale).",
+      "followUps": [
+        "How would you restart on fewer GPUs than you saved from?",
+        "How do you detect a hung job rather than a crashed one?",
+        "What does it mean if every restart fails at the same step?"
+      ],
+      "mistakes": [
+        "Saving everything from one rank, which is slow and runs out of memory.",
+        "Not saving the data position, so data is repeated or skipped after restart.",
+        "Checkpointing synchronously every few minutes and losing a large share of training time."
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-scalable-moe-pretraining-pipeline"
+        },
+        {
+          "company": "Nuro",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-shared-distributed-ml-training-platform"
+        },
+        {
+          "company": "Netflix",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-job-scheduler-for-ml-training-and-batch-inference-on-a-shared-cluster"
+        }
+      ],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/distributed.checkpoint.html",
+        "https://github.com/facebookresearch/metaseq/tree/main/projects/OPT/chronicles",
+        "https://arxiv.org/abs/2407.21783"
+      ]
+    },
+    {
+      "id": "fp8-training",
+      "tier": "senior",
+      "question": "How does FP8 training work, and what makes it harder than bfloat16 mixed precision?",
+      "tests": "Knowing the current frontier of low-precision training.",
+      "answer": "**FP8 training** goes one step past bfloat16: matrix multiplies run with 8-bit inputs on hardware that supports them (NVIDIA H100/Blackwell, recent AMD), roughly doubling peak throughput again and halving the memory traffic of those operations.\n\n**Two FP8 formats** (Micikevicius and colleagues, 2022):\n- **E4M3** (4 exponent, 3 mantissa bits; largest value 448): more precision, used for weights and activations in the forward pass;\n- **E5M2** (5 exponent, 2 mantissa bits; largest about 57,344): more range, used for gradients.\n\n**The catch is range.** With so few bits, every tensor needs a **scale factor** so its values fit, exactly the problem loss scaling solved for float16, but for every tensor:\n- **per-tensor delayed scaling** (NVIDIA Transformer Engine): pick each tensor's scale from the maximum absolute values seen in recent steps;\n- **fine-grained scaling** (DeepSeek-V3, 2024): a separate scale per block of 128 values (1 × 128 tiles for activations, 128 × 128 blocks for weights), so one outlier does not crush the precision of everything else; DeepSeek-V3 also accumulated partial sums in higher precision because FP8 tensor-core accumulation was not precise enough.\n\n**What stays in higher precision:** master weights and optimiser state (float32), and sensitive parts such as embeddings, the output layer, normalisation, softmax and attention in many recipes.\n\n**Risks:** outlier activations (common in large transformers) overflow or force coarse scales; divergence can appear only after many thousands of steps, so FP8 runs are validated against a bfloat16 baseline over a long horizon, often with a fallback to bfloat16 for unstable layers. DeepSeek-V3 reported a relative loss error under 0.25% against bfloat16.\n\n**Further down:** MXFP8 and MXFP4 \"microscaling\" formats put a shared exponent on each block of 32 values in hardware; 4-bit training is research, while 4- and 8-bit **inference** (quantisation) is already routine.",
+      "followUps": [
+        "Why are gradients usually stored in E5M2 and activations in E4M3?",
+        "Why does a single outlier hurt per-tensor scaling?",
+        "Which layers would you keep in bfloat16?"
+      ],
+      "mistakes": [
+        "Assuming FP8 needs no scaling because bfloat16 did not.",
+        "Putting master weights or optimiser state in FP8.",
+        "Validating FP8 against bfloat16 for only a few hundred steps."
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/apply-roofline-analysis-to-a-bf16-mlp-layer"
+        },
+        {
+          "company": "Adobe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/optimize-llm-training-and-serving"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2209.05433",
+        "https://arxiv.org/abs/2412.19437",
+        "https://github.com/NVIDIA/TransformerEngine"
+      ]
+    },
+    {
+      "id": "training-framework",
+      "tier": "senior",
+      "question": "Design a reusable training framework for a team that trains many models. What are its components, and what reliability features would you build in?",
+      "tests": "Separating reusable training infrastructure from model code.",
+      "answer": "Separate what changes between projects (model, data, loss, metrics) from what does not (the loop, logging, checkpointing, distribution).\n\n**Components:**\n- **Config:** one typed config (dataclass, Hydra or YAML) holding every hyperparameter, saved with each run; nothing important hard-coded.\n- **Data module:** builds datasets and loaders for train, validation and test, with fixed seeds and a documented split procedure (time-based for time series).\n- **Model and task:** the model plus `training_step` / `validation_step` that return a loss and metrics; the framework does not know what is inside.\n- **Trainer:** owns the loop: device placement, mixed precision, accumulation, clipping, scheduler stepping, evaluation cadence, early stopping and checkpointing, with hooks/callbacks for extras.\n- **Distribution:** DDP or FSDP selected by config, the same code on 1 or N GPUs.\n- **Logging and tracking:** loss, learning rate, gradient norm, throughput and memory every N steps; validation metrics; config, code version (git hash) and data version per run (MLflow, Weights and Biases, TensorBoard).\n- **Checkpointing:** latest plus best, resumable exactly; export for serving (TorchScript, ONNX or `torch.export`) with the preprocessing bundled, so training and serving cannot drift apart.\n- **Evaluation:** a fixed evaluation suite and baselines, run the same way for every model.\n\n**Reliability features:** a smoke test that trains for a few steps on a tiny dataset in CI, a \"overfit one batch\" mode, NaN detection that stops the run and saves state, deterministic mode for debugging, and automatic resume after preemption.\n\n**For time series specifically** (the version this question is often asked in): rolling-origin backtesting instead of random splits, features computed only from the past, and the same feature code in training and serving.\n\n**Trade-off to mention:** existing frameworks (PyTorch Lightning, Hugging Face Trainer, Composer) give most of this for free; build your own only when you need control they do not give, and keep the loop small and readable either way.",
+      "followUps": [
+        "How would you make sure preprocessing is identical in training and serving?",
+        "What would you run in CI for training code?",
+        "When would you use an existing framework instead?"
+      ],
+      "mistakes": [
+        "Hard-coding hyperparameters in the training script.",
+        "Not recording code and data versions with each run.",
+        "Building a framework so general that the loop is hard to read."
+      ],
+      "reported": [
+        {
+          "company": "Jane Street",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-an-end-to-end-training-framework"
+        },
+        {
+          "company": "Nuro",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-shared-distributed-ml-training-platform"
+        }
+      ],
+      "sources": [
+        "https://github.com/google-research/tuning_playbook",
+        "https://lightning.ai/docs/pytorch/stable/",
+        "https://huggingface.co/docs/transformers/main_classes/trainer"
+      ]
+    }
+  ]
+}
