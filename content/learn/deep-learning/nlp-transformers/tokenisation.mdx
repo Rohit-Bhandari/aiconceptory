@@ -3,10 +3,106 @@ title: "Tokenisation"
 description: "Explain BPE, WordPiece and SentencePiece and why tokens drive cost and quality."
 id: "7-tokenisation"
 number: "7.1"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 15
+minutes: 25
 difficulty: intermediate
 topics: ["BPE step by step","WordPiece and SentencePiece","Why tokens matter for cost and multilingual text","Tokenisation quirks that surprise people"]
 ---
+
+A language model never sees letters or words. Before anything else, a **tokeniser** cuts text into pieces called **tokens** and replaces each piece with a number from a fixed list, the **vocabulary**. The model reads and writes those numbers. Tokens decide how much a prompt costs, how much text fits in the context window, how well a model handles Hindi or Python, and why models stumble on spelling and arithmetic. Interviewers ask about it directly: in 2026 Glean asked candidates to implement a BPE tokeniser in a phone screen, Anthropic had candidates debug a tokeniser and write a longest-match one, and Amazon asked how to design a subword tokeniser; in 2025 Netflix asked which tokenisers BERT and GPT-style models use. By the end of this lesson you will be able to:
+
+- explain why models use subword tokens rather than words, characters or bytes,
+- run byte-pair encoding by hand and implement it,
+- compare BPE, WordPiece and SentencePiece and say which models use which,
+- predict how tokenisation affects cost, languages other than English, numbers and code.
+
+## Why subwords
+
+There are three obvious ways to turn text into symbols, and each has a problem:
+
+- **Words.** A real vocabulary has millions of words, and any word not seen in training (a typo, a new product name, *ChatGPT* in 2019) has no symbol at all. Old NLP systems mapped these to a single "unknown" token.
+- **Characters.** Unicode defines about 150,000 characters, and character sequences are long: attention cost grows with the square of the length.
+- **Bytes.** Only 256 symbols, and nothing is ever unknown, but UTF-8 uses 1 to 4 bytes per character, so sequences are longer still. A Hindi character takes 3 bytes.
+
+**Subword tokenisation** is the compromise. Frequent words get their own token (*the*, *people*); rarer words are built from a few frequent pieces (*token* + *isation*); anything else falls back to characters or bytes. Vocabularies hold 30,000 to about 260,000 tokens: BERT has 30,522, GPT-2 50,257, Llama 3 about 128,000, GPT-4o about 200,000.
+
+## BPE step by step
+
+**Byte-pair encoding** began as a compression algorithm (Gage, 1994); Sennrich, Haddow and Birch adapted it to translation in 2016, and almost every large language model uses a version of it. Training:
+
+1. Split the training text into words and count them. Write each word as a sequence of characters, with an end-of-word marker on the last one.
+2. Count every pair of adjacent symbols across the corpus (weighted by word counts).
+3. Merge the most frequent pair everywhere into a new symbol, add it to the vocabulary, and record the merge.
+4. Repeat until the vocabulary has the size you chose.
+
+To tokenise new text, replay the recorded merges **in the order they were learned**. A word that never appeared in training still gets tokens, built from the pieces it shares with known words.
+
+The Hugging Face course walks through training and tokenising with BPE:
+
+<VideoEmbed id="HEikzVL-lZU" title="Byte Pair Encoding tokenization" credit="Hugging Face" start={30} end={305} />
+
+Step through BPE yourself. The merges are identical to the Hugging Face `tokenizers` library's:
+
+<BpeStepper />
+
+On the classic example, the first merge is *e + s* (9 times, in newest and widest), then *es + t* at the end of a word: frequent endings become tokens first. After 13 merges every word in the corpus is one token, yet *lowest*, never seen, is still tokenised, as *lo* + *w* + *est*.
+
+**Byte-level BPE** (GPT-2 onwards) runs the same algorithm on UTF-8 bytes instead of characters, after splitting text with a regular expression that keeps letters, numbers, punctuation and spaces apart. With all 256 bytes in the vocabulary, any string can be encoded and decoded exactly, with no unknown token. GPT-style tokenisers keep the space at the start of a token (`" cat"`), so `cat` at the start of a text and `" cat"` after a space are different tokens.
+
+## WordPiece and SentencePiece
+
+- **WordPiece** (Schuster and Nakajima, 2012; used by BERT) builds the vocabulary like BPE but picks the pair that most increases the likelihood of the training data, roughly **count(pair) ÷ (count(first) × count(second))**: it prefers pairs whose parts rarely appear apart. It marks pieces that continue a word with *##* (`token`, `##isation`) and tokenises a word by taking the **longest matching piece** from the left, again and again. Characters it does not know become `[UNK]`.
+- **SentencePiece** (Kudo and Richardson, 2018) is a library rather than one algorithm: it treats text as a raw stream, including spaces (written `▁`), so it needs no language-specific splitting into words, which matters for Chinese, Japanese or Thai. It trains either BPE or the **unigram** model (Kudo, 2018), which starts from a large vocabulary and removes the tokens whose loss hurts the likelihood least, and can sample different segmentations of the same text during training as a form of data augmentation. T5, XLM-RoBERTa, Llama 1 and 2 and Gemma use SentencePiece; GPT models and Llama 3 use byte-level BPE (OpenAI's tiktoken library).
+
+## Why tokens matter for cost and languages other than English
+
+APIs bill per token, and the context window is a token budget. The same sentence can cost very different amounts. Compare six real tokenisers:
+
+<TokenCompare />
+
+The Hindi sentence is 44 characters. GPT-2's tokeniser, trained mostly on English, needs 73 tokens because it falls back to raw bytes, GPT-4's 50, and GPT-4o's, with a larger and more multilingual vocabulary, 17. In the notebook a Tamil sentence costs 134 tokens with GPT-2 and 18 with GPT-4o. Petrov and colleagues (2023) measured gaps of up to 15 times between languages for the same content. For users of those languages, a weaker tokeniser means higher bills, slower answers and less room in the context window, and it gives the model less text per training step in that language.
+
+Vocabulary size is a trade-off. In the notebook, BPE on Wikipedia needs 1.97 tokens per word with 1,000 tokens, 1.48 with 4,000 and 1.20 with 16,000. Bigger vocabularies give shorter sequences, but a larger embedding table and output layer, and rare tokens that the model sees too seldom to learn well.
+
+## Tokenisation quirks that surprise people
+
+Andrej Karpathy shows how many odd LLM behaviours trace back to the tokeniser:
+
+<VideoEmbed id="zduSFxRajkE" title="Let's build the GPT Tokenizer: why tokenisation causes so many problems" credit="Andrej Karpathy" start={270} end={750} />
+
+- **Spaces and case change the tokens.** `hello`, `" hello"` and `Hello` are different tokens; the model has to learn from data that they mean the same thing.
+- **Numbers are split arbitrarily.** GPT-4's tokeniser cuts *12345* into *123* + *45*; GPT-2 merges common numbers into single tokens; Llama 1 and Qwen split every digit. Arithmetic is harder when digits are grouped inconsistently.
+- **Spelling and counting letters.** *strawberry* is three tokens (*str*, *aw*, *berry*), so a model never sees the individual letters it is asked to count.
+- **Trailing spaces.** A prompt that ends with a space produces a token the model rarely saw before a word, which can degrade the next prediction.
+- **Glitch tokens.** *SolidGoldMagikarp*, a Reddit username frequent in the data used to build GPT-2's tokeniser but almost absent from the model's training text, became a single token whose embedding was barely trained; GPT-3 behaved strangely when asked about it.
+- **Code.** GPT-2 spent one token per space of indentation; later tokenisers have tokens for runs of spaces, which made Python far cheaper.
+- **Special tokens.** Markers such as `<|endoftext|>`, `[CLS]` or chat-template tokens control the model; user text that contains them must be escaped, not passed through as special tokens.
+
+A tokeniser is trained once, before the model, and is then frozen: changing it means retraining or carefully extending the embedding table. Some research models skip tokenisation and read raw bytes (ByT5, Meta's Byte Latent Transformer), trading longer sequences for robustness.
+
+## Notebook
+
+The notebook builds each idea in about 2 minutes on a CPU:
+
+- Characters, code points and UTF-8 bytes for English, Hindi and emoji.
+- BPE in about 30 lines that gives exactly the Hugging Face library's merges, on the classic example and on 50,000 characters of Wikipedia.
+- Vocabularies of 1,000, 4,000 and 16,000 tokens: 1.97, 1.48 and 1.20 tokens per word.
+- The same sentences in GPT-2, BERT (WordPiece) and XLM-RoBERTa (SentencePiece), and token counts for English, Hindi, Tamil, Chinese and Python with three OpenAI tokenisers.
+- The quirks: leading spaces, case, numbers, *strawberry*, trailing spaces and a glitch token.
+
+<OpenInColab notebook="notebooks/nlp-transformers/tokenisation.ipynb" />
+
+### Common mistakes
+
+- Estimating cost or context length in words or characters instead of tokens, especially for languages other than English.
+- Using a different tokeniser from the one the model was trained with, or forgetting its special tokens.
+- Assuming the same word always maps to the same token, regardless of a leading space or capitalisation.
+- Building prompts with trailing spaces, or splitting text into chunks in the middle of a multi-byte character.
+- Retraining or changing the tokeniser of a pretrained model without resizing and training its embedding table.
+- Treating BPE merges as applied by frequency at encoding time: they are applied in the order they were learned.
+
+## Interview questions
+
+<InterviewQA lesson="7-tokenisation" />

@@ -47,6 +47,9 @@ import { RnnGradients } from '@/components/lesson/RnnGradients';
 import { EmbeddingSearch } from '@/components/lesson/EmbeddingSearch';
 import { ContrastiveExplorer } from '@/components/lesson/ContrastiveExplorer';
 import { LatentExplorer } from '@/components/lesson/LatentExplorer';
+import { BpeStepper } from '@/components/lesson/BpeStepper';
+import { TokenCompare } from '@/components/lesson/TokenCompare';
+import { WordVectors } from '@/components/lesson/WordVectors';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -100,6 +103,9 @@ export function getMDXComponents(components?: MDXComponents) {
     EmbeddingSearch,
     ContrastiveExplorer,
     LatentExplorer,
+    BpeStepper,
+    TokenCompare,
+    WordVectors,
     ...components,
   } satisfies MDXComponents;
 }

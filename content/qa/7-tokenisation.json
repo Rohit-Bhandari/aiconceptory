@@ -1,0 +1,363 @@
+{
+  "lesson": "7-tokenisation",
+  "researched": "2026-12-16",
+  "questions": [
+    {
+      "id": "why-subwords",
+      "tier": "must",
+      "question": "Why do language models use subword tokens instead of whole words, characters or bytes? What does the vocabulary size trade off?",
+      "tests": "The motivation for subword tokenisation and its trade-offs.",
+      "answer": "A model needs a fixed vocabulary of symbols. The obvious choices all fail somewhere:\n\n- **Words:** natural text has millions of word forms and a long tail of rare ones; any word unseen in training (a typo, a new name, a different inflection) has no symbol and becomes `[UNK]`, losing information. The embedding table and output softmax over millions of words would also be huge.\n- **Characters:** a small vocabulary with nothing unknown (if you cover Unicode's ~150,000 characters), but sequences are about 4 to 5 times longer than with subwords, attention costs grow with the square of the length, and the model must learn spelling before meaning.\n- **Bytes:** only 256 symbols and every string is representable, but sequences are longer still (UTF-8 uses 1 to 4 bytes per character: 3 for Hindi or Chinese).\n\n**Subword tokenisation** (BPE, WordPiece, unigram) learns a vocabulary from data: frequent words become single tokens, rarer words split into frequent pieces (*token* + *isation*, *un* + *happi* + *ness*), and with a byte-level fallback nothing is ever unknown. The vocabulary size is a tunable trade-off: typically 30,000 to about 260,000 tokens.\n\nBenefits:\n- open vocabulary with a bounded table;\n- shorter sequences than characters or bytes, so more text per context window and cheaper attention;\n- shared pieces let the model generalise across related words (*play*, *played*, *player*).\n\nCosts: segmentation is statistical, not linguistic, so related forms can split inconsistently; the tokeniser is trained on a particular data mix, so languages and domains under-represented in that mix get longer sequences; and quirks with spaces, case and numbers follow (see the quirks question).",
+      "followUps": [
+        "What happens to an unseen word with a word-level vocabulary?",
+        "Why does sequence length matter so much for transformers?",
+        "How does byte-level BPE make unknown tokens impossible?"
+      ],
+      "mistakes": [
+        "Saying subwords are chosen by linguistic rules.",
+        "Ignoring that sequence length drives attention cost."
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/llm-fundamentals-tokenization-design-and-kl-regularized-sft"
+        },
+        {
+          "company": "Netflix",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-tokenization-and-transformer-variants"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1508.07909",
+        "https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/tokenisation"
+      ]
+    },
+    {
+      "id": "implement-bpe",
+      "tier": "must",
+      "question": "Implement a byte-pair encoding tokeniser from scratch: train(text, threshold) that learns merges until the best pair occurs fewer than threshold times, encode(text) and decode(ids). What are the pitfalls?",
+      "tests": "Coding BPE training and encoding correctly, including order of merges, ties and spaces.",
+      "answer": "Training starts from characters; each round counts adjacent pairs (weighted by word frequency), merges the most frequent pair everywhere, and records the merge. With a **threshold**, stop when the best pair occurs fewer than `threshold` times. Encoding replays merges in learned order; decoding concatenates the pieces.\n\n```python\nfrom collections import Counter\n\ndef train(text, threshold):\n    words = Counter(text.split())\n    splits = {w: list(w) for w in words}\n    merges = []\n    while True:\n        pairs = Counter()\n        for w, n in words.items():\n            s = splits[w]\n            for p in zip(s, s[1:]):\n                pairs[p] += n\n        if not pairs:\n            break\n        best, count = min(pairs.items(), key=lambda kv: (-kv[1], kv[0]))   # most frequent; ties: alphabetical\n        if count < threshold:\n            break\n        merges.append(best)\n        for w, s in splits.items():\n            out, i = [], 0\n            while i < len(s):\n                if i + 1 < len(s) and (s[i], s[i + 1]) == best:\n                    out.append(s[i] + s[i + 1]); i += 2\n                else:\n                    out.append(s[i]); i += 1\n            splits[w] = out\n    vocab = sorted({c for w in words for c in w}) + [a + b for a, b in merges]\n    return merges, {tok: i for i, tok in enumerate(vocab)}\n\ndef encode(text, merges, vocab):\n    rank = {m: r for r, m in enumerate(merges)}\n    ids = []\n    for word in text.split():\n        pieces = list(word)\n        while True:\n            ranked = [(rank[p], i) for i, p in enumerate(zip(pieces, pieces[1:])) if p in rank]\n            if not ranked:\n                break\n            _, i = min(ranked)                                  # earliest-learned merge first\n            pieces[i:i + 2] = [pieces[i] + pieces[i + 1]]\n        ids += [vocab[p] for p in pieces]                       # KeyError for unseen characters: see below\n    return ids\n\ndef decode(ids, vocab):\n    inverse = {i: tok for tok, i in vocab.items()}\n    return \"\".join(inverse[i] for i in ids)\n\nmerges, vocab = train(\"low low low low low lower lower newest newest newest newest newest newest widest widest widest\", 2)\nprint(merges)\nids = encode(\"lowest newer\", merges, vocab)\nprint(ids, decode(ids, vocab))       # decode loses the space: this toy version works word by word\n```\n\nPoints to discuss:\n- **Spaces:** this toy version drops word boundaries, so decoding cannot restore spaces. Real tokenisers keep them: an end-of-word marker (`</w>`), a leading space inside the token (GPT-2's `\" cat\"`), or SentencePiece's `▁`.\n- **Unknown characters:** a character never seen in training has no id. Byte-level BPE avoids this by starting from the 256 bytes.\n- **Ties:** state a deterministic rule (here alphabetical; Hugging Face prefers the pair whose tokens entered the vocabulary first).\n- **Cost:** recounting all pairs every round is O(corpus × merges). Real trainers count pairs once, then update only the counts around each merged position, using a priority queue and an index from pairs to the words that contain them.\n- **Encoding order matters:** applying merges by frequency at encoding time, instead of by learned rank, gives a different, incorrect segmentation.",
+      "followUps": [
+        "How would you make training faster than recounting every round?",
+        "Why must encoding apply merges in learned order?",
+        "How do real tokenisers keep track of spaces?"
+      ],
+      "mistakes": [
+        "Applying merges by frequency during encoding instead of by learned rank.",
+        "No deterministic tie-break rule."
+      ],
+      "reported": [
+        {
+          "company": "Glean",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-a-byte-pair-encoding-tokenizer-threshold-training-encode-and-decode"
+        },
+        {
+          "company": "Glean",
+          "year": 2026,
+          "source": "https://www.calibrd.com/interview-prep/glean-interview"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1508.07909",
+        "https://huggingface.co/learn/llm-course/chapter6/5",
+        "https://www.youtube.com/watch?v=zduSFxRajkE",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/tokenisation"
+      ]
+    },
+    {
+      "id": "bpe-wordpiece-sentencepiece",
+      "tier": "must",
+      "question": "Compare BPE, WordPiece and SentencePiece (unigram). How does each build its vocabulary and split new text, and which tokenisers do BERT and GPT-style models such as GPT-4, Llama and Qwen use?",
+      "tests": "The three main subword algorithms and where each is used.",
+      "answer": "| | BPE | WordPiece | Unigram (SentencePiece) |\n|---|---|---|---|\n| Builds the vocabulary by | merging the most frequent pair | merging the pair that most increases training likelihood, roughly count(ab) ÷ (count(a) · count(b)) | starting large and pruning tokens whose removal hurts likelihood least |\n| Tokenises new text by | replaying merges in learned order | greedy longest match from the left | the most probable segmentation (Viterbi); can sample others |\n| Word boundary marker | end-of-word marker, or a leading space inside tokens (byte-level) | `##` on pieces that continue a word | `▁` for a space |\n| Unknown input | none with byte-level fallback | `[UNK]` | byte fallback if enabled, else `<unk>` |\n| Used by | GPT-2/3/4/4o (tiktoken), Llama 3, Qwen, RoBERTa | BERT, DistilBERT, ELECTRA | T5, XLM-RoBERTa, ALBERT; SentencePiece-BPE in Llama 1 and 2 and Gemma |\n\n**SentencePiece** is a library, not an algorithm: it trains BPE or unigram directly on raw text, treating the space as an ordinary symbol, so no language-specific pre-tokenisation is needed (useful for Chinese, Japanese and Thai, which do not separate words with spaces) and decoding is lossless.\n\n**Why these choices:**\n- BERT (2018) followed Google's earlier translation systems, which used WordPiece; it splits text into words first and needs `[UNK]` for unseen characters.\n- GPT-2 (2019) chose **byte-level BPE**: any string, any language, emoji or code can be encoded and decoded exactly, with no unknown token, plus a regular expression that keeps letters, numbers and punctuation apart before merging.\n- Multilingual models (XLM-R, T5) favoured SentencePiece unigram, whose probabilistic segmentation also enables **subword regularisation**: sampling different segmentations of the same text during training makes models more robust.\n\nIn an interview, show one word through each: *tokenisation* → GPT-2 `Token` `isation`; BERT `token` `##isation`; XLM-R `▁To` `ken` `isation`.",
+      "followUps": [
+        "What does the WordPiece score reward compared with raw frequency?",
+        "Why does SentencePiece not need to split text into words first?",
+        "What is subword regularisation?"
+      ],
+      "mistakes": [
+        "Calling SentencePiece an algorithm rather than a library that implements BPE or unigram.",
+        "Saying GPT models use WordPiece."
+      ],
+      "reported": [
+        {
+          "company": "Netflix",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-tokenization-and-transformer-variants"
+        },
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/compare-nlp-tokenization-and-llm-recommendations"
+        },
+        {
+          "company": "C3 AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/choose-tokenization-and-dense-or-sparse-retrieval"
+        }
+      ],
+      "sources": [
+        "https://research.google/pubs/japanese-and-korean-voice-search/",
+        "https://arxiv.org/abs/1808.06226",
+        "https://arxiv.org/abs/1804.10959",
+        "https://huggingface.co/learn/llm-course/chapter6/6",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/tokenisation"
+      ]
+    },
+    {
+      "id": "tokens-cost-languages",
+      "tier": "must",
+      "question": "Why can the same request cost several times more tokens in Hindi or Tamil than in English, and what does that mean for a product that serves many languages? How do you estimate and control token costs?",
+      "tests": "Token counting, multilingual fertility and cost management.",
+      "answer": "**Tokens are the unit of everything:** API price (separate rates for input and output tokens), context-window limits, latency (generation is one forward pass per output token) and throughput.\n\n**Why the same content costs different amounts:**\n- Tokenisers are trained on a data mix dominated by English and code, so English words are usually single tokens while other scripts are split into short pieces or raw bytes. In this lesson's widget, a 44-character Hindi sentence is 73 tokens with GPT-2's tokeniser, 50 with GPT-4's and 17 with GPT-4o's; English stays at about 4 to 5 characters per token. Petrov and colleagues (2023) found up to 15× differences for the same text across languages.\n- Larger, more multilingual vocabularies (o200k, Gemma's 256k, XLM-R's 250k) narrow the gap, at the cost of bigger embedding and output layers.\n- Formatting matters too: JSON with repeated keys, long whitespace runs, rare Unicode symbols and base64 data are expensive.\n\n**Consequences for a product serving several languages:** higher cost per request, slower responses, less room for context (fewer retrieved documents, shorter conversation history), possibly lower quality because the model saw fewer training examples per token in that language, and rate limits counted in tokens.\n\n**What to do:**\n- Measure: count tokens with the model's own tokeniser on a sample of real traffic per language, and budget per language.\n- Choose models whose tokenisers are efficient for your languages; compare cost per *character* or per task, not per token.\n- Compress prompts: shorter system prompts, compact formats (fewer JSON keys, YAML or tables), caching of repeated prefixes.\n- For self-hosted models, consider extending the tokeniser with frequent pieces from your languages (see the senior question on adapting a tokeniser).\n\nA quick cost formula: price = input tokens × input rate + output tokens × output rate, summed over requests; streamed responses are billed for the tokens actually produced.",
+      "followUps": [
+        "How would you compare the cost of two models whose tokenisers differ?",
+        "Which prompt formats waste tokens?",
+        "How does a larger vocabulary reduce the gap between languages?"
+      ],
+      "mistakes": [
+        "Estimating cost from word or character counts.",
+        "Comparing models on price per token instead of price per task."
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/coding-questions/calculate-streaming-token-usage-costs"
+        },
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/llm-fundamentals-tokenization-design-and-kl-regularized-sft"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2305.15425",
+        "https://github.com/openai/tiktoken",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/tokenisation"
+      ]
+    },
+    {
+      "id": "longest-match-tokenizer",
+      "tier": "often",
+      "question": "Implement a greedy longest-match tokeniser over a fixed vocabulary, emitting an unknown token for characters that match nothing. Make it efficient, and say where this algorithm is used.",
+      "tests": "Maximal-munch tokenisation with a trie, complexity and testing.",
+      "answer": "**Greedy longest match** (maximal munch) is how WordPiece tokenises and a common interview exercise: at each position take the longest vocabulary entry that matches, emit it, and continue after it; if nothing matches, emit an unknown token for one character.\n\n```python\ndef build_trie(vocab):\n    root = {}\n    for token, token_id in vocab.items():\n        node = root\n        for ch in token:\n            node = node.setdefault(ch, {})\n        node[\"<end>\"] = token_id                     # marks the end of a vocabulary entry\n    return root\n\ndef tokenize(text, trie, unk_id=-1):\n    ids, pieces, i = [], [], 0\n    while i < len(text):\n        node, best = trie, None\n        j = i\n        while j < len(text) and text[j] in node:   # walk the trie as far as the text matches\n            node = node[text[j]]\n            j += 1\n            if \"<end>\" in node:\n                best = (j, node[\"<end>\"])            # remember the longest complete match so far\n        if best is None:\n            ids.append(unk_id); pieces.append(text[i]); i += 1\n        else:\n            end, token_id = best\n            ids.append(token_id); pieces.append(text[i:end]); i = end\n    return ids, pieces\n\nvocab = {\"un\": 0, \"unhappy\": 1, \"happy\": 2, \"happi\": 3, \"ness\": 4, \"h\": 5, \"a\": 6, \"p\": 7, \"y\": 8, \" \": 9}\ntrie = build_trie(vocab)\nprint(tokenize(\"unhappiness happy!\", trie))\n# ([0, 3, 4, 9, 2, -1], ['un', 'happi', 'ness', ' ', 'happy', '!'])\n\n# Greedy is not always optimal: the longest first piece can strand the rest of the word.\ntrie2 = build_trie({\"ab\": 0, \"abc\": 1, \"cd\": 2})\nprint(tokenize(\"abcd\", trie2))      # ([1, -1], ['abc', 'd']), although 'ab' + 'cd' would cover the word\n```\n\n**Complexity:** O(n × L) for text length n and longest token length L, with memory proportional to the total length of the vocabulary. A naive version that tries every vocabulary entry at every position is O(n × |V| × L). Aho–Corasick-style failure links (as in Google's linear-time WordPiece, 2021) avoid restarting the walk and make it O(n).\n\n**Greedy is not optimal.** Taking the longest piece first can leave a remainder that matches nothing (*abc* + unknown *d* instead of *ab* + *cd*). BPE avoids this by replaying merges, and the unigram model by choosing the most probable segmentation of the whole word with dynamic programming (Viterbi). WordPiece accepts the greedy result because its vocabulary always contains single characters as `##` pieces.\n\n**Testing:** always check a tokeniser on words whose prefixes are themselves tokens, on unknown characters, on Unicode, and on the empty string.",
+      "followUps": [
+        "How would you make it linear in the text length?",
+        "Where does greedy longest match give a worse split than BPE?",
+        "Which edge cases would you test?"
+      ],
+      "mistakes": [
+        "Checking every vocabulary entry at every position.",
+        "Not testing words whose prefixes are themselves tokens."
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/coding-questions/implement-a-longest-match-tokenizer-2"
+        },
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/coding-questions/greedy-longest-match-tokenization-of-a-string-against-a-fixed-vocabulary"
+        },
+        {
+          "company": "xAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-a-trie-based-tokenizer"
+        }
+      ],
+      "sources": [
+        "https://huggingface.co/learn/llm-course/chapter6/6",
+        "https://arxiv.org/abs/2012.15524",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/tokenisation"
+      ]
+    },
+    {
+      "id": "vocabulary-size",
+      "tier": "often",
+      "question": "How would you choose the vocabulary size for a new language model's tokeniser? What do you gain and lose as it grows?",
+      "tests": "Sequence length versus embedding size, rare tokens and measurement.",
+      "answer": "**Bigger vocabulary:**\n- shorter sequences: more text fits in the context window, attention and generation are cheaper per character; in the lesson's notebook, BPE on Wikipedia needs 1.97 tokens per word with 1,000 tokens, 1.48 with 4,000 and 1.20 with 16,000;\n- whole words and common phrases get their own tokens, and other languages and code are covered better.\n\n**Costs of a bigger vocabulary:**\n- the input embedding table and the output layer grow as vocabulary × hidden size; with 256,000 tokens and a hidden size of 4,096, each is about a billion parameters, a large share of a small model;\n- the softmax over the vocabulary at every generated token costs more compute and memory (logits for long sequences become huge);\n- rare tokens appear seldom in training, so their embeddings are poorly learned (glitch tokens are the extreme case);\n- diminishing returns: compression improves less and less per added token.\n\n**Typical choices:** 30,000 to 50,000 for older English models (BERT, GPT-2), 100,000 to 260,000 for modern multilingual LLMs (GPT-4o about 200,000, Llama 3 about 128,000, Gemma 256,000). Small models often use smaller vocabularies so the embedding table does not dominate the parameter count.\n\n**How to choose:** train candidate tokenisers on a sample of the real training mix and measure tokens per character or per word for each language and for code, the share of the parameter budget spent on embeddings, and, if you can afford it, the downstream loss of small models trained with each. Make the size a multiple of 64 or 128 for hardware efficiency, and reserve ids for special tokens you may add later.",
+      "followUps": [
+        "How many parameters does a 256,000-token vocabulary cost at hidden size 4,096?",
+        "Why do small models often use smaller vocabularies?",
+        "How would you measure fertility per language?"
+      ],
+      "mistakes": [
+        "Assuming a bigger vocabulary is always better.",
+        "Forgetting the output softmax grows with the vocabulary too."
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/llm-fundamentals-tokenization-design-and-kl-regularized-sft"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2302.13971",
+        "https://arxiv.org/abs/2305.15425",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/tokenisation"
+      ]
+    },
+    {
+      "id": "tokenisation-quirks",
+      "tier": "often",
+      "question": "Why do language models struggle to count the letters in a word or to do multi-digit arithmetic, and what other failures can be traced to the tokeniser? How would you mitigate them?",
+      "tests": "Linking model behaviour to tokenisation.",
+      "answer": "Many surprising behaviours of language models come from the tokeniser rather than the network:\n\n- **Spelling and character counting:** *strawberry* is three tokens (*str*, *aw*, *berry* in GPT-4's tokeniser), so the model never sees individual letters and must have memorised how each token is spelled. Counting letters, reversing words and rhymes are harder than they look.\n- **Arithmetic:** numbers are split into chunks (GPT-4's tokeniser groups digits in threes from the left, so *12345* → *123* + *45*), so digit positions do not line up across numbers. Llama 1 and Qwen split every digit, and some models tokenise numbers right to left, which helps addition.\n- **Spaces and case:** *hello*, *\" hello\"* and *Hello* are different tokens. A trailing space at the end of a prompt becomes its own token, which rarely appears before a word in training text, so completions can degrade.\n- **Glitch tokens:** tokens such as *SolidGoldMagikarp* existed in GPT-2's vocabulary (a Reddit username common in the tokeniser's training data) but almost never appeared in the model's training data, so their embeddings were barely trained and GPT-3 produced bizarre outputs when they appeared.\n- **Multilingual and code costs:** under-represented scripts split into bytes; GPT-2 spent a token per indentation space.\n- **Inconsistent segmentation:** the same word can split differently depending on its neighbours or capitalisation, which hurts tasks such as matching names.\n\n**Mitigations:** for spelling and arithmetic, let the model use tools (a code interpreter) or ask it to spell first; prefer tokenisers with consistent digit handling for maths-heavy models; strip trailing whitespace from prompts; scan the vocabulary for untrained tokens (embeddings near the mean, or never seen in training data) before deployment; and evaluate on inputs that stress the tokeniser.",
+      "followUps": [
+        "What is a glitch token and how would you find them?",
+        "Why can a trailing space change a completion?",
+        "How does digit-level tokenisation help arithmetic?"
+      ],
+      "mistakes": [
+        "Blaming the model's reasoning for failures that come from tokenisation.",
+        "Assuming one word maps to one token."
+      ],
+      "reported": [
+        {
+          "company": "Netflix",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-tokenization-and-transformer-variants"
+        }
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=zduSFxRajkE",
+        "https://www.lesswrong.com/posts/aPeJE8bSo6rAFoLqg/solidgoldmagikarp-plus-prompt-generation",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/tokenisation"
+      ]
+    },
+    {
+      "id": "debug-detokenization",
+      "tier": "often",
+      "question": "Streaming output from a byte-level BPE model shows broken characters for Hindi and emoji, and decoded text sometimes loses spaces. Find the causes and fix tokenisation and detokenisation code. How would you test it?",
+      "tests": "Byte-level decoding, incremental UTF-8, space handling and round-trip testing.",
+      "answer": "Typical bugs when converting between text and token ids, and how to fix them:\n\n1. **Decoding token by token while streaming.** In byte-level BPE a single character can be split across two or more tokens (each Hindi character is 3 UTF-8 bytes). Decoding each token's bytes separately produces broken characters (`�`). Keep a byte buffer and decode incrementally, only emitting complete characters:\n\n```python\nimport codecs\n\ndef stream_decode(token_bytes):\n    decoder = codecs.getincrementaldecoder(\"utf-8\")()\n    out = []\n    for b in token_bytes:\n        out.append(decoder.decode(b))       # returns \"\" until a character is complete\n    out.append(decoder.decode(b\"\", final=True))\n    return out\n\ntext = \"नमस्ते\"                              # 6 code points, 18 UTF-8 bytes\nraw = text.encode(\"utf-8\")\ntokens = [raw[i:i + 2] for i in range(0, len(raw), 2)]   # pretend each token holds 2 bytes\nnaive = \"\".join(t.decode(\"utf-8\", errors=\"replace\") for t in tokens)\nstreamed = stream_decode(tokens)\nprint(naive)                    # broken characters\nprint(\"\".join(streamed) == text, streamed)\n```\n\n2. **Losing or doubling spaces.** Different schemes mark spaces differently: GPT-2 puts them inside tokens (`\"Ġcat\"` in Hugging Face's byte-to-unicode view), SentencePiece uses `▁`, WordPiece uses `##` for continuations and assumes spaces between words. Joining pieces with `\" \".join` or forgetting to replace `▁` gives wrong text; always use the tokeniser's own decode.\n3. **Special tokens:** adding `<bos>`/`[CLS]` twice (once by the template, once by `add_special_tokens=True`), or letting user text containing `<|endoftext|>` be parsed as a special token (a prompt-injection risk: encode user text with special tokens disabled).\n4. **Normalisation:** Unicode forms (é as one code point or as e + accent), lower-casing in uncased models, and stripped accents mean `decode(encode(x)) != x`. Know whether your tokeniser is lossless.\n5. **Off-by-one offsets:** mapping tokens back to character spans for highlighting or NER needs the offsets the tokeniser returns, not positions computed by summing piece lengths (markers like `##` and `▁` are not characters of the text).\n\n**How to test:** round-trip property tests (`decode(encode(x)) == x` on random Unicode, emoji, whitespace runs and code), streaming tests that split at every byte boundary, and comparisons against the reference implementation on a large sample.",
+      "followUps": [
+        "Why can one character span several tokens?",
+        "How do you map tokens back to character offsets?",
+        "What property tests would you write?"
+      ],
+      "mistakes": [
+        "Decoding each token's bytes independently.",
+        "Joining pieces with spaces instead of using the tokeniser's decode."
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-tokenization-and-detokenization"
+        }
+      ],
+      "sources": [
+        "https://github.com/openai/tiktoken",
+        "https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/tokenisation"
+      ]
+    },
+    {
+      "id": "special-tokens-chat-templates",
+      "tier": "often",
+      "question": "What are special tokens and chat templates, why must they match training exactly, and what security risk do they create?",
+      "tests": "Control tokens, chat formats, injection and padding.",
+      "answer": "**Special tokens** are vocabulary entries that never come from ordinary text and that the model learns to treat as control signals:\n- boundaries: `<s>`/`</s>`, `<|endoftext|>`, BERT's `[CLS]` and `[SEP]`;\n- padding `[PAD]` and masking `[MASK]` (BERT's training objective);\n- **chat-template tokens**, which mark roles and turns, for example `<|im_start|>user ... <|im_end|>`, plus tokens for tool calls or images in newer models.\n\n**Chat templates.** An instruction-tuned model was trained on conversations rendered in one exact format. At inference the same format must be reproduced: the role markers, the newlines, where the assistant's turn begins, and whether a system prompt is allowed. Libraries store it with the tokeniser (`tokenizer.apply_chat_template` in Hugging Face). Using the wrong template, missing the generation prompt that opens the assistant's turn, or doubling the beginning-of-sequence token silently degrades quality.\n\n**Risks and good practice:**\n- **Injection:** if user text containing a literal `<|im_end|>` is tokenised as the special token, the user can close their turn and forge a system or assistant message. Encode untrusted text with special-token parsing disabled (tiktoken raises an error by default for disallowed special tokens; Hugging Face has `split_special_tokens`).\n- **Adding new special tokens** (for a new tool format) requires resizing the embedding table and training their embeddings; until trained, they are random vectors.\n- **Padding:** padding side matters for decoder-only models (pad on the left for batched generation) and attention masks must exclude padding.\n- **Counting:** template tokens count toward the context window and the bill.",
+      "followUps": [
+        "What happens if you use the wrong chat template?",
+        "How do you stop user text from being parsed as special tokens?",
+        "Why pad on the left for batched generation?"
+      ],
+      "mistakes": [
+        "Letting untrusted text produce special tokens.",
+        "Adding a beginning-of-sequence token twice."
+      ],
+      "reported": [],
+      "sources": [
+        "https://huggingface.co/docs/transformers/main/en/chat_templating",
+        "https://github.com/openai/tiktoken",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/tokenisation"
+      ]
+    },
+    {
+      "id": "adapt-tokenizer",
+      "tier": "senior",
+      "question": "Your company wants a pretrained LLM to work well on a language (or domain) its tokeniser splits into many tokens. Do you extend the tokeniser, replace it, or leave it? How do you do it and what can go wrong?",
+      "tests": "Vocabulary extension, embedding initialisation and continued pretraining.",
+      "answer": "Options, from cheapest:\n\n1. **Keep the tokeniser.** Measure fertility (tokens per word) on the new domain or language. If it is close to English levels, do nothing: a good model handles slightly longer sequences.\n2. **Extend the vocabulary.** Train a tokeniser on the new data, add its most useful new tokens (for example a few thousand frequent words or subwords) to the existing vocabulary, resize the embedding and output layers, and continue pretraining on the new data. Initialise each new token's embedding with the **mean of the embeddings of the pieces the old tokeniser used for it**, not randomly, so the model starts from something sensible. This is how several Chinese and Indic adaptations of Llama were built.\n3. **Replace the tokeniser.** Train a new one and retrain or heavily continue-pretrain the model, mapping embeddings for overlapping tokens. Expensive; only for a large shift such as a new script.\n\n**Trade-offs:**\n- Gains: shorter sequences (lower cost, longer effective context), better modelling of the new language or domain terms, and fairer cost for those users.\n- Risks: new embeddings start untrained, so quality can drop until enough continued pretraining; catastrophic forgetting of the original abilities unless the training mix keeps some original data; incompatibility with existing fine-tunes and adapters; and changed token counts for downstream systems.\n\n**Evaluate** with tokens per character on held-out text, perplexity on the new domain and on the original data, and downstream task accuracy in both languages.\n\nFor specialised domains (chemistry, code, legal), domain terms that split into many pieces are the main candidates for new tokens; numbers and identifiers usually are not.",
+      "followUps": [
+        "How would you initialise the embeddings of new tokens?",
+        "How do you avoid forgetting the original languages?",
+        "How do you decide how many tokens to add?"
+      ],
+      "mistakes": [
+        "Adding tokens with random embeddings and no further training.",
+        "Ignoring compatibility with existing fine-tunes."
+      ],
+      "reported": [],
+      "sources": [
+        "https://arxiv.org/abs/2305.15425",
+        "https://arxiv.org/abs/2304.08177",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/tokenisation"
+      ]
+    },
+    {
+      "id": "tokenising-other-modalities",
+      "tier": "senior",
+      "question": "How would you turn non-text data, such as vehicle trajectories, images or audio, into tokens a transformer can model? What design choices and pitfalls matter?",
+      "tests": "Discretisation and learned codebooks beyond text.",
+      "answer": "Transformers work on sequences of discrete tokens (or vectors), so many modalities are **tokenised** before modelling:\n\n- **Trajectories and actions** (self-driving, robotics): discretise each step into a symbol, as in the Waymo exercise where each step between two 3-D points becomes a 3-letter token of forward, backward or stationary moves per axis, then predict the next token with an n-gram or a transformer. Production systems quantise positions or motion primitives into a learned vocabulary (motion tokens) or regress continuous values with mixture heads.\n- **Images:** either cut into patches that are embedded directly as continuous vectors (Vision Transformers), or turned into discrete codes with a learned codebook (VQ-VAE, VQGAN) so an autoregressive model can generate them like text.\n- **Audio:** neural codecs (EnCodec, SoundStream) produce several streams of discrete codes per frame; speech models also use clusters of self-supervised features (HuBERT units).\n- **Time series, tables and actions in games:** binning values into a vocabulary (Chronos scales and quantises series), or text serialisation.\n\nDesign questions to answer:\n- **Resolution versus sequence length:** finer bins or more codes preserve detail but lengthen sequences.\n- **What is lost:** quantisation error, continuity (neighbouring bins are unrelated ids unless the embedding learns it), and the meaning of zero or no change.\n- **Vocabulary size and balance:** a few tokens dominate (stationary, silence), so models learn to predict the common token; weight or merge rare tokens.\n- **Decoding back:** generated tokens must map back to valid continuous outputs.\n- **Evaluation:** measure in the original space (position error in metres, audio quality), not just token accuracy.",
+      "followUps": [
+        "When would you use continuous patch embeddings instead of discrete codes?",
+        "How do you evaluate a trajectory tokeniser?",
+        "What problems does a dominant 'no change' token cause?"
+      ],
+      "mistakes": [
+        "Evaluating only token accuracy instead of error in the original units.",
+        "Ignoring that neighbouring bins become unrelated ids."
+      ],
+      "reported": [
+        {
+          "company": "Waymo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/tokenize-a-3d-trajectory-into-movement-tokens-and-predict-the-next-one"
+        }
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1711.00937",
+        "https://arxiv.org/abs/2210.13438",
+        "https://arxiv.org/abs/2010.11929",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/tokenisation"
+      ]
+    },
+    {
+      "id": "tokenizer-free-models",
+      "tier": "senior",
+      "question": "What are byte-level or tokeniser-free language models such as ByT5 and the Byte Latent Transformer, what problems of tokenisation do they solve, and why do most production models still use tokenisers?",
+      "tests": "Trade-offs between tokenised and byte-level modelling.",
+      "answer": "**Byte-level and tokeniser-free models** read raw bytes or characters and learn their own segmentation inside the network:\n\n- **ByT5** (2021): a T5 model on UTF-8 bytes. More robust to spelling errors and noise, and better on some multilingual tasks, but sequences are about 4× longer, so it needs a deeper encoder and more compute per character.\n- **Charformer, CANINE:** characters with learned downsampling.\n- **MegaByte** and Meta's **Byte Latent Transformer** (BLT, 2024): group bytes into variable-length **patches**, cutting where the next byte is hard to predict (high entropy), and run the large model over patches. BLT matched a Llama 3 tokenised model at 8 billion parameters with better robustness and efficiency at inference.\n\n**Why it matters:**\n- removes the quirks: spelling, digits and multilingual costs become learned rather than fixed by a frozen vocabulary;\n- removes the unfairness of tokenisers trained on English-heavy data;\n- removes the brittle preprocessing step and glitch tokens.\n\n**Why tokenisers still dominate:** shorter sequences are much cheaper to train and serve, the infrastructure (caches, pricing, tooling) is built around tokens, and the quality gap has only recently closed at larger scales. Expect hybrids: byte fallbacks, dynamic patching and larger multilingual vocabularies.\n\nIn an interview, frame it as a trade-off between sequence length and compute on one side, and robustness, fairness and simplicity on the other.",
+      "followUps": [
+        "How does entropy-based patching decide where a patch ends?",
+        "Why are byte sequences more expensive to model?",
+        "Which tokenisation quirks disappear at the byte level?"
+      ],
+      "mistakes": [
+        "Assuming byte-level models are strictly better.",
+        "Ignoring the compute cost of longer sequences."
+      ],
+      "reported": [],
+      "sources": [
+        "https://arxiv.org/abs/2105.13626",
+        "https://arxiv.org/abs/2412.09871",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/tokenisation"
+      ]
+    }
+  ]
+}

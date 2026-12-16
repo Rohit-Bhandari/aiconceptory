@@ -3,10 +3,92 @@ title: "From word2vec to contextual embeddings"
 description: "Explain how word embeddings became context-aware."
 id: "7-word2vec-to-contextual"
 number: "7.2"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 25
 difficulty: intermediate
 topics: ["word2vec and static embeddings","Why one vector per word is not enough","ELMo and the move to context","Bridge to transformers"]
 ---
+
+In 2013 a simple idea changed NLP: learn a vector for every word by predicting the words around it. The vectors captured meaning well enough that *king − man + woman* landed near *queen*. But each word got exactly one vector, so *bank* meant the same thing beside a river and in a loan office. Between 2018 and 2019, ELMo, then BERT and GPT, replaced fixed word vectors with **contextual** ones that depend on the whole sentence, and that idea runs through every modern language model. Interviewers like to ask about this path: in 2026 Amazon asked candidates to trace the evolution from early NLP embeddings to today's LLM embeddings, and Raiffeisenbank asked how word2vec is trained, whether a word gets the same vector in two different sentences, and what GloVe is. By the end of this lesson you will be able to:
+
+- explain how word2vec and GloVe learn word vectors and what the vectors capture,
+- say why one vector per word fails, and what else static vectors absorb from their data,
+- describe how ELMo made word vectors depend on context,
+- explain how BERT's layers turn a static lookup into a contextual vector.
+
+## word2vec and static embeddings
+
+The idea behind all of these methods is the **distributional hypothesis**: words that appear in similar contexts have similar meanings. As the linguist J. R. Firth put it in 1957, "You shall know a word by the company it keeps."
+
+**word2vec** (Mikolov and colleagues, 2013) turns that into a training task for a tiny network with one embedding table (lesson 6.3 shows the table is just a lookup):
+
+- **Skip-gram** predicts the words within a few positions of a word from the word itself; **CBOW** (continuous bag of words) predicts a word from the average of its neighbours.
+- A softmax over a vocabulary of millions would be slow, so **negative sampling** turns it into binary classification: push up the score of each real (word, context) pair and push down the scores of 5 to 20 random words drawn in proportion to frequency^0.75. Only the rows of the words involved are updated.
+- **Subsampling** randomly drops very frequent words such as *the* and *of*, which carry little information and would dominate training.
+
+Josh Starmer shows the network and the two speed-ups:
+
+<VideoEmbed id="viZrOnJclY0" title="word2vec: CBOW, skip-gram and negative sampling" credit="StatQuest with Josh Starmer" start={687} end={921} />
+
+**GloVe** (Pennington, Socher and Manning, 2014) reaches similar vectors differently: it counts how often every pair of words occurs together in a large corpus and fits vectors whose dot products match the logarithms of those counts. **fastText** (Bojanowski and colleagues, 2017) builds each word's vector from vectors of its character n-grams, so it can give a vector to a word it never saw, and works better for languages with rich word forms.
+
+These vectors are **static**: one per word, the same in every sentence. Directions in the space often carry meaning, which is why vector arithmetic solves analogies. Explore real GloVe vectors:
+
+<WordVectors />
+
+Analogies work for a few kinds of relation, mostly country–capital, gender and some grammar, and fail for others. In the notebook, 50-dimensional GloVe answers 51% of the benchmark's semantic analogy questions and 49% of the syntactic ones, and a word2vec trained for a few minutes on 4 million words of Wikipedia gets 7% and 9%. Treat analogies as a demonstration, not as a reliable test of an embedding.
+
+## Why one vector per word is not enough
+
+**Polysemy** breaks static vectors. *Bank*, *bat*, *spring* and *cell* each have unrelated meanings, but the training squeezes every occurrence into one vector, a blend dominated by the most frequent sense. In GloVe, all ten nearest neighbours of *bank* are financial (*banks*, *securities*, *banking*, *investment*...), all ten of *bat* are about cricket and all ten of *spring* about seasons, so the other meanings are barely represented. Meaning shifts in subtler ways too: *great* in "great food" and in "great, my phone broke".
+
+Static vectors also absorb the **associations in their training text**. Bolukbasi and colleagues (2016) showed that word2vec trained on news completes *man : computer programmer :: woman : ?* with *homemaker*; in the widget, GloVe completes *man : doctor :: woman : ?* with *nurse*. Systems that use such vectors inherit those biases, which is why embeddings are tested and sometimes corrected before use.
+
+## ELMo and the move to context
+
+The fix is to compute each word's vector **from the sentence it appears in**. Two 2017–2018 steps led there:
+
+- **CoVe** (McCann and colleagues, 2017) reused the encoder of a translation model to produce context-dependent word vectors.
+- **ELMo** (Peters and colleagues, 2018) trained two language models with LSTMs (lesson 6.2), one reading left to right and one right to left, on about a billion words, with a character-level input so no word is unknown. A word's ELMo vector combines the hidden states of all layers, with weights learned for each task. Adding ELMo vectors to existing models improved the state of the art on six NLP tasks, and its analysis found that lower layers captured more syntax and higher layers more meaning.
+
+At the same time **ULMFiT** (Howard and Ruder, 2018) showed that a pretrained language model can be **fine-tuned** for a new task with little labelled data. ELMo provided features; ULMFiT, and then BERT and GPT, fine-tuned the whole network.
+
+## Bridge to transformers
+
+**BERT** (Devlin and colleagues, 2018) kept the two ideas, pretraining a language model and using its hidden states as contextual vectors, but replaced the LSTMs with a **transformer encoder** (lessons 7.3 to 7.5) and trained it by predicting randomly masked words from both sides at once. Its first layer is a static lookup, one vector per token plus a position vector; each of its 12 layers then mixes in information from the rest of the sentence through attention. Grant Sanderson (3Blue1Brown) shows how a word's vector starts as a fixed embedding and then absorbs its context:
+
+<VideoEmbed id="wjZofJX0v4M" title="Word embeddings, directions that carry meaning, and how context changes a vector" credit="3Blue1Brown" start={780} end={1200} />
+
+In the widget's right panel, the six uses of *bank* look alike at layer 0 (cosine similarity about 0.95 whatever the meaning). By layer 8, uses with the same meaning average 0.81 and uses with different meanings 0.43. In the notebook, labelling new sentences with the meaning of their nearest example sentence gets 8 of 12 right with layer-0 vectors (better than chance only because the position embedding makes uses at similar positions alike) and 11 of 12 with layer-8 vectors.
+
+Where this leads:
+- **Static vectors are still useful** where speed or memory matters, for features in small models, and in fastText-style classifiers.
+- **Sentence and document embeddings** today come from transformers fine-tuned contrastively (lessons 6.3, 6.4 and 7.6), not from averaged word vectors.
+- **Every large language model** works this way: the input embedding table is the static part, and every layer after it makes each token's vector more contextual.
+
+## Notebook
+
+The notebook builds each idea in about 6 minutes on a CPU:
+
+- Neighbours and analogies with 400,000 pretrained GloVe vectors, including the failures and the learned *doctor → nurse* bias.
+- The standard analogy benchmark (about 19,500 questions): GloVe 50d scores 51% on semantic and 49% on syntactic questions.
+- word2vec (skip-gram with negative sampling) written and trained in PyTorch on 4 million words of Wikipedia, with sensible neighbours (*france* → *spain*, *switzerland*, *netherlands*, *italy*) but weak analogies.
+- The nearest neighbours of *bank*, *bat* and *spring* in GloVe, dominated by one meaning.
+- BERT's vectors for those words in 18 sentences, layer by layer, and a nearest-example classifier for their meanings in 12 new sentences.
+
+<OpenInColab notebook="notebooks/nlp-transformers/word2vec-to-contextual.ipynb" />
+
+### Common mistakes
+
+- Saying word2vec gives a word different vectors in different sentences: it gives one vector per word.
+- Treating analogy arithmetic as proof that an embedding is good, or forgetting to exclude the question words when searching for the answer.
+- Averaging static word vectors and expecting the result to capture word order, negation or the meaning of a phrase.
+- Using pretrained embeddings without checking what biases they carry.
+- Taking BERT's first-layer vectors as contextual: layer 0 is a lookup; context enters through the layers above it.
+- Comparing similarity scores across different embedding models or layers as if they were on the same scale.
+
+## Interview questions
+
+<InterviewQA lesson="7-word2vec-to-contextual" />
