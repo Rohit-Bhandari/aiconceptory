@@ -50,6 +50,10 @@ import { LatentExplorer } from '@/components/lesson/LatentExplorer';
 import { BpeStepper } from '@/components/lesson/BpeStepper';
 import { TokenCompare } from '@/components/lesson/TokenCompare';
 import { WordVectors } from '@/components/lesson/WordVectors';
+import { AttentionStepper } from '@/components/lesson/AttentionStepper';
+import { AttentionHeads } from '@/components/lesson/AttentionHeads';
+import { PositionExplorer } from '@/components/lesson/PositionExplorer';
+import { TransformerCalculator } from '@/components/lesson/TransformerCalculator';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -106,6 +110,10 @@ export function getMDXComponents(components?: MDXComponents) {
     BpeStepper,
     TokenCompare,
     WordVectors,
+    AttentionStepper,
+    AttentionHeads,
+    PositionExplorer,
+    TransformerCalculator,
     ...components,
   } satisfies MDXComponents;
 }

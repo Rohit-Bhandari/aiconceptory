@@ -1,0 +1,441 @@
+{
+  "lesson": "7-self-attention",
+  "researched": "2026-12-24",
+  "questions": [
+    {
+      "id": "implement-mha",
+      "tier": "must",
+      "question": "Implement multi-head self-attention from scratch in PyTorch, with an optional mask. State the shape at every step.",
+      "tests": "Writing the core Transformer layer fluently, with correct shapes and masking.",
+      "answer": "Say the plan first: project to Q, K and V, split into heads, score and scale, mask, softmax, mix the values, join the heads, project once more. Then write it, naming each shape.\n\n```python\nimport math\nimport torch\nimport torch.nn as nn\n\nclass MultiHeadAttention(nn.Module):\n    def __init__(self, d_model, n_heads):\n        super().__init__()\n        assert d_model % n_heads == 0\n        self.h, self.d_k = n_heads, d_model // n_heads\n        self.w_q = nn.Linear(d_model, d_model)\n        self.w_k = nn.Linear(d_model, d_model)\n        self.w_v = nn.Linear(d_model, d_model)\n        self.w_o = nn.Linear(d_model, d_model)\n\n    def split(self, t):                                      # (B, L, d_model) -> (B, h, L, d_k)\n        B, L, _ = t.shape\n        return t.view(B, L, self.h, self.d_k).transpose(1, 2)\n\n    def forward(self, x, context=None, mask=None):\n        \"\"\"mask: True where attention is allowed; must broadcast to (B, h, Lq, Lk).\"\"\"\n        context = x if context is None else context\n        q, k, v = self.split(self.w_q(x)), self.split(self.w_k(context)), self.split(self.w_v(context))\n        scores = q @ k.transpose(-2, -1) / math.sqrt(self.d_k)    # (B, h, Lq, Lk)\n        if mask is not None:\n            scores = scores.masked_fill(~mask, float(\"-inf\"))\n        out = scores.softmax(dim=-1) @ v                          # (B, h, Lq, d_k)\n        B, _, L, _ = out.shape\n        out = out.transpose(1, 2).reshape(B, L, self.h * self.d_k)\n        return self.w_o(out)\n\ntorch.manual_seed(0)\nlayer = MultiHeadAttention(32, 4)\nx = torch.randn(2, 6, 32)\ncausal = torch.ones(6, 6, dtype=torch.bool).tril()\nout = layer(x, mask=causal)\nprint(out.shape)                                                  # torch.Size([2, 6, 32])\n\nx2 = x.clone(); x2[:, -1] += 1.0                                  # change only the last token\nprint(torch.allclose(out[:, :-1], layer(x2, mask=causal)[:, :-1]))   # True: nothing leaked\n```\n\n**Points that earn credit:**\n- `transpose` then `reshape` (not `view`) when joining, because the memory is no longer contiguous.\n- The softmax runs over the **keys** (the last axis).\n- The mask goes in before the softmax as −∞.\n- The output projection mixes the heads; without it they never interact inside the layer.\n- Mention that in production you would call `F.scaled_dot_product_attention`, which does the same maths with faster kernels.",
+      "followUps": [
+        "Why do you need reshape rather than view when joining the heads?",
+        "How would you add a KV cache?",
+        "What changes for cross-attention?"
+      ],
+      "mistakes": [
+        "Joining the heads without transposing back first.",
+        "Applying the mask after the softmax.",
+        "Leaving out the output projection."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1706.03762",
+        "https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/self-attention"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/hand-write-a-multi-head-attention-layer-projections-head-splitting-and-masking"
+        },
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-the-forward-pass-of-multi-head-attention-from-scratch"
+        },
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-masked-multi-head-self-attention"
+        },
+        {
+          "company": "Uber",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-multi-head-self-attention"
+        },
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-multi-head-attention-with-a-kv-cache-and-cached-grouped-query-attention"
+        },
+        {
+          "company": "Pony.ai",
+          "year": 2026,
+          "source": "https://crackml.com/interview-experiences"
+        }
+      ]
+    },
+    {
+      "id": "explain-qkv",
+      "tier": "must",
+      "question": "What are queries, keys and values? How are they computed, and what does the value matrix do once the attention weights are known?",
+      "tests": "Understanding attention as a soft lookup.",
+      "answer": "Each token's vector x is multiplied by three learned matrices:\n\n- **Query** q = x·W_Q: what this token is looking for.\n- **Key** k = x·W_K: what this token offers to be matched on.\n- **Value** v = x·W_V: the information it hands over when it is matched.\n\n**What happens next.** The dot product of token *i*'s query with token *j*'s key says how relevant *j* is to *i*. Dividing by √d_k and applying a softmax turns token *i*'s scores into weights that add up to 1. The output for *i* is Σⱼ weightᵢⱼ · vⱼ: a weighted average of values.\n\n**What V is for.** Keys and queries only decide *where to look*. V is *what gets copied*. In \"Maya turned in a blue mug and a red bowl\", a token asking about the mug's colour should match the key of *mug* or *blue*, and the value should carry the colour, not the reasons for the match.\n\n**Why three matrices and not one?**\n- If Q = K, the raw score grid is symmetric: *it* would match *animal* exactly as strongly as *animal* matches *it*. Real relations have a direction.\n- If K = V, the features used for matching would also be the content that is passed on, so the model could not match on one thing and copy another.\n\n**Where they come from.** In self-attention all three come from the same sequence. In cross-attention, Q comes from one sequence (the decoder, or a candidate item) and K and V from another (the encoder output, or a user's history).\n\n**Shapes** for one head, batch size B: X is (B, T, d); Q, K, V are (B, T, d_k); the weights are (B, T, T); the output is (B, T, d_k).",
+      "followUps": [
+        "Why not use the same matrix for queries and keys?",
+        "Where do Q, K and V come from in cross-attention?",
+        "What are the shapes for a batch with several heads?"
+      ],
+      "mistakes": [
+        "Saying the weights are applied to the keys.",
+        "Describing Q, K and V as fixed inputs rather than learned projections."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1706.03762",
+        "https://www.youtube.com/watch?v=eMlx5fFNoYc",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/self-attention"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-transformers-and-qkv-matrices"
+        },
+        {
+          "company": "Netflix",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/transformer-attention-computing-q-k-and-v-and-how-a-kv-cache-speeds-up-decoding"
+        },
+        {
+          "company": "TikTok",
+          "year": 2026,
+          "source": "https://crackml.com/interview-experiences"
+        },
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://crackml.com/interview-experiences"
+        }
+      ]
+    },
+    {
+      "id": "why-scale",
+      "tier": "must",
+      "question": "Why are attention scores divided by √d_k? What happens without it, and why not divide by d_k?",
+      "tests": "The variance argument and softmax saturation.",
+      "answer": "**The reason is the variance of the dot product.** Suppose the entries of q and k are independent, with mean 0 and variance 1. Each product qᵢkᵢ also has mean 0 and variance 1, and q·k adds up d_k of them, so its variance is **d_k** and its standard deviation √d_k.\n\n**Why large scores hurt.** Softmax reacts to differences between scores. With d_k = 1,024 the scores spread by about 32, so one token gets almost all the weight. The softmax gradient is wᵢ(1 − wᵢ) and −wᵢwⱼ, which is close to 0 when a weight is close to 0 or 1. The head starts out committed to an arbitrary token and learns slowly.\n\nDividing by √d_k brings the variance back to 1 for any width. In this lesson's notebook, with 10 keys, the largest weight averages 0.97 unscaled and 0.32 scaled at d_k = 1,024, and the gradient is 15 times larger with scaling.\n\n**Why √d_k and not d_k?** Dividing by d_k would give a standard deviation of 1/√d_k. The scores would be nearly equal, and every token would get the same weight at the start.\n\n**Two details people miss:**\n- d_k is the width of **one head** (d_model / h), not d_model.\n- The argument is about **initialisation**. Training can still make the scores large by growing the weights. That happens in very large models, and some of them normalise the queries and keys as well (QK-norm).\n\nIt is the same idea as a softmax temperature: scaling by 1/√d_k is a fixed temperature of √d_k.",
+      "followUps": [
+        "What is the gradient of the softmax when one weight is close to 1?",
+        "Is it d_model or the width of one head?",
+        "Does scaling still help late in training?"
+      ],
+      "mistakes": [
+        "Saying it makes the weights add up to 1: the softmax does that.",
+        "Using d_model instead of d_k."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1706.03762",
+        "https://arxiv.org/abs/2302.05442",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/self-attention"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-and-analyze-custom-attention"
+        },
+        {
+          "company": "Zoox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/transformer-block-walkthrough-layernorm-vs-batchnorm-and-scaled-multi-head-attention"
+        },
+        {
+          "company": "UiPath",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/llm-fundamentals-transformer-internals-beam-search-decoding-and-lora-fine-tuning"
+        }
+      ]
+    },
+    {
+      "id": "masking",
+      "tier": "must",
+      "question": "Build and combine a causal mask and a padding mask for a batch of different-length sequences. What bugs are common, and how do they show up?",
+      "tests": "Correct masking, broadcasting and diagnosing leaks.",
+      "answer": "**Causal mask:** position i may look at positions 0 to i only. A lower-triangular (T, T) grid, the same for every sequence.\n**Padding mask:** no position may look at a `[PAD]` token. It depends on each sequence's length, so its shape is (B, 1, 1, T): it blocks *columns* (keys).\n\nCombine them with a logical AND, and apply them before the softmax:\n\n```python\nimport torch\n\ndef build_mask(lengths, T):\n    \"\"\"True = may attend. Shape (B, 1, T, T), ready to broadcast over heads. Assumes padding on the right.\"\"\"\n    causal = torch.ones(T, T, dtype=torch.bool).tril()                 # (T, T)\n    real = torch.arange(T)[None, :] < lengths[:, None]                 # (B, T)\n    return causal[None, None] & real[:, None, None, :]\n\ndef masked_softmax(scores, mask):\n    return scores.masked_fill(~mask, float(\"-inf\")).softmax(dim=-1)\n\nmask = build_mask(torch.tensor([3, 5]), T=5)\nweights = masked_softmax(torch.zeros(2, 1, 5, 5), mask)\nprint(weights[0, 0])        # rows 3 and 4 (padding) still attend to the 3 real tokens\n```\n\n**Bugs and how they show up:**\n\n| Bug | Symptom |\n|---|---|\n| No causal mask, or wrong direction | Training loss falls far too low; generated text is nonsense |\n| Off by one (`triu(0)` blocks the token itself) | Row 0 has nothing to attend to: NaN |\n| Zeroing weights after the softmax | Rows do not add up to 1, and the future still leaks through the denominator |\n| Padding not masked | Results change with the batch's longest sequence |\n| Left padding with a mask written for right padding | The first rows are fully blocked: NaN |\n| Inverted convention | `F.scaled_dot_product_attention` uses True = attend; `nn.MultiheadAttention` uses True = blocked |\n\n**The mask is not enough on its own:** the loss must also ignore padded targets, for example with `ignore_index` in the cross-entropy.\n\n**Test it:** change the last token and check that earlier outputs do not move; run a sequence alone and inside a padded batch and check that the results agree.",
+      "followUps": [
+        "What happens if an entire row is masked?",
+        "How does left padding change the mask?",
+        "Why must the loss ignore padding as well?"
+      ],
+      "mistakes": [
+        "Masking after the softmax.",
+        "Mixing up True = attend and True = blocked."
+      ],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html",
+        "https://docs.pytorch.org/docs/stable/generated/torch.nn.MultiheadAttention.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/self-attention"
+      ],
+      "reported": [
+        {
+          "company": "Applied Intuition",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-correct-attention-masking"
+        },
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-masked-multi-head-self-attention"
+        }
+      ]
+    },
+    {
+      "id": "attention-complexity",
+      "tier": "often",
+      "question": "Derive the time and memory cost of self-attention. Does the number of heads change it? When does the T² part dominate?",
+      "tests": "Complexity analysis, and separating compute from memory.",
+      "answer": "For T tokens of width d with h heads:\n\n| Step | Time | Memory |\n|---|---|---|\n| Projections to Q, K, V and the output | O(T · d²) | O(T · d) |\n| Scores QKᵀ | O(T² · d) | O(h · T²) for the grid |\n| Softmax | O(h · T²) | the same grid |\n| Weights × V | O(T² · d) | O(T · d) |\n\n**Total time O(T²·d + T·d²).** The number of heads cancels out: each head costs T²·d/h, and there are h of them.\n\n**Which term matters?** For short texts the d² part (including the feed-forward block) dominates; the T² part catches up when T is several times d. GPT-2 small at 1,024 tokens spends only about 13% of its operations on scores.\n\n**Memory is often the first limit.** With 16-bit numbers, 32 heads and T = 32,768, one layer's grid is 32 × 32,768² × 2 bytes ≈ 69 GB. **FlashAttention** never stores the full grid: it computes the result in small tiles that fit in the GPU's fast memory. That makes extra memory linear in T. The time is still quadratic, but it is several times faster in practice because less data moves.\n\n**Compared with an RNN:** an RNN needs O(T·d²) time but T steps in sequence. Attention needs O(1) sequential steps per layer, so it uses a GPU far better in training.\n\n**When generating with a KV cache,** each new token computes one row of scores, O(T·d) per layer, instead of the whole grid. The cache itself grows linearly with T.\n\n**Ways to reduce it:** sliding-window or sparse attention (O(T·w)), linear attention (O(T)), and fewer key/value heads (GQA, which shrinks the cache, not the T² term).",
+      "followUps": [
+        "How does FlashAttention change time and memory?",
+        "What is the cost per token with a KV cache?",
+        "How does an RNN compare?"
+      ],
+      "mistakes": [
+        "Quoting only O(T²) and forgetting the width.",
+        "Saying FlashAttention makes attention linear in time."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1706.03762",
+        "https://arxiv.org/abs/2205.14135",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/self-attention"
+      ],
+      "reported": [
+        {
+          "company": "C3 AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/compare-transformers-and-rnns-and-derive-attention-complexity"
+        },
+        {
+          "company": "Raiffeisenbank",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/self-attention-complexity-flashattention-pagedattention-and-rope-in-code"
+        },
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/self-attention-implementation-complexity-and-efficient-variants"
+        },
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/analyze-attention-complexity-and-improvements"
+        }
+      ]
+    },
+    {
+      "id": "numpy-attention",
+      "tier": "often",
+      "question": "With only NumPy, write a numerically stable softmax, then scaled dot-product and multi-head attention.",
+      "tests": "Vectorised NumPy and numerical stability.",
+      "answer": "```python\nimport numpy as np\n\ndef softmax(x, axis=-1):\n    x = x - x.max(axis=axis, keepdims=True)          # largest becomes 0, so exp cannot overflow\n    e = np.exp(x)\n    return e / e.sum(axis=axis, keepdims=True)\n\ndef attention(Q, K, V, mask=None):\n    \"\"\"Q: (..., Tq, d), K: (..., Tk, d), V: (..., Tk, dv); mask: True = may attend.\"\"\"\n    scores = Q @ np.swapaxes(K, -1, -2) / np.sqrt(Q.shape[-1])\n    if mask is not None:\n        scores = np.where(mask, scores, -np.inf)\n    weights = softmax(scores)\n    return weights @ V, weights\n\ndef multi_head(x, Wq, Wk, Wv, Wo, h, mask=None):\n    B, T, d = x.shape\n    split = lambda t: t.reshape(B, T, h, d // h).transpose(0, 2, 1, 3)     # (B, h, T, d/h)\n    out, _ = attention(split(x @ Wq), split(x @ Wk), split(x @ Wv), mask)\n    return out.transpose(0, 2, 1, 3).reshape(B, T, d) @ Wo\n\nprint(softmax(np.array([1000.0, 1001.0, 1002.0])))   # [0.09 0.245 0.665], not nan\nrng = np.random.default_rng(0)\nx = rng.normal(size=(2, 5, 8))\nW = [rng.normal(size=(8, 8)) for _ in range(4)]\ny = multi_head(x, *W, h=2, mask=np.tril(np.ones((5, 5), dtype=bool)))\nprint(y.shape)                                       # (2, 5, 8)\n```\n\n**Numerical points to say aloud:**\n- `exp(1000)` overflows to infinity and gives `nan`. Subtracting the row's maximum does not change the result, because the factor e^(−max) cancels.\n- `keepdims=True` keeps the shapes aligned; forgetting it can broadcast silently in the wrong direction.\n- If a whole row is masked, its maximum is −∞ and the result is `nan`. Decide what should happen (for example, return zeros) and say so.\n- If you need log-probabilities, compute log-softmax directly (x − max − log Σ exp) rather than `log(softmax(x))`, which can take the log of 0.\n\n**Sigmoid** needs the same care: use 1 / (1 + e^(−x)) for x ≥ 0 and e^x / (1 + e^x) for x < 0.",
+      "followUps": [
+        "Why does subtracting the maximum not change the result?",
+        "What happens when a whole row is masked?",
+        "How would you write a stable sigmoid?"
+      ],
+      "mistakes": [
+        "Calling exp on large scores.",
+        "Forgetting keepdims, which can broadcast the wrong way."
+      ],
+      "sources": [
+        "https://numpy.org/doc/stable/user/basics.broadcasting.html",
+        "https://arxiv.org/abs/1706.03762",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/self-attention"
+      ],
+      "reported": [
+        {
+          "company": "Waymo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-stable-softmax-multi-head-attention-and-a-cnn-layer-in-numpy"
+        },
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-stable-sigmoid-softmax-and-scaled-dot-product-attention"
+        }
+      ]
+    },
+    {
+      "id": "why-multi-head",
+      "tier": "often",
+      "question": "Why use several heads instead of one large one? Why does multi-head attention have four projection matrices, and how do you choose the number of heads?",
+      "tests": "What heads add, and what they cost.",
+      "answer": "**One head gives one set of weights per token.** It must average everything it wants into a single mix. If a verb needs both its subject and its object, one softmax has to split its weight between them, and their values get blended.\n\n**Several heads run in parallel, each with its own Q, K and V**, so one can follow the subject, another the object, another the previous token. Each works in a smaller space of d/h numbers. The outputs are joined and the **output projection W_O** mixes them.\n\n**Why four projections in total?** W_Q, W_K and W_V let each head choose what to match and what to copy. W_O combines the heads; without it, head 1's result would always sit in the first d/h positions and the heads would not interact inside the layer.\n\n**The cost is the same.** Splitting 768 into 12 × 64 has the same parameters and roughly the same compute as one head of 768. More heads mean more patterns but a smaller space for each.\n\n**How many?**\n- d must be divisible by h. Head widths of 64 to 128 are common.\n- Too few: not enough separate patterns. Too many: each head is too narrow to tell keys apart, and the T × T grids take more memory.\n\n**Do models need all their heads?** Not after training. Michel and colleagues (2019) removed a large share of heads from trained models, in some layers all but one, with little loss. Extra heads still seem to help *during* training.\n\n**Variants:** multi-query attention shares one key and value head between all queries, and **grouped-query attention** shares each between a small group. Both shrink the KV cache when generating.",
+      "followUps": [
+        "Do more heads mean more parameters?",
+        "What do multi-query and grouped-query attention share?",
+        "Can you remove heads after training?"
+      ],
+      "mistakes": [
+        "Saying more heads always means more parameters.",
+        "Forgetting what the output projection does."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1706.03762",
+        "https://arxiv.org/abs/1905.10650",
+        "https://arxiv.org/abs/2305.13245",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/self-attention"
+      ],
+      "reported": [
+        {
+          "company": "Adobe",
+          "year": 2026,
+          "source": "https://www.reddit.com/r/OfferEngineering/comments/1upfqs7/adobe_jun_2026_staff_mle_interview_experience_it/"
+        },
+        {
+          "company": "ByteDance",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/transformer-attention-math-multi-head-attention-and-masked-vs-causal-lm-objectives"
+        }
+      ]
+    },
+    {
+      "id": "cross-attention-recsys",
+      "tier": "often",
+      "question": "How does cross-attention differ from self-attention? In a recommender that scores one candidate item against a user's history, what should Q, K and V be?",
+      "tests": "Applying attention outside language.",
+      "answer": "**Self-attention:** Q, K and V come from the same sequence. **Cross-attention:** Q comes from one sequence, K and V from another. The formula and code are the same; the score grid is (length of Q) × (length of K), so it need not be square.\n\n**Where cross-attention appears:** a translation decoder reading the encoder's output, an image model reading a text prompt, and recommenders matching an item with a user's history.\n\n**For the recommender question** (score one candidate item for one user):\n\n| | Comes from | Meaning |\n|---|---|---|\n| Query | the candidate item | \"which past behaviour is relevant to *this* item?\" |\n| Keys | each item in the user's history | what each past item can be matched on |\n| Values | each item in the user's history | what each past item says about the user's taste |\n\nThe output is a summary of the user **as seen by this candidate**: a phone case picks out past phone purchases, a novel picks out past books. Join it with the candidate, user and context features and feed a small network that predicts the click. This is the idea of Alibaba's Deep Interest Network (2018).\n\n**Why not the other way round?** With the history as the query and one candidate as the only key, the softmax runs over a single item, so every weight is 1 and nothing is selected.\n\n**Details worth raising:**\n- Mask the padding in short histories, and decide what an empty history returns.\n- Add recency (time-gap embeddings), because attention ignores order.\n- Cost: one candidate against L past items is O(L·d), but it repeats for every candidate. Use it in the ranking stage on a few hundred items, not to search millions. Compute the history's keys and values once per request and reuse them.\n- DIN itself skipped the softmax so that the *strength* of interest is kept, not only its proportions.",
+      "followUps": [
+        "What goes wrong if the history is the query?",
+        "How do you handle users with no history?",
+        "Where in a ranking pipeline can you afford this?"
+      ],
+      "mistakes": [
+        "Making the single candidate the only key, so every weight is 1.",
+        "Ignoring recency and padding in the history."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1706.06978",
+        "https://arxiv.org/abs/1706.03762",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/self-attention"
+      ],
+      "reported": [
+        {
+          "company": "TikTok",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/define-qkv-for-recommender-cross-attention"
+        }
+      ]
+    },
+    {
+      "id": "test-attention",
+      "tier": "often",
+      "question": "You wrote an attention layer and have no test cases. How do you convince yourself, and the interviewer, that it is correct?",
+      "tests": "Testing by properties, invariants and references.",
+      "answer": "When nobody gives you test cases, check properties that must hold for any correct attention layer. From cheapest to strongest:\n\n1. **Shapes:** output (B, T, d_model), for a batch of 1, for T = 1 and for different query and key lengths.\n2. **Weights:** every row adds up to 1, none is negative, and masked cells are exactly 0.\n3. **Causality:** change the last token; no earlier output may change.\n4. **Padding:** a sequence gives the same result alone and inside a longer padded batch.\n5. **Order:** without a mask or positions, shuffling the input shuffles the output the same way.\n6. **A case solved by hand:** if all queries are zero, every weight is 1/T and the output is the plain average of the values.\n7. **A reference:** compare with `F.scaled_dot_product_attention` using the same weights.\n8. **Gradients:** every parameter gets a finite, non-zero gradient.\n\n```python\nimport torch\nimport torch.nn.functional as F\n\ndef attention(q, k, v, mask=None):\n    s = q @ k.transpose(-2, -1) / q.shape[-1] ** 0.5\n    if mask is not None:\n        s = s.masked_fill(~mask, float(\"-inf\"))\n    w = s.softmax(-1)\n    return w @ v, w\n\ntorch.manual_seed(0)\nq, k, v = (torch.randn(2, 5, 8, dtype=torch.float64) for _ in range(3))\ntri = torch.ones(5, 5, dtype=torch.bool).tril()\nout, w = attention(q, k, v, tri)\n\nassert torch.allclose(w.sum(-1), torch.ones(2, 5, dtype=torch.float64))\nassert (w[:, ~tri] == 0).all()\nassert torch.allclose(out, F.scaled_dot_product_attention(q, k, v, attn_mask=tri))\n\nk2, v2 = k.clone(), v.clone()\nk2[:, -1] += 1; v2[:, -1] += 1                                 # change the last token\nassert torch.allclose(out[:, :-1], attention(q, k2, v2, tri)[0][:, :-1])\n\nuniform, _ = attention(torch.zeros_like(q), k, v)              # zero queries: plain average\nassert torch.allclose(uniform, v.mean(1, keepdim=True).expand_as(v))\nprint(\"all checks passed\")\n```\n\n**What each bug trips:** a softmax on the wrong axis fails check 2, a missing mask fails 3, a missing transpose when joining heads passes the shape check but fails 7, and √d_model in place of √d_k also fails only 7. That is why a shape check alone is not enough.\n\nUse 64-bit numbers so that real errors stand out from rounding, and unequal sizes (T ≠ d ≠ h) so that swapped axes fail loudly.",
+      "followUps": [
+        "Which bug passes a shape check but still ruins the model?",
+        "Why test in 64-bit numbers?",
+        "How would you test a KV cache?"
+      ],
+      "mistakes": [
+        "Checking only the output shape.",
+        "Testing with equal sizes, so that swapped axes go unnoticed."
+      ],
+      "sources": [
+        "https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/self-attention"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-the-forward-pass-of-multi-head-attention-from-scratch"
+        },
+        {
+          "company": "Anthropic",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-and-analyze-custom-attention"
+        }
+      ]
+    },
+    {
+      "id": "attention-backward",
+      "tier": "senior",
+      "question": "Derive and implement the backward pass of scaled dot-product attention without autograd.",
+      "tests": "Matrix calculus on a real layer.",
+      "answer": "Work backwards through S = QKᵀ/√d, A = softmax(S), Y = AV. Let G = ∂L/∂Y be the gradient that arrives.\n\n- **∂L/∂V = Aᵀ G** (each value receives gradient from every token that read it, in proportion to the weight)\n- **∂L/∂A = G Vᵀ**\n- **∂L/∂S = A ⊙ (∂L/∂A − rowsum(A ⊙ ∂L/∂A))** (the softmax backward pass, row by row)\n- **∂L/∂Q = (∂L/∂S) K / √d**\n- **∂L/∂K = (∂L/∂S)ᵀ Q / √d**\n\nWith Q = XW_Q and so on: **∂L/∂W_Q = Xᵀ ∂L/∂Q**, and X itself receives the sum of three paths: ∂L/∂Q·W_Qᵀ + ∂L/∂K·W_Kᵀ + ∂L/∂V·W_Vᵀ.\n\n```python\nimport torch\n\ndef forward(Q, K, V, mask):\n    S = Q @ K.transpose(-2, -1) / Q.shape[-1] ** 0.5\n    A = S.masked_fill(~mask, float(\"-inf\")).softmax(-1)\n    return A @ V, A\n\ndef backward(G, Q, K, V, A):\n    root = Q.shape[-1] ** 0.5\n    dV = A.transpose(-2, -1) @ G\n    dA = G @ V.transpose(-2, -1)\n    dS = A * (dA - (A * dA).sum(-1, keepdim=True))        # masked cells have A = 0, so they get no gradient\n    return dS @ K / root, dS.transpose(-2, -1) @ Q / root, dV\n\ntorch.manual_seed(0)\nQ, K, V = (torch.randn(2, 4, 5, 3, dtype=torch.float64, requires_grad=True) for _ in range(3))   # (B, h, T, d_k)\nmask = torch.ones(5, 5, dtype=torch.bool).tril()\nY, A = forward(Q, K, V, mask)\nG = torch.randn_like(Y)\nY.backward(G)                                             # autograd, as the reference\nmine = backward(G, Q.detach(), K.detach(), V.detach(), A.detach())\nprint([torch.allclose(a, b.grad) for a, b in zip(mine, (Q, K, V))])   # [True, True, True]\n```\n\n**For several heads:** the backward pass of \"join heads\" is \"split heads\" and the reverse, so reshape G the same way and run the code above with a heads dimension.\n\n**For the whole block:** a residual y = x + f(x) passes the gradient on unchanged and adds f's share. This is why deep stacks still train.\n\n**What to say about checking it:** compare with autograd, or with finite differences (f(x + ε) − f(x − ε)) / 2ε in 64-bit numbers.",
+      "followUps": [
+        "How does a causal mask affect the gradients?",
+        "How do you extend it to several heads?",
+        "How would you check it with finite differences?"
+      ],
+      "mistakes": [
+        "Missing one of the three paths back to the input X.",
+        "Treating the softmax as an element-wise function."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1706.03762",
+        "https://docs.pytorch.org/docs/stable/notes/autograd.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/self-attention"
+      ],
+      "reported": [
+        {
+          "company": "Tesla",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-attention-and-transformer-with-backward-pass"
+        }
+      ]
+    },
+    {
+      "id": "efficient-attention",
+      "tier": "senior",
+      "question": "Your sequences are too long for full attention. Compare FlashAttention, sliding-window, sparse and linear attention, and GQA. How do you choose?",
+      "tests": "Matching the variant to the bottleneck.",
+      "answer": "First ask **what is the bottleneck**: compute in training, memory for the grid, or the KV cache when serving. Different variants fix different ones.\n\n| Family | Idea | Cost in T | What you give up |\n|---|---|---|---|\n| FlashAttention | Same result, computed in tiles without storing the grid | T² time, linear memory | Nothing in quality; needs suitable hardware |\n| Sliding window (Longformer, Mistral 7B) | Each token sees the last w tokens | T·w | Direct access to distant tokens; stacked layers reach further indirectly |\n| Sparse with global tokens (Longformer, BigBird) | A window plus a few tokens that see everything | T·(w + g) | Harder to implement efficiently |\n| Linear or kernel attention (Performer) | Replace the softmax with a feature map: Q(KᵀV) | T·d² | Sharp lookups; often weaker at recall |\n| State-space models (Mamba) and hybrids | A recurrent state in place of attention | T | Exact recall; usually mixed with some attention layers |\n| MQA and GQA | Share keys and values between query heads | T² unchanged | A little quality; **shrinks the KV cache** by h/groups |\n\n**How I would choose:**\n1. Turn on FlashAttention first. It is exact, so there is nothing to trade.\n2. When serving is limited by cache memory, choose GQA. It is the common default; Ainslie and colleagues (2023) found quality close to full multi-head attention.\n3. When documents are very long and most dependencies are local, use sliding windows, ideally alternating with some full-attention layers.\n4. Use linear attention or state-space layers when the sequence is extremely long or streaming, and test recall carefully.\n\n**Prove it:** measure on your task at the target length, including tests that need one specific fact from far back. Average loss hides failures of long-range recall. And check retrieval first: sending fewer, better passages is often cheaper than a longer context.\n\n**A detail for sliding windows with a cache:** store keys and values in a ring buffer of size w (slot = position mod w), so memory stays constant, and keep the true positions for RoPE.",
+      "followUps": [
+        "Which of these change the model's output?",
+        "How do you store the KV cache for a sliding window?",
+        "How would you test long-range recall?"
+      ],
+      "mistakes": [
+        "Listing variants without naming the bottleneck.",
+        "Claiming GQA removes the T² term."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2205.14135",
+        "https://arxiv.org/abs/2004.05150",
+        "https://arxiv.org/abs/2006.16236",
+        "https://arxiv.org/abs/2305.13245",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/self-attention"
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/optimize-attention-for-long-sequences"
+        },
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-sliding-window-attention-in-cplusplus-with-a-self-designed-kv-cache-layout"
+        },
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/self-attention-implementation-complexity-and-efficient-variants"
+        },
+        {
+          "company": "Salesforce",
+          "year": 2026,
+          "source": "https://crackml.com/interview-experiences"
+        }
+      ]
+    },
+    {
+      "id": "attention-explanation",
+      "tier": "senior",
+      "question": "A stakeholder wants to use attention weights to explain a model's decisions. What do you tell them, and what would you do instead?",
+      "tests": "The limits of attention as an explanation, and causal alternatives.",
+      "answer": "**Short answer:** attention weights show where a head *looked*. They do not prove that what it saw *caused* the output.\n\n**Why the weights mislead:**\n- **Mixing.** After a few layers, the vector at position *animal* already holds information from the whole sentence. A weight on *animal* is not a weight on the word \"animal\".\n- **Values matter too.** A large weight on a tiny value vector moves almost nothing. Look at weight × size of value, not at the weight alone.\n- **Parking.** Heads with nothing to add put their weight on [SEP] or the first token. In GPT-2, about half of all attention on ordinary text goes to the first token.\n- **Other paths.** Residual connections and feed-forward blocks also carry information, and other heads may do the same job.\n- **Alternatives exist.** Jain and Wallace (2019) found very different attention weights that gave nearly the same predictions. Wiegreffe and Pinter (2019) replied that this does not make attention useless as evidence, and that the answer depends on what you mean by explanation.\n\n**What works better, from cheap to strong:**\n1. **Ablate it:** remove a head or a token and measure how the output changes.\n2. **Patch it:** copy a head's activation from one input into a run on another and see whether the answer follows. This tests cause, not correlation.\n3. **Attribute it:** gradient-based methods such as integrated gradients on the inputs.\n\n**What attention patterns are good for:** forming hypotheses. Clark and colleagues (2019) found BERT heads that link articles to nouns and pronouns to names. Olsson and colleagues (2022) went further with **induction heads**, which find the previous time the current token appeared and copy what followed. They backed the pattern up with ablations, and connected these heads to in-context learning.\n\n**If a stakeholder asks \"why did the model decide this?\"** I would not show a heatmap as the reason. I would show the measured effect of removing the inputs in question, and say how sure we are.",
+      "followUps": [
+        "Why do many heads attend to the first token?",
+        "What is an induction head?",
+        "What does activation patching test that a heatmap does not?"
+      ],
+      "mistakes": [
+        "Presenting an attention heatmap as the reason for a decision.",
+        "Dismissing attention patterns as useless even for forming hypotheses."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1902.10186",
+        "https://arxiv.org/abs/1908.04626",
+        "https://arxiv.org/abs/1906.04341",
+        "https://arxiv.org/abs/2209.11895",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/self-attention"
+      ],
+      "reported": []
+    }
+  ]
+}

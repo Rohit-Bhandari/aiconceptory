@@ -1,0 +1,420 @@
+{
+  "lesson": "7-full-transformer",
+  "researched": "2026-12-24",
+  "questions": [
+    {
+      "id": "transformer-end-to-end",
+      "tier": "must",
+      "question": "Draw and explain the Transformer end to end. Follow a token from its id to the output probabilities, with the shape at every step.",
+      "tests": "A clear, complete picture of the architecture.",
+      "answer": "Follow one batch of token ids through a **decoder-only** model such as GPT, and offer the encoder-decoder version afterwards.\n\n1. **Token embedding:** ids (B, T) → vectors (B, T, d).\n2. **Positions:** add learned or sinusoidal vectors here, or use RoPE inside attention.\n3. **N identical blocks,** each:\n   - norm → **masked multi-head attention** → add back to the input. Tokens exchange information.\n   - norm → **feed-forward** (d → 4d → d) → add back. Each token is processed on its own.\n   - The shape stays (B, T, d) throughout, so blocks can be stacked.\n4. **Final norm.**\n5. **Output layer:** (B, T, d) → (B, T, vocabulary) logits. It often shares its weights with the token embedding.\n6. **Softmax** gives the next-token probabilities. In training, the target at position t is token t + 1, and all positions are trained at once.\n\n**The original encoder-decoder (2017)** has two stacks of 6. The encoder's self-attention has no causal mask. Each decoder layer has three parts: causal self-attention, **cross-attention** (queries from the decoder, keys and values from the encoder's output) and the feed-forward network. It used post-norm and sinusoidal positions, with d = 512, 8 heads and a feed-forward width of 2,048.\n\n**One sentence for each part:**\n- Attention moves information between positions.\n- The feed-forward network transforms it, and holds about two thirds of a block's weights.\n- Residual connections give gradients a direct path.\n- Normalisation keeps the numbers in range.\n- Positions supply the order that attention ignores.\n\n**What newer models changed:** RMSNorm in place of LayerNorm, SwiGLU in place of ReLU, RoPE in place of added positions, and grouped-query attention. The skeleton is the same.\n\n**When drawing it,** draw one block, write \"× N\" beside it, and label the shape on every arrow. That shows you understand it better than reciting names.",
+      "followUps": [
+        "What does each part of a block do?",
+        "How does the original encoder-decoder differ from GPT?",
+        "What have recent models changed?"
+      ],
+      "mistakes": [
+        "Listing names without shapes or data flow.",
+        "Forgetting positions, residuals or the final norm."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1706.03762",
+        "https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/full-transformer"
+      ],
+      "reported": [
+        {
+          "company": "Yahoo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-and-sketch-the-transformer-architecture-end-to-end"
+        },
+        {
+          "company": "Google",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-transformer-architecture-and-variants"
+        },
+        {
+          "company": "Zoox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/transformer-block-walkthrough-layernorm-vs-batchnorm-and-scaled-multi-head-attention"
+        }
+      ]
+    },
+    {
+      "id": "positional-encoding",
+      "tier": "must",
+      "question": "Why do Transformers need position information? Explain and implement sinusoidal encodings and RoPE.",
+      "tests": "Order in attention, and relative versus absolute positions.",
+      "answer": "**Why it is needed.** Self-attention is a weighted average over a set. Shuffle the tokens and the outputs are the same, shuffled. Without position information, \"dog bites man\" equals \"man bites dog\".\n\n**Sinusoidal (2017):** PE(pos, 2i) = sin(pos / 10000^(2i/d)), PE(pos, 2i+1) = cos(pos / 10000^(2i/d)), added to the embeddings. Each pair turns at its own speed. PE(pos + k) is a fixed rotation of PE(pos), so relative offsets are easy to use.\n\n**Learned:** one trained vector per position. Simple, works as well in range, but cannot go past the table.\n\n**RoPE:** rotate each pair in q and k by pos × θᵢ. Rotations keep the dot product unchanged when both turn together, so qₘ · kₙ depends only on m − n. No parameters, and values are left alone. Most current LLMs use it.\n\n```python\nimport torch\n\ndef sinusoidal(T, d):\n    pos = torch.arange(T)[:, None].float()\n    freq = 10000 ** (-torch.arange(0, d, 2).float() / d)\n    pe = torch.zeros(T, d)\n    pe[:, 0::2], pe[:, 1::2] = torch.sin(pos * freq), torch.cos(pos * freq)\n    return pe                                            # (T, d): x = token_embedding(ids) + pe\n\ndef rope(x, base=10000.0):                               # x: (..., T, d) queries or keys, d even\n    T, d = x.shape[-2:]\n    freq = base ** (-torch.arange(0, d, 2, dtype=x.dtype) / d)\n    ang = torch.arange(T, dtype=x.dtype)[:, None] * freq # (T, d/2)\n    a, b = x[..., 0::2], x[..., 1::2]\n    return torch.stack([a * ang.cos() - b * ang.sin(), a * ang.sin() + b * ang.cos()], -1).flatten(-2)\n\ntorch.manual_seed(0)\nq = torch.randn(16, dtype=torch.float64).expand(50, 16)  # the same query and key at every position\nk = torch.randn(16, dtype=torch.float64).expand(50, 16)\ns = rope(q) @ rope(k).T\nprint(torch.allclose(s[10, 7], s[45, 42]), torch.allclose(s[10, 7], s[10, 5]))   # True False\n```\n\n**What happens if you leave it out?** In an encoder, word order is lost completely, so any task where order matters fails. In a causal decoder the drop can be small, because the mask itself tells each token how many came before it; in this lesson's small character model the loss only went from 1.92 to 1.95. To check for a missing or broken encoding, shuffle the input of an encoder layer and see whether the output is just shuffled too.",
+      "followUps": [
+        "Why does RoPE rotate queries and keys but not values?",
+        "Why can a causal model partly do without positions?",
+        "What limits learned position embeddings?"
+      ],
+      "mistakes": [
+        "Adding RoPE to the token embeddings.",
+        "Saying attention already knows the word order."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1706.03762",
+        "https://arxiv.org/abs/2104.09864",
+        "https://arxiv.org/abs/2305.19466",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/full-transformer"
+      ],
+      "reported": [
+        {
+          "company": "Applied Intuition",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-and-explain-positional-encoding"
+        },
+        {
+          "company": "Cadence",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-transformer-positional-encoding"
+        },
+        {
+          "company": "TikTok",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-flashattention-kv-cache-and-rope"
+        },
+        {
+          "company": "Raiffeisenbank",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/self-attention-complexity-flashattention-pagedattention-and-rope-in-code"
+        }
+      ]
+    },
+    {
+      "id": "encoder-vs-decoder",
+      "tier": "must",
+      "question": "What are the differences between a Transformer encoder and decoder? Why does only the decoder need a causal mask, and why can the same prompt give different outputs?",
+      "tests": "Attention patterns, their purpose, and sampling.",
+      "answer": "| | Encoder | Decoder |\n|---|---|---|\n| Self-attention | Every token sees every token | Causal: only itself and earlier tokens |\n| Cross-attention | None | In encoder-decoder models, reads the encoder's output |\n| Trained to | Fill in masked words (BERT) | Predict the next token (GPT) |\n| Produces | One context-aware vector per token, all at once | One new token at a time |\n| Good for | Classification, tagging, embeddings, reranking | Generating text |\n| Runs per input | Once | Once per generated token (with a KV cache) |\n\n**Why the causal mask?** The decoder is trained to predict every next token in parallel. Without the mask, position t could read token t + 1, which is its own answer.\n\n**Why does the encoder not need one?** Its whole input is known in advance, and seeing both sides of a word helps. To know what *bank* means, the words after it are as useful as those before it.\n\n**Cross-attention:** queries from the decoder, keys and values from the encoder's final output. The source length and target length may differ. There is no causal mask here, only a padding mask on the source.\n\n**The KV cache** helps decoders because past keys and values never change: a causal token cannot be affected by later ones. An encoder has no repeated steps to save. In an encoder-decoder, the cross-attention keys and values are computed once and reused at every step.\n\n**Why can the same prompt give different outputs?** The model outputs probabilities, and the next token is usually **sampled**. Temperature, top-k and top-p control how. Greedy decoding (temperature 0) removes the sampling, but small differences can remain on a GPU: floating-point sums depend on their order, and the order can change with the batch.",
+      "followUps": [
+        "Where do Q, K and V come from in cross-attention?",
+        "Why does a KV cache not help an encoder?",
+        "Is temperature 0 fully deterministic?"
+      ],
+      "mistakes": [
+        "Saying the decoder's cross-attention is causal.",
+        "Claiming different outputs mean the weights are random."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1706.03762",
+        "https://arxiv.org/abs/1810.04805",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/full-transformer"
+      ],
+      "reported": [
+        {
+          "company": "Point72",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-transformer-encoder-and-decoder-behavior"
+        },
+        {
+          "company": "Walmart Labs",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-transformer-components-and-tree-ensemble-trade-offs"
+        },
+        {
+          "company": "Adobe",
+          "year": 2026,
+          "source": "https://www.reddit.com/r/OfferEngineering/comments/1upfqs7/adobe_jun_2026_staff_mle_interview_experience_it/"
+        }
+      ]
+    },
+    {
+      "id": "implement-decoder",
+      "tier": "must",
+      "question": "With no starter code, implement a decoder-only Transformer in PyTorch, including the loss and greedy generation.",
+      "tests": "Building a working GPT from an empty file, under time pressure.",
+      "answer": "With no starter code, write from the inside out: attention, block, model, then the loss. Use pre-norm and say so.\n\n```python\nimport math\nimport torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\nclass Block(nn.Module):\n    def __init__(self, d, h, drop=0.0):\n        super().__init__()\n        assert d % h == 0\n        self.h = h\n        self.n1, self.n2 = nn.LayerNorm(d), nn.LayerNorm(d)\n        self.qkv, self.out = nn.Linear(d, 3 * d), nn.Linear(d, d)\n        self.ff = nn.Sequential(nn.Linear(d, 4 * d), nn.GELU(), nn.Linear(4 * d, d))\n        self.drop = nn.Dropout(drop)\n\n    def attend(self, x):\n        B, T, d = x.shape\n        q, k, v = (t.view(B, T, self.h, d // self.h).transpose(1, 2) for t in self.qkv(x).chunk(3, -1))\n        s = q @ k.transpose(-2, -1) / math.sqrt(d // self.h)              # (B, h, T, T)\n        s = s.masked_fill(torch.ones(T, T, dtype=torch.bool, device=x.device).triu(1), float(\"-inf\"))\n        return self.out((s.softmax(-1) @ v).transpose(1, 2).reshape(B, T, d))\n\n    def forward(self, x):\n        x = x + self.drop(self.attend(self.n1(x)))\n        return x + self.drop(self.ff(self.n2(x)))\n\nclass GPT(nn.Module):\n    def __init__(self, vocab, d=64, h=4, layers=2, context=32):\n        super().__init__()\n        self.context = context\n        self.tok, self.pos = nn.Embedding(vocab, d), nn.Embedding(context, d)\n        self.blocks = nn.ModuleList(Block(d, h) for _ in range(layers))\n        self.norm, self.head = nn.LayerNorm(d), nn.Linear(d, vocab, bias=False)\n\n    def forward(self, ids, targets=None):\n        x = self.tok(ids) + self.pos(torch.arange(ids.shape[1], device=ids.device))\n        for b in self.blocks:\n            x = b(x)\n        logits = self.head(self.norm(x))                                  # (B, T, vocab)\n        loss = None if targets is None else F.cross_entropy(logits.flatten(0, 1), targets.flatten())\n        return logits, loss\n\n    @torch.no_grad()\n    def generate(self, ids, n):\n        for _ in range(n):\n            logits, _ = self(ids[:, -self.context:])                      # crop to the context length\n            ids = torch.cat([ids, logits[:, -1].argmax(-1, keepdim=True)], 1)\n        return ids\n\ntorch.manual_seed(0)\nseq = torch.arange(10).repeat(4)[None]                                    # 0 1 2 ... 9 0 1 2 ...\nmodel = GPT(vocab=10)\nopt = torch.optim.AdamW(model.parameters(), lr=3e-3)\nfirst = model(seq[:, :32], seq[:, 1:33])[1].item()                        # targets are the inputs shifted by one\nfor _ in range(100):\n    _, loss = model(seq[:, :32], seq[:, 1:33])\n    opt.zero_grad(); loss.backward(); opt.step()\nprint(round(first, 2), round(loss.item(), 3))                             # starts near ln(10) = 2.3, ends near 0\nprint(model.generate(torch.tensor([[3, 4, 5]]), 6).tolist())              # [[3, 4, 5, 6, 7, 8, 9, 0, 1]]\n```\n\n**Finish with two sanity checks:** the first loss should be close to ln(vocabulary), and the model should be able to memorise one tiny batch.\n\n**If time is short,** use `F.scaled_dot_product_attention(q, k, v, is_causal=True)` and say what it does.\n\n**Next steps to mention:** share the embedding and output weights, start the output projections smaller, replace learned positions with RoPE, and add a KV cache.",
+      "followUps": [
+        "What should the first loss be?",
+        "How would you add a KV cache?",
+        "Why share the embedding and output weights?"
+      ],
+      "mistakes": [
+        "Not shifting the targets by one.",
+        "Not cropping the context when generating.",
+        "Leaving out the final norm."
+      ],
+      "sources": [
+        "https://github.com/karpathy/nanoGPT",
+        "https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/full-transformer"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-a-transformer-decoder-from-scratch-without-starter-code"
+        },
+        {
+          "company": "Mercor",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/review-a-compact-gpt-style-transformer-implementation"
+        }
+      ]
+    },
+    {
+      "id": "why-ffn",
+      "tier": "often",
+      "question": "What does the feed-forward network in a Transformer block do? Why is it needed, and why is it wider than the model?",
+      "tests": "The role of the feed-forward block.",
+      "answer": "The feed-forward network (FFN) is a small two-layer network applied to **each token separately, with the same weights**: FFN(x) = W₂ · act(W₁ · x), widening d → 4d and coming back to d.\n\n**Why it is needed:**\n- **Non-linearity.** Once the weights are fixed, attention's output is a *linear* mix of the values. Stacking attention alone gives limited processing of each token's content. Dong and colleagues (2021) showed that without feed-forward blocks and residuals, pure attention quickly makes all tokens alike.\n- **Division of labour.** Attention collects information from other tokens; the FFN works on what was collected.\n- **Memory.** Geva and colleagues (2021) describe the FFN as a key-value store: rows of W₁ detect patterns in the input, and columns of W₂ write matching information into the output.\n\n**Why widen to 4d?** It gives the activation more features to switch on and off before compressing back. 4 is a convention from the original paper, not a law.\n\n**Its share:** 8d² weights against 4d² for attention, so about **two thirds of a block**. For short texts, it is most of the compute too.\n\n**What if you remove it?** In this lesson's 6-layer character model, the validation loss rises from 1.92 to 2.12.\n\n**Modern form: SwiGLU,** FFN(x) = W₂(SiLU(W₁x) ⊙ W₃x). One branch gates the other. It has three matrices, so the width is reduced to about 8d/3 to keep the parameter count equal. Shazeer (2020) found it gave better results for the same size.\n\n**Mixture-of-experts** replaces this block with several FFNs and sends each token to one or a few of them: more parameters without more compute per token.",
+      "followUps": [
+        "What share of the parameters does it hold?",
+        "What is SwiGLU and why is its width about 8d/3?",
+        "How does mixture-of-experts change this block?"
+      ],
+      "mistakes": [
+        "Saying the feed-forward network mixes tokens.",
+        "Calling it an optional extra."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1706.03762",
+        "https://arxiv.org/abs/2012.14913",
+        "https://arxiv.org/abs/2002.05202",
+        "https://arxiv.org/abs/2103.03404",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/full-transformer"
+      ],
+      "reported": [
+        {
+          "company": "UiPath",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-transformer-layers-and-ffn-rationale"
+        }
+      ]
+    },
+    {
+      "id": "pre-post-norm",
+      "tier": "often",
+      "question": "Where is layer normalisation applied in a Transformer? Compare pre-norm with post-norm, and LayerNorm with BatchNorm and RMSNorm.",
+      "tests": "Normalisation, gradient flow and stability.",
+      "answer": "**LayerNorm** works on one token's vector of d numbers: LN(x) = γ ⊙ (x − mean) / √(variance + ε) + β. γ and β are learned per feature; ε avoids dividing by zero.\n\n**Where it goes:**\n- **Post-norm** (original): x = LN(x + f(x)).\n- **Pre-norm** (GPT-2 and most models since): x = x + f(LN(x)), plus **one final norm** after the last block.\n\n**Why the choice matters.** In post-norm, the residual path itself passes through a normalisation at every layer, so gradients are rescaled again and again. Xiong and colleagues (2020) showed that at initialisation this gives large gradients near the output, which is why post-norm needs a **learning-rate warm-up**. In pre-norm the residual path is a clean sum from input to output, so gradients flow directly, and deep stacks train more easily, often without warm-up.\n\n**The catch with pre-norm:** the residual stream grows with depth, because every block adds to it. That is why the final norm is needed, and why output projections are often started smaller (GPT-2 scales them by 1/√(number of residual additions)). Well-tuned post-norm can reach slightly better quality, and some recent models normalise the *output* of each branch, or both sides.\n\n| | Averages over | Fits Transformers? |\n|---|---|---|\n| BatchNorm | the batch, per feature | No: depends on other examples and on padding, and behaves differently at inference |\n| LayerNorm | the features of one token | Yes: same in training and inference, any batch size |\n| RMSNorm | the features, without subtracting the mean | Yes: simpler and a little faster, similar quality; standard in Llama-style models |\n\n**An honest note from the lesson's experiment:** a small 6-layer model without any normalisation did slightly *better* at a gentle learning rate (1.87 against 1.92). At 10 times that rate it got stuck at 2.10 while the normalised one reached 1.92. Normalisation buys stability; how much you need it depends on depth and learning rate.",
+      "followUps": [
+        "Why does pre-norm need a final norm?",
+        "Why is BatchNorm a poor fit for text?",
+        "What does RMSNorm leave out?"
+      ],
+      "mistakes": [
+        "Mixing up which axis each method averages over.",
+        "Saying post-norm never works."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2002.04745",
+        "https://arxiv.org/abs/1607.06450",
+        "https://arxiv.org/abs/1910.07467",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/full-transformer"
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-layer-normalization-in-transformers"
+        },
+        {
+          "company": "Zoox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/transformer-block-walkthrough-layernorm-vs-batchnorm-and-scaled-multi-head-attention"
+        },
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/compare-rmsnorm-and-layernorm-in-transformer-blocks"
+        }
+      ]
+    },
+    {
+      "id": "debug-transformer",
+      "tier": "often",
+      "question": "You are given a small PyTorch Transformer that runs but learns badly or does not match a reference. How do you find the bugs?",
+      "tests": "Systematic debugging and knowing the classic silent bugs.",
+      "answer": "Work from cheap checks to deep ones, and change one thing at a time.\n\n**1. Run three quick tests**\n- First loss ≈ ln(vocabulary size). Much higher: bad initialisation or a wrong loss. Much lower: the answer is leaking.\n- Overfit one small batch. If the loss does not approach 0, the model or loss is broken; do not tune anything yet.\n- Change the last input token: no earlier logit may move.\n\n**2. Read the code for the usual suspects**\n\n| Bug | Symptom |\n|---|---|\n| Missing or inverted causal mask | Very low training loss, nonsense when generating |\n| Targets not shifted by one | Loss goes to almost 0: the model copies its input |\n| Softmax on the wrong axis | Trains slowly or not at all; rows of weights do not add up to 1 |\n| Scores not divided by √d_k | Slow start, spiky attention |\n| `view` instead of `transpose` + `reshape` when splitting heads | Shapes are right, tokens are scrambled |\n| Positions missing or added twice | Order-sensitive tasks fail |\n| Residual overwritten: `x = f(x)` | Deep model does not learn |\n| Softmax applied before `cross_entropy` | Loss falls slowly and stops high (it already applies log-softmax) |\n| No `zero_grad()` | Unstable loss, gradients keep adding up |\n| No `model.eval()` when generating | Noisy output from dropout |\n\nA shape bug in slow motion:\n\n```python\nimport torch\n\nB, T, h, dk = 1, 3, 2, 2\nx = torch.arange(B * T * h * dk).view(B, T, h * dk)       # token t holds the numbers 4t .. 4t + 3\nright = x.view(B, T, h, dk).transpose(1, 2)               # (B, h, T, dk)\nwrong = x.view(B, h, T, dk)                               # the same shape, different contents\nprint(right.shape == wrong.shape)                         # True\nprint(right[0, 0].tolist())                               # [[0, 1], [4, 5], [8, 9]]: head 0 of each token\nprint(wrong[0, 0].tolist())                               # [[0, 1], [2, 3], [4, 5]]: mixes tokens and heads\n```\n\n**3. Compare with a reference.** Load the same weights into a trusted version, run the same input in eval mode and 64-bit numbers, and compare after the embedding, after each block and at the logits. The first place they differ holds the bug.\n\n**4. If you then add a KV cache,** test that cached and uncached generation give the same logits. The usual mistakes are giving the new token position 0 instead of its true position, and applying a T × T mask to a single-row query.\n\n**While interviewing,** say your hypothesis before each check. The method counts as much as the fix.",
+      "followUps": [
+        "What does a training loss that is too low tell you?",
+        "Which bug keeps the shapes right but scrambles the tokens?",
+        "How do you check a KV cache you added?"
+      ],
+      "mistakes": [
+        "Tuning hyperparameters before overfitting one batch.",
+        "Changing several things at once."
+      ],
+      "sources": [
+        "https://karpathy.github.io/2019/04/25/recipe/",
+        "https://github.com/karpathy/nanoGPT",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/full-transformer"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-a-small-pytorch-transformer-with-four-bugs-then-add-a-kv-cache"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-a-broken-transformer-implementation"
+        },
+        {
+          "company": "Edgebot",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-a-pytorch-decoder-only-transformer-find-four-silent-bugs"
+        }
+      ]
+    },
+    {
+      "id": "count-params",
+      "tier": "often",
+      "question": "Estimate the parameters of a Transformer from its shape, and the compute of a forward pass. Check your formula on GPT-2 small.",
+      "tests": "Back-of-the-envelope sizing.",
+      "answer": "**Parameters per block,** ignoring biases and norms:\n- Attention: W_Q, W_K, W_V, W_O, each d × d → **4d²**. The number of heads does not matter.\n- Feed-forward: d × 4d and 4d × d → **8d²**.\n- Total ≈ **12d² per layer**, plus vocabulary × d for the embeddings.\n\n**Worked example, GPT-2 small** (d = 768, 12 layers, vocabulary 50,257, 1,024 positions):\n\n```python\nd, layers, vocab, context = 768, 12, 50257, 1024\nattention = 4 * d * d + 4 * d              # weights + biases\nfeed_forward = 8 * d * d + 5 * d\nnorms = 2 * (2 * d)                        # two LayerNorms, scale and shift\ntotal = vocab * d + context * d + layers * (attention + feed_forward + norms) + 2 * d\nprint(f\"{total:,}\")                        # 124,439,808, the published model exactly\n\nT = 1024\nweights = 2 * T * (12 * layers * d * d + vocab * d)     # 2 operations (multiply, add) per weight per token\nscores = 4 * layers * T * T * d                         # computing the scores, then averaging the values\nprint(f\"{(weights + scores) / 1e9:.0f} billion operations, {scores / (weights + scores):.0%} on scores\")\n```\n\n**Compute rules of thumb:**\n- Forward pass ≈ **2 × parameters × tokens**. Backward costs about twice the forward pass, so training ≈ **6 × parameters × tokens**.\n- Attention scores add 4 · layers · T² · d, which overtakes the 12d² part when T passes about 6d.\n\n**Memory:** 2 bytes per parameter in 16-bit, so 7 billion parameters ≈ 14 GB just to hold them. Training with Adam needs several times more: gradients, two running averages and saved activations.\n\n**Adjust for newer models:**\n- **Llama-style:** three feed-forward matrices of width about 2.7d, still about 8d²; no biases.\n- **Grouped-query attention:** W_K and W_V shrink by heads / groups. Llama 3 8B has 32 query heads and 8 key/value heads, so attention is 2.5d² instead of 4d².\n- **Separate output layer:** another vocabulary × d. In Llama 3 8B the two tables together hold about 1 billion of the 8 billion parameters.",
+      "followUps": [
+        "Does changing the number of heads change the count?",
+        "How does grouped-query attention change it?",
+        "Where does 6 × parameters × tokens come from?"
+      ],
+      "mistakes": [
+        "Forgetting the embeddings, which are large in small models.",
+        "Multiplying the parameters by the number of heads."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2001.08361",
+        "https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/full-transformer"
+      ],
+      "reported": [
+        {
+          "company": "Adobe",
+          "year": 2026,
+          "source": "https://www.reddit.com/r/OfferEngineering/comments/1upfqs7/adobe_jun_2026_staff_mle_interview_experience_it/"
+        }
+      ]
+    },
+    {
+      "id": "transformer-vs-rnn",
+      "tier": "often",
+      "question": "Compare Transformers with RNNs and LSTMs. Why did Transformers win, and when would you still choose a recurrent model?",
+      "tests": "Trade-offs between architectures.",
+      "answer": "| | RNN / LSTM | Transformer |\n|---|---|---|\n| Path between distant tokens | One step per token in between | One step, any distance |\n| Training | Tokens in sequence | All tokens at once |\n| Time per layer | O(T · d²) | O(T² · d + T · d²) |\n| Memory when generating | Fixed-size state | KV cache grows with T |\n| Order of words | Built in | Must be added |\n| Data needed | Works with less | Usually needs more, or pretraining |\n\n**Why Transformers won:**\n- **Gradients.** In an RNN the signal from 100 tokens back passes through 100 multiplications, and shrinks or explodes. LSTMs soften this; attention avoids it.\n- **No bottleneck.** An RNN squeezes the past into one vector. Attention can go back to any token.\n- **Parallel training.** O(1) sequential steps per layer means GPUs stay busy, so much larger models became affordable. This is probably the main reason.\n\n**When I would still use an RNN or its relatives:** streaming on a small device with fixed memory, very long signals such as audio or sensor data, or small datasets with short sequences. Modern state-space models such as Mamba bring back the fixed-size state while allowing parallel training, and are often mixed with a few attention layers.\n\n**On long context, be precise:** attention *can* reach any token, but time grows with T², the cache grows with T, and quality drops at distances the model did not see in training. \"Handles any length\" is not true.\n\n**For generation,** both produce one token at a time. The Transformer's advantage in parallelism is in training and in reading the prompt.",
+      "followUps": [
+        "Which one parallelises when generating?",
+        "How do state-space models fit in?",
+        "What limits a Transformer's context length?"
+      ],
+      "mistakes": [
+        "Saying Transformers handle any length.",
+        "Ignoring memory and streaming needs."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1706.03762",
+        "https://arxiv.org/abs/2312.00752",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/full-transformer"
+      ],
+      "reported": [
+        {
+          "company": "C3 AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/compare-transformers-and-rnns-and-derive-attention-complexity"
+        },
+        {
+          "company": "TikTok",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/contrast-lstm-and-transformer-for-long-sequences"
+        }
+      ]
+    },
+    {
+      "id": "training-vs-generation",
+      "tier": "senior",
+      "question": "How does a decoder run differently in training and in generation? Explain teacher forcing and the KV cache, including why K and V are cached but not Q.",
+      "tests": "Parallel training, sequential decoding, and what can be reused.",
+      "answer": "**Training: everything in parallel.** The whole sequence goes in, the causal mask hides the future, and the model predicts every next token in one pass. The input is always the **true** text, even where the model would have predicted something else. This is **teacher forcing**.\n\n**Generation: one token at a time.** Each new token is appended and the model runs again. Done naively, step t recomputes everything for t tokens.\n\n**The KV cache removes the repeated work.** With a causal mask, a past token's keys and values never depend on later tokens, so store them. Each step then:\n1. computes q, k and v for the **new token only**,\n2. appends k and v to the cache,\n3. attends with the one query over all cached keys and values.\n\nThe work per step falls from O(T²·d) to O(T·d) per layer.\n\n**Why cache K and V but not Q?** A query is used only once, by its own token. Later tokens need the old keys and values, never the old queries.\n\n```python\nimport torch\nimport torch.nn.functional as F\n\ntorch.manual_seed(0)\nd, T = 16, 6\nWq, Wk, Wv = (torch.randn(d, d, dtype=torch.float64) / 4 for _ in range(3))\nx = torch.randn(1, T, d, dtype=torch.float64)\n\nfull = F.scaled_dot_product_attention(x @ Wq, x @ Wk, x @ Wv, is_causal=True)   # training style\n\nK = V = torch.empty(1, 0, d, dtype=torch.float64)\nsteps = []\nfor t in range(T):                                                             # generation style\n    new = x[:, t:t + 1]\n    K, V = torch.cat([K, new @ Wk], 1), torch.cat([V, new @ Wv], 1)\n    steps.append(F.scaled_dot_product_attention(new @ Wq, K, V))               # one query: no mask needed\nprint(torch.allclose(full, torch.cat(steps, 1)))                               # True\n```\n\n**Memory:** 2 × layers × key/value heads × head width × T × bytes, for each sequence. For Llama 2 7B in 16-bit that is 2 × 32 × 32 × 128 × 2 bytes ≈ 0.5 MB per token, or about 2 GB for 4,096 tokens. This often limits how many users one GPU can serve, and is why grouped-query attention exists.\n\n**Two phases to name:** **prefill** reads the prompt in parallel and is limited by compute; **decode** writes one token at a time and is limited by memory bandwidth.\n\n**A side effect of teacher forcing:** when generating, the model sees its own mistakes, which it never did in training (exposure bias). Large models cope well, but errors can still build up in long outputs.",
+      "followUps": [
+        "How much memory does the cache take per token?",
+        "What limits prefill, and what limits decoding?",
+        "Why does an encoder not benefit?"
+      ],
+      "mistakes": [
+        "Caching queries.",
+        "Giving the new token the wrong position when using a cache."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2305.13245",
+        "https://docs.pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_product_attention.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/full-transformer"
+      ],
+      "reported": [
+        {
+          "company": "Netflix",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/transformer-attention-computing-q-k-and-v-and-how-a-kv-cache-speeds-up-decoding"
+        },
+        {
+          "company": "Adobe",
+          "year": 2026,
+          "source": "https://www.reddit.com/r/OfferEngineering/comments/1upfqs7/adobe_jun_2026_staff_mle_interview_experience_it/"
+        },
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-multi-head-attention-with-a-kv-cache-and-cached-grouped-query-attention"
+        }
+      ]
+    },
+    {
+      "id": "rope-long-context",
+      "tier": "senior",
+      "question": "A model with RoPE was trained on 4,000-token contexts and you need 32,000. What breaks, what are your options, and how do you evaluate the result?",
+      "tests": "Extending position encodings, and testing long context honestly.",
+      "answer": "**Why it breaks.** RoPE has no table to run out of, but a model trained on 4,000 tokens has never seen the rotation differences of tokens 20,000 apart. The slowest pairs had not even completed one turn in training, so the model meets angles that are new to it. Quality usually collapses soon after the training length.\n\n**Ways to extend it:**\n\n| Method | Idea | Trade-off |\n|---|---|---|\n| Position interpolation | Multiply positions by L_train / L_new, so 20,000 squeezes into 4,000 | Needs a short fine-tune; nearby tokens become harder to tell apart |\n| NTK-aware scaling | Raise the base: slow pairs stretch a lot, fast pairs barely change | Works somewhat without training; can cost a little at short lengths |\n| YaRN | Scale each pair by its speed, and adjust the attention temperature | Better quality with a small fine-tune |\n| Larger base from the start | For example Llama 3 uses 500,000 instead of 10,000 | Must be chosen before pretraining |\n| ALiBi | No rotation; a penalty that grows with distance | Runs at longer lengths, but the penalty also discourages looking far back |\n\n**Why treat the pairs differently?** Fast pairs encode exact local order (\"the previous token\"). Slowing them blurs it. Slow pairs encode rough long distances, which is where the stretch is needed.\n\n**A plan:**\n1. Choose the target length from real traffic, not from marketing.\n2. Apply YaRN-style scaling and fine-tune on genuinely long documents.\n3. Evaluate at several lengths and depths: retrieving one fact, combining several facts, and long summaries. A low average loss, or passing only the single-fact test, is not enough.\n4. Check that short-context quality has not dropped.\n5. Budget for it: the KV cache grows linearly and prefill compute quadratically.\n\n**Also ask whether you need it.** Good retrieval that sends 4,000 relevant tokens is often cheaper and more accurate than sending 100,000.",
+      "followUps": [
+        "Why should fast and slow pairs be scaled differently?",
+        "What does a needle-in-a-haystack test miss?",
+        "When is retrieval the better answer?"
+      ],
+      "mistakes": [
+        "Assuming RoPE extrapolates because it has no table.",
+        "Judging long context by average loss alone."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2104.09864",
+        "https://arxiv.org/abs/2306.15595",
+        "https://arxiv.org/abs/2309.00071",
+        "https://arxiv.org/abs/2108.12409",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/full-transformer"
+      ],
+      "reported": [
+        {
+          "company": "TikTok",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/contrast-lstm-and-transformer-for-long-sequences"
+        }
+      ]
+    },
+    {
+      "id": "deep-stability",
+      "tier": "senior",
+      "question": "Training a very deep Transformer is unstable: the loss spikes. What causes this, what design choices prevent it, and what do you monitor?",
+      "tests": "Keeping deep stacks trainable.",
+      "answer": "**What goes wrong with depth:**\n- Every block adds to the residual stream, so its size grows with the number of layers.\n- Attention scores can grow during training until the softmax saturates.\n- One bad batch gives a huge gradient, Adam takes a wrong step, and the loss jumps and may not recover.\n\n**What keeps it stable, roughly in the order I would check:**\n\n1. **Pre-norm and a final norm,** so the residual path is a clean sum.\n2. **Smaller start for the layers that write into the stream.** With N blocks there are 2N additions, so GPT-2 scales those output weights by 1/√(2N). The stream then has about the same size at any depth. Some models start each branch at zero.\n3. **Learning-rate warm-up.** Adam's running averages are unreliable in the first steps.\n4. **Gradient clipping** by global norm, commonly 1.0. It limits the damage from one bad batch.\n5. **QK-norm:** normalise queries and keys before the dot product, so scores cannot grow without limit. Used in very large vision and language models.\n6. **Precision:** bfloat16 has a much wider range than float16. Keep the softmax and norms in 32-bit.\n7. **Data:** many spikes come from broken documents, such as long runs of one repeated character.\n\n```python\nimport torch\n\ntorch.manual_seed(0)\nd = 512\nfor N in [6, 24, 96]:                                    # N blocks, 2N additions to the stream\n    for name, scale in [(\"plain\", 1.0), (\"scaled\", (2 * N) ** -0.5)]:\n        x = torch.randn(1000, d)\n        for _ in range(2 * N):\n            x = x + scale * torch.randn(1000, d)         # each branch adds something of size about 1\n        print(f\"{N:3d} blocks, {name:6s}: stream std {x.std():.1f}\")\n```\n\nThe plain stream grows like √(1 + 2N): 3.6, 7.0 and 13.9. The scaled one stays at 1.4.\n\n**What to watch in a run:** the gradient norm, the size of the stream per layer, the largest attention logit, and the loss on a fixed batch. They usually move before the loss does.\n\n**If the loss spikes:** return to the last good checkpoint, skip or inspect the data that caused it, and lower the learning rate if it happens again. Do not only restart and hope.\n\n**Small models can hide all this.** In this lesson's 6-layer test, removing layer norm did no harm at a low learning rate, but at 10 times that rate training got stuck.",
+      "followUps": [
+        "Why scale residual outputs by 1/√(2N)?",
+        "What does QK-norm prevent?",
+        "What do you do right after a spike?"
+      ],
+      "mistakes": [
+        "Only lowering the learning rate without finding the cause.",
+        "Ignoring the data as a source of spikes."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2002.04745",
+        "https://arxiv.org/abs/2203.00555",
+        "https://arxiv.org/abs/2302.05442",
+        "https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/full-transformer"
+      ],
+      "reported": []
+    }
+  ]
+}

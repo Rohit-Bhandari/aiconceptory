@@ -3,10 +3,159 @@ title: "Self-attention from scratch"
 description: "Implement self-attention in PyTorch and explain queries, keys and values."
 id: "7-self-attention"
 number: "7.3"
-status: planned
+status: published
 hot: true
 lab: true
-minutes: 20
+minutes: 28
 difficulty: intermediate
 topics: ["Queries, keys and values","Scaled dot-product attention","Multi-head attention and masking","Lab: attention in about 30 lines"]
 ---
+
+Self-attention lets every word in a sentence look at every other word and take what it needs. It is the one operation that separates transformers from the networks before them, and it fits in about 30 lines of PyTorch. It is also one of the most reported ML coding questions: in 2026, Meta, Amazon, Apple, Uber and ByteDance all asked people to write multi-head attention from scratch. By the end of this lesson you will be able to:
+
+- explain queries, keys and values with an example,
+- write scaled dot-product attention and say why it is scaled,
+- add causal and padding masks, and test that nothing leaks,
+- write multi-head attention from an empty file.
+
+## Queries, keys and values
+
+Lesson 6.2 ended with a problem: an RNN squeezes everything it has read into one state. Attention removes the squeeze. In "The animal did not cross the street because it was too tired", the vector for *it* should pick up information from *animal*, however far back that is.
+
+Each token's vector is multiplied by three learned matrices to make three smaller vectors:
+
+- a **query**: what am I looking for?
+- a **key**: what do I contain?
+- a **value**: what do I pass on if someone picks me?
+
+Think of a library search. Your search phrase is the query, the catalogue cards are the keys, and the books are the values. You compare the phrase with the cards, but you take home the books. The difference from a real search is that attention does not pick one book: it takes a **weighted mix** of all of them.
+
+Grant Sanderson builds up queries, keys and the grid of scores with "a fluffy blue creature":
+
+<VideoEmbed id="eMlx5fFNoYc" title="Attention in transformers: queries, keys and the attention pattern" credit="3Blue1Brown" start={374} end={616} />
+
+## Scaled dot-product attention
+
+For a sentence of T tokens, stack the queries, keys and values into matrices Q, K and V. Then:
+
+**Attention(Q, K, V) = softmax(Q Kᵀ / √d_k) V**
+
+Read it as four steps:
+
+1. **Score.** Take the dot product of each query with each key. A larger number means a better match. This gives a T × T grid.
+2. **Scale.** Divide by √d_k, where d_k is the length of a query.
+3. **Softmax** each row, so a token's weights are positive and add up to 1.
+4. **Mix.** Each token's output is the sum of all values, multiplied by its weights.
+
+Try it with numbers small enough to check by hand:
+
+<AttentionStepper />
+
+**Why divide by √d_k?** A dot product adds up d_k terms, so its spread grows like √d_k. Without scaling, wide vectors give large scores, and softmax turns large scores into almost all-or-nothing weights with almost no gradient. In the notebook, with 10 keys and random vectors 1,024 wide, the largest unscaled weight averages 0.97 and the gradient is 15 times smaller than with scaling. Dividing by √d_k keeps the spread at 1 for every width.
+
+**What it costs.** The grid has T² entries, so time grows as T² · d, and storing the weights takes T² memory per head. Doubling the text length makes the grid four times as large. That is the main limit on context length, and the reason for the faster variants in Module 10.
+
+## Multi-head attention and masking
+
+### Masks decide who may look where
+
+A mask sets some scores to −∞ **before** the softmax, which makes those weights exactly 0.
+
+- A **causal mask** blocks later tokens. A language model learns to predict the next token at every position at once, so without the mask it could copy the answer.
+- A **padding mask** blocks the filler tokens added to make every sentence in a batch the same length.
+
+Setting the weights to zero *after* the softmax is a classic bug. The blocked scores have already influenced the other weights, so information about the future still leaks. There is a simple test: change the last token and check that no earlier output changes.
+
+### Several heads look for several things
+
+One head gives one set of weights per token. **Multi-head attention** splits the model's width into h parts and runs attention in each part separately, with its own queries, keys and values. The results are joined and passed through one more matrix, the output projection, which mixes what the heads found.
+
+<Mermaid chart={`flowchart LR
+  X["x<br/>(B, T, d)"] --> Q["Q = x · W_Q"] --> SQ["split into h heads<br/>(B, h, T, d/h)"]
+  X --> K["K = x · W_K"] --> SQ
+  X --> V["V = x · W_V"] --> SQ
+  SQ --> A["attention in<br/>every head"]
+  M["mask"] --> A
+  A --> J["join heads<br/>(B, T, d)"] --> O["· W_O"]`} />
+
+Heads **split** the width; they do not add to it. With d = 768 and 12 heads, each head works with 64 numbers, and the layer has the same number of parameters as one head of width 768.
+
+What do real heads learn? Some have jobs you can recognise. Pick a head and click a word:
+
+<AttentionHeads />
+
+Treat these labels with care. Most heads do several things, and many park their weight on a token that means nothing, such as [SEP] or the first word. In the notebook, about half of GPT-2's attention on ordinary text goes to the first token. A large weight shows where a head looked, not why the model gave its answer.
+
+### Self-attention, cross-attention and word order
+
+- In **self-attention**, queries, keys and values come from the same sequence.
+- In **cross-attention**, the queries come from one sequence and the keys and values from another. A translation decoder uses it to read the source sentence. The code is the same.
+- **Attention alone ignores word order.** Shuffle the tokens and you get the same outputs, shuffled. "Dog bites man" and "man bites dog" look alike. Lesson 7.4 adds the missing position information.
+
+## Lab: attention in about 30 lines
+
+Andrej Karpathy writes a single head in code, explaining each shape as he goes:
+
+<VideoEmbed id="kCc8FmEb1nY" title="Let's build GPT: writing a self-attention head" credit="Andrej Karpathy" start={3901} end={4299} />
+
+This is the whole multi-head layer. Practise until you can write it without looking, saying each shape aloud:
+
+```python
+import math, torch
+import torch.nn as nn
+
+class MultiHeadAttention(nn.Module):
+    def __init__(self, d_model, n_heads):
+        super().__init__()
+        assert d_model % n_heads == 0
+        self.h, self.d_k = n_heads, d_model // n_heads
+        self.w_q = nn.Linear(d_model, d_model)
+        self.w_k = nn.Linear(d_model, d_model)
+        self.w_v = nn.Linear(d_model, d_model)
+        self.w_o = nn.Linear(d_model, d_model)
+
+    def split(self, t):                                    # (B, L, d_model) -> (B, h, L, d_k)
+        B, L, _ = t.shape
+        return t.view(B, L, self.h, self.d_k).transpose(1, 2)
+
+    def forward(self, x, context=None, mask=None):         # mask: True = may attend
+        context = x if context is None else context        # self- or cross-attention
+        q = self.split(self.w_q(x))
+        k = self.split(self.w_k(context))
+        v = self.split(self.w_v(context))
+        scores = q @ k.transpose(-2, -1) / math.sqrt(self.d_k)      # (B, h, Lq, Lk)
+        if mask is not None:
+            scores = scores.masked_fill(~mask, float("-inf"))
+        out = scores.softmax(-1) @ v                       # (B, h, Lq, d_k)
+        B, _, L, _ = out.shape
+        out = out.transpose(1, 2).reshape(B, L, self.h * self.d_k)  # join the heads
+        return self.w_o(out)
+
+layer = MultiHeadAttention(64, 8)
+causal = torch.ones(10, 10, dtype=torch.bool).tril()
+print(layer(torch.randn(2, 10, 64), mask=causal).shape)    # torch.Size([2, 10, 64])
+```
+
+The notebook runs in about 2 minutes on a CPU:
+
+- Single-head and multi-head attention, matching PyTorch to about 1e-7.
+- The effect of √d_k measured at five widths.
+- Causal and padding masks, and the leak test catching the zero-after-softmax bug.
+- One attention head trained to look up a card by its letter: 100% right, against 29% for a model that averages the cards.
+- A search through GPT-2's 144 heads for previous-token, first-token and pattern-copying (induction) heads.
+
+<OpenInColab notebook="notebooks/nlp-transformers/self-attention.ipynb" />
+
+### Common mistakes
+
+- Taking the softmax over the wrong axis. Each query's weights over the **keys** must add up to 1: `softmax(-1)`.
+- Masking after the softmax, or adding the mask with the wrong sign.
+- Mixing up mask conventions: True means *may attend* in `F.scaled_dot_product_attention` but *blocked* in `nn.MultiheadAttention`.
+- Calling `view` straight after `transpose`, or joining heads without transposing back, which raises an error or silently scrambles tokens and heads.
+- Dividing by √d_model instead of √d_k, the width of one head.
+- Forgetting the output projection.
+- Reading attention weights as an explanation of the model's answer.
+
+## Interview questions
+
+<InterviewQA lesson="7-self-attention" />

@@ -3,10 +3,143 @@ title: "The full Transformer"
 description: "Describe every block of the Transformer and how they fit together."
 id: "7-full-transformer"
 number: "7.4"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 12
+minutes: 28
 difficulty: intermediate
 topics: ["Positional encodings, from sinusoidal to RoPE","Feed-forward blocks and residuals","Encoder and decoder stacks","Parameter and compute counts"]
 ---
+
+A Transformer is a stack of identical blocks. Each block does two things: attention, where tokens exchange information, and a small feed-forward network, where each token processes what it received. Three supporting parts make the stack work: position information, residual connections and layer normalisation. Interviewers ask you to draw it (Yahoo, 2026), to write a decoder with no starter code (ByteDance, 2026) or to find the bugs in a broken one (OpenAI, 2026). By the end of this lesson you will be able to:
+
+- explain why position information is needed, and how sinusoidal encodings and RoPE provide it,
+- say what every part of a block does, and what breaks without it,
+- tell encoder, decoder and cross-attention layers apart,
+- estimate a model's parameters and compute by hand.
+
+## Positional encodings, from sinusoidal to RoPE
+
+Plain attention treats its input as a set (lesson 7.3), so the model must be told where each token is. Four approaches matter:
+
+| Approach | How it works | Used by |
+|---|---|---|
+| Sinusoidal | Add a fixed vector of sines and cosines to each token's embedding | The original Transformer (2017) |
+| Learned | Add a trained vector for each position, up to a fixed limit | BERT, GPT-2, GPT-3 |
+| RoPE | Rotate queries and keys by an angle that grows with position | Llama, Qwen, Mistral, Gemma |
+| ALiBi | Subtract a penalty from the score that grows with distance | BLOOM, MPT |
+
+**Sinusoidal** encodings work like clock hands. Each pair of numbers turns at its own speed: the fastest repeats every 6 positions, the slowest only after tens of thousands. Together they give each position its own pattern.
+
+**Learned** positions are simple, but the table has a hard end. GPT-2 has 1,024 position vectors, so it cannot read token 1,025.
+
+**RoPE** (rotary position embedding; Su and colleagues, 2021) adds nothing to the embeddings. In every attention layer it splits each query and key into pairs of numbers and rotates each pair by position × speed. The dot product of two rotated vectors depends only on the **difference** between their angles. So the score depends on how far apart two tokens are, not on where they sit in the text. See both:
+
+<PositionExplorer />
+
+Jia-Bin Huang shows why shuffled words confuse attention, and how rotation fixes it:
+
+<VideoEmbed id="SMBkImDWOyQ" title="Why attention needs positions, and how RoPE encodes them" credit="Jia-Bin Huang" start={52} end={328} />
+
+RoPE has no table to run out of, but a model still does poorly at distances it never saw in training. Stretching RoPE to longer contexts is part of lesson 8.3.
+
+## Feed-forward blocks and residuals
+
+Here is one block of a modern decoder-only model:
+
+<Mermaid chart={`flowchart LR
+  X["token vectors"] --> N1["norm"] --> A["multi-head attention<br/>(tokens exchange information)"] --> P1(("+"))
+  X -- "residual" --> P1
+  P1 --> N2["norm"] --> F["feed-forward<br/>(each token on its own)"] --> P2(("+"))
+  P1 -- "residual" --> P2
+  P2 --> Y["to the next block"]`} />
+
+- **Feed-forward network.** Two linear layers with a non-linear function between them, applied to every token separately: d → 4d → d. Attention only takes weighted averages of values, so most of the non-linear processing happens here. It also holds about two thirds of a block's parameters, and studies have found it stores many of the model's facts (Geva and colleagues, 2021).
+- **Residual connections.** Each part *adds* its result to the token's vector instead of replacing it. Gradients then have a direct path through all the layers (lesson 5.5).
+- **Layer normalisation.** Keeps each token's numbers in a steady range. The original paper normalised after each addition (**post-norm**). Most models since GPT-2 normalise the input of each part (**pre-norm**), which trains more reliably in deep stacks.
+
+Karpathy adds the feed-forward network, stacks the blocks, and shows why they need residual connections:
+
+<VideoEmbed id="kCc8FmEb1nY" title="Let's build GPT: feed-forward, blocks and residual connections" credit="Andrej Karpathy" start={5088} end={5449} />
+
+**What does each part contribute?** The notebook trains a small 6-layer model to write Shakespeare one character at a time, then trains it again with one part missing. Lower loss is better; guessing by letter frequency scores 3.35.
+
+| Model | Validation loss |
+|---|---|
+| Full model | 1.92 |
+| Without positions | 1.95 |
+| Without feed-forward | 2.12 |
+| Without residual connections | 3.34 |
+| Without layer normalisation | 1.87 |
+| Without the causal mask | 0.05 |
+
+Three of these need explaining:
+
+- **No residuals: it learned nothing**, even with only 6 layers.
+- **No layer norm: slightly better!** At this small size and gentle learning rate, the model did not need it. With a learning rate 10 times higher, the model with layer norm reached 1.92 in half the steps, and the one without got stuck at 2.10. Normalisation buys stability, which matters more as models get deeper and training gets faster.
+- **No causal mask: a loss of 0.05 is not a great model.** It is cheating, because it can see the next character. When it has to write its own text, it produces nonsense. A loss that looks too good is a warning sign.
+
+Positions matter little here because the causal mask already leaks some order (the third token can see exactly three tokens), and because one-character-ahead prediction is an easy, local task. Without a causal mask, as in BERT, dropping positions would lose word order completely.
+
+## Encoder and decoder stacks
+
+The original Transformer was built for translation, and it has two stacks:
+
+- The **encoder** reads the source sentence. Its self-attention has no causal mask, so every word sees every other word.
+- The **decoder** writes the translation one token at a time. Each layer has three parts: **causal** self-attention over what it has written so far, **cross-attention** that reads the encoder's output, and the feed-forward network.
+
+<Mermaid chart={`flowchart TB
+  S["source tokens + positions"] --> E["encoder × 6<br/>self-attention, feed-forward"]
+  T["target so far + positions"] --> D1
+  E -- "keys and values" --> C
+  subgraph DEC["decoder × 6"]
+    D1["causal self-attention"] --> C["cross-attention"] --> D2["feed-forward"]
+  end
+  D2 --> O["linear + softmax: next token"]`} />
+
+In training, the decoder receives the correct translation shifted right by one position, and predicts every next token at once (**teacher forcing**). When generating, it runs once per new token; the encoder still runs only once.
+
+Most models today keep one stack. **BERT** is encoder-only; **GPT**, **Llama** and most chat models are decoder-only. Lesson 7.5 is about how to choose.
+
+A decoder-only model is short enough to write in an interview. The notebook's version is about 30 lines, loads GPT-2's published weights and gives the same predictions as the library.
+
+## Parameter and compute counts
+
+For width d, with a feed-forward width of 4d:
+
+- **Attention:** four d × d matrices (Q, K, V, output) = 4d².
+- **Feed-forward:** d × 4d and 4d × d = 8d².
+- **Whole model:** about **12 · layers · d²**, plus vocabulary × d for the embeddings.
+
+Check it on GPT-2 small: 12 × 12 × 768² = 85 million. Add 39 million for the token and position embeddings and you get the real 124 million.
+
+For compute, count 2 operations per weight for each token. The attention scores add 4 · layers · T² · d for T tokens. For GPT-2 at its full 1,024 tokens that is only 13% of the work, but it grows with T², so it takes over in long texts, once T passes about 6d.
+
+<TransformerCalculator />
+
+## Notebook
+
+It runs in about 6 minutes on a CPU, most of it training:
+
+- Sinusoidal encodings and RoPE by hand, with RoPE matching the transformers library.
+- Encoder and decoder layers, pre-norm and post-norm, matching PyTorch's.
+- GPT-2 in about 30 lines, with the real weights loaded.
+- Parameters and FLOPs counted by hand and checked against PyTorch.
+- The one-part-missing experiments above.
+- An encoder-decoder that learns to reverse text, whose cross-attention reads the input backwards.
+
+<OpenInColab notebook="notebooks/nlp-transformers/full-transformer.ipynb" />
+
+### Common mistakes
+
+- Forgetting position information, or adding RoPE to the embeddings. RoPE rotates queries and keys inside each attention layer, not values.
+- Saying the feed-forward network mixes tokens. Only attention does; the feed-forward network treats each token on its own.
+- Saying the decoder's cross-attention takes its queries from the encoder. Queries come from the decoder; keys and values come from the encoder.
+- Not shifting the targets by one, so the model learns to copy its input.
+- Leaving out the final layer norm in a pre-norm model.
+- Thinking most parameters are in attention. The feed-forward blocks usually hold about twice as many.
+- Trusting a very low training loss without checking the mask.
+
+## Interview questions
+
+<InterviewQA lesson="7-full-transformer" />
