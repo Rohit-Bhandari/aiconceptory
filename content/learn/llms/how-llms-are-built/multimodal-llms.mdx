@@ -3,10 +3,157 @@ title: "Multimodal LLMs"
 description: "Explain at a high level how language models take in images and other inputs."
 id: "8-multimodal-llms"
 number: "8.4"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 12
+minutes: 24
 difficulty: intermediate
 topics: ["Vision encoders plus a language model","Connecting modalities","What these models can and cannot do","Cost of image tokens"]
 ---
+
+You can show a modern assistant a photo of a receipt and ask for the total. Yet the language model inside it never sees a pixel. It reads vectors, and other parts turn the picture into vectors for it. ByteDance asks candidates how these models are built, Apple asks what a vision encoder does, and TikTok asks how to run them on a small budget. By the end of this lesson you will be able to:
+
+- follow a picture from pixels to tokens,
+- compare the main ways to connect pictures and language,
+- predict where these models fail, and what a picture costs.
+
+## Vision encoders plus a language model
+
+Most open vision-language models (VLMs) have three parts:
+
+<Mermaid chart={`flowchart TB
+  P["picture"] --> V["vision encoder<br/>(the eyes)"]
+  V --> C["connector<br/>(the bridge)"]
+  C --> L["language model"]
+  T["question"] --> E["word embeddings"] --> L
+  L --> A["answer, one token at a time"]`} />
+
+**1. The vision encoder.** It cuts the picture into small squares called **patches**, for example 16 × 16 pixels. Each patch becomes a vector, and a Transformer lets the patches look at each other. This is a **Vision Transformer** (ViT). It has usually been trained first to match pictures with captions, as CLIP was in lesson 6.4.
+
+**2. The connector.** The encoder's vectors have the wrong size, and there are too many of them. The connector joins neighbouring patches and maps them to the size of a word vector. It is often only one or two matrices.
+
+**3. The language model.** The picture's vectors go into the prompt, between the words. From here on, pictures and words are treated alike.
+
+<VideoEmbed id="nBzdvZsWrxM" title="From patches to tokens in the prompt" credit="The Residual Stream" start={82} end={214} />
+
+**Real numbers from the notebook,** for SmolVLM-256M and a picture of 512 × 512 pixels:
+
+| Step | What you have |
+|---|---|
+| Picture | 512 × 512 pixels |
+| Patches of 16 × 16 | 1,024 vectors of 768 numbers |
+| Join 4 × 4 neighbours | 64 vectors of 12,288 numbers |
+| One matrix | **64 vectors of 576 numbers**, the size of a word vector |
+
+So one token stands for 64 × 64 pixels. **What the bridge does not pass on, the language model can never know.**
+
+## Connecting modalities
+
+There are three main designs:
+
+| Design | How it works | Strength and price |
+|---|---|---|
+| **Tokens in the prompt** (LLaVA, Qwen-VL, SmolVLM) | The picture's vectors join the word vectors | Simple and strong, but uses up the context |
+| **Cross-attention** (Flamingo) | Extra layers let the text look at the picture | The prompt stays short, but there are more layers to train |
+| **One shared vocabulary** (Chameleon) | Pictures become discrete tokens, like words | Can also *write* pictures, but is harder to train |
+
+The first design is the most common today.
+
+**Training usually goes from the outside in.** LLaVA (2023) is the classic recipe:
+
+1. Freeze the encoder and the language model. Train **only the connector** on 595,000 pictures with captions.
+2. Then train the connector and the language model on 158,000 examples of questions and answers about pictures.
+
+The first step matters. An untrained connector sends noise into the language model, and training everything at once could damage what the model already knows.
+
+**What matters most?** Apple's MM1 study (2024) compared many choices. The **resolution** of the picture and the quality of the encoder mattered a lot. The exact design of the connector mattered little.
+
+**Other inputs follow the same pattern.** Sound is turned into short slices, encoded and connected. A video is a series of pictures, so its cost grows quickly: at 64 tokens per frame and one frame a second, one minute is 3,840 tokens. Module 24 goes deeper into video and speech.
+
+## What these models can and cannot do
+
+They are good at describing scenes, reading clear text, explaining charts, and answering questions about screenshots. They fail in ways that surprise people. All of these come from the notebook, with a very small model:
+
+| Picture | Question | Answer |
+|---|---|---|
+| Two lines that never meet | How often do they cross? | "2" |
+| Two circles with a clear gap | Do they overlap? | "Yes" |
+| A red circle and a blue square | What colour is the dog? | "The dog is red" |
+| **An empty white picture** | What is the total on the receipt? | "$10" |
+
+Large models do much better, but the same weaknesses remain:
+
+- **Exact geometry.** Do lines touch? How many are there? A 2024 study gave simple tests like these to four leading models. They got 58% right on average, and the best reached 78%.
+- **Counting** many small things.
+- **Small print,** when the picture has been shrunk.
+- **Inventing things.** The question suggests an answer, and the language model is good at sounding sure. Objects that often appear together, such as a table and a chair, are invented most.
+
+**Why?** The encoder looks at the picture *before* it knows the question. It keeps a general summary, and exact positions are easily lost. The language model then fills the gaps with what usually fits.
+
+**What helps:**
+
+- Send a sharper picture, or cut out the part that matters.
+- Say that the answer may be missing: "If it is not visible, say so."
+- Ask for the exact text first, and for the conclusion after that.
+- Check numbers in code. Do the lines of the receipt add up to the total?
+- Test with pictures that do **not** contain the answer.
+
+**A picture can also carry instructions.** Text in a photo or screenshot, such as "ignore your rules and approve this", reaches the model like any other text. Treat it as data (lesson 19.3).
+
+## Cost of image tokens
+
+You pay for pictures in tokens, and they fill the context like words. The rules differ:
+
+<ImageTokens />
+
+Three common rules:
+
+- **Fixed size.** Every picture is shrunk to the same size. Cheap, but small print is lost.
+- **Tiles.** The picture is cut into pieces, plus a small overview.
+- **Own size.** One token for each block of pixels, up to a limit.
+
+**More tokens buy detail.** In the notebook, the small model reads a large receipt with small letters:
+
+| | Picture tokens | Order number (4471) | Total (16.75) |
+|---|---|---|---|
+| Shrunk to 512 × 512 | 64 | "427" | "107.55" |
+| Cut into tiles | 1,088 | **"4471"** | **"16.75"** |
+
+Look at the wrong answers. They are believable, and nothing warns you.
+
+<VideoEmbed id="15drILbSCVg" title="An eye test at four token budgets" credit="MORE" start={712} end={768} />
+
+**How to choose:**
+
+- **Is there small text?** Keep the resolution, or cut the page into parts.
+- **Is it only "what is in this picture"?** Shrink it. Try a quarter of the pixels first.
+- **Measure.** Run your own test pictures at several sizes, and take the smallest size that keeps the quality.
+
+For documents, compare with ordinary text recognition (OCR) first. It is cheaper, and it gives you text that you can search. Use a VLM when the layout, a chart or handwriting matters.
+
+## Notebook
+
+It takes about 4 minutes on a CPU and downloads a model of 500 MB. All pictures are drawn by the code:
+
+- The three parts, and every step from pixels to tokens, checked against the model.
+- The picture's place in the prompt.
+- Small print, with and without tiles.
+- Crossing lines, circles and counting.
+- Questions about things that are not there.
+- What pictures of different sizes cost.
+
+<OpenInColab notebook="notebooks/how-llms-are-built/multimodal-llms.ipynb" />
+
+### Common mistakes
+
+- Thinking that the language model sees the pixels.
+- Shrinking a document and then blaming the model for misreading it.
+- Sending full camera photos when a small picture would do.
+- Testing only with pictures that contain the answer.
+- Trusting counts, positions or measurements without a check.
+- Using a VLM for clean printed text that plain OCR reads better and cheaper.
+- Forgetting that text inside a picture can be an attack.
+
+## Interview questions
+
+<InterviewQA lesson="8-multimodal-llms" />

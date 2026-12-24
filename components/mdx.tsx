@@ -60,6 +60,7 @@ import { RerankExplorer } from '@/components/lesson/RerankExplorer';
 import { DataPipeline } from '@/components/lesson/DataPipeline';
 import { TokensPerParameter } from '@/components/lesson/TokensPerParameter';
 import { MoeRouter } from '@/components/lesson/MoeRouter';
+import { ImageTokens } from '@/components/lesson/ImageTokens';
 import { NerScorer } from '@/components/lesson/NerScorer';
 import type { MDXComponents } from 'mdx/types';
 
@@ -127,6 +128,7 @@ export function getMDXComponents(components?: MDXComponents) {
     DataPipeline,
     TokensPerParameter,
     MoeRouter,
+    ImageTokens,
     NerScorer,
     ...components,
   } satisfies MDXComponents;
