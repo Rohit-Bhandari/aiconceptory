@@ -19,9 +19,9 @@ function formatDate(iso: string): string {
   return `${d} ${MONTHS[m - 1]} ${y}`;
 }
 
-/** Inline formatting inside a line: **bold** and `code`. Everything else stays plain text. */
+/** Inline formatting inside a line: **bold**, *italic* and `code`. Everything else stays plain text. */
 function Inline({ text }: { text: string }) {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  const parts = text.split(/(`[^`]+`|\*\*[^*]+\*\*|(?<![\w*])\*[^\s*](?:[^*]*[^\s*])?\*(?![\w*]))/g);
   return (
     <>
       {parts.map((part, i) => {
@@ -32,16 +32,49 @@ function Inline({ text }: { text: string }) {
               {part.slice(1, -1)}
             </code>
           );
+        if (/^\*[^*]+\*$/.test(part) && i % 2 === 1) return <em key={i}>{part.slice(1, -1)}</em>;
         return part;
       })}
     </>
   );
 }
 
+const cells = (row: string) => row.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+
+function AnswerTable({ lines }: { lines: string[] }) {
+  const [head, , ...body] = lines.map(cells);
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full border-collapse text-left">
+        <thead>
+          <tr>
+            {head.map((c, i) => (
+              <th key={i} scope="col" className="border border-fd-border bg-fd-muted px-2 py-1 align-top font-medium">
+                <Inline text={c} />
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {body.map((row, r) => (
+            <tr key={r}>
+              {row.map((c, i) => (
+                <td key={i} className="border border-fd-border px-2 py-1 align-top">
+                  <Inline text={c} />
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 /**
  * Answers are plain text: blank lines separate paragraphs, lines starting with "- " form a bullet
  * list, lines starting with "1. ", "2. " … form a numbered list, ```fenced``` blocks are shown as
- * code, and **bold** and `code` work inside a line.
+ * code, lines starting with "|" form a table, and **bold**, *italic* and `code` work inside a line.
  */
 export function AnswerBody({ text }: { text: string }) {
   const out: ReactNode[] = [];
@@ -61,6 +94,11 @@ export function AnswerBody({ text }: { text: string }) {
       .forEach((block, j) => {
         // Group consecutive lines into runs of plain text, bullets ("- ") and numbered steps ("1. "),
         // keeping their order.
+        const rows = block.trim().split('\n');
+        if (rows.length > 2 && rows.every((l) => l.startsWith('|')) && /^\|[-:| ]+\|$/.test(rows[1])) {
+          out.push(<AnswerTable key={`${i}-${j}-table`} lines={rows} />);
+          return;
+        }
         const runs: { kind: 'p' | 'ul' | 'ol'; start: number; lines: string[] }[] = [];
         for (const line of block.trim().split('\n')) {
           const num = line.match(/^(\d+)\. (.*)$/);
@@ -148,7 +186,7 @@ function Item({ q }: { q: QAQuestion }) {
               <p className="font-medium">Follow-up questions</p>
               <ul className="list-disc pl-5">
                 {q.followUps.map((f) => (
-                  <li key={f}>{f}</li>
+                  <li key={f}><Inline text={f} /></li>
                 ))}
               </ul>
             </div>
@@ -158,7 +196,7 @@ function Item({ q }: { q: QAQuestion }) {
               <p className="font-medium">Common mistakes</p>
               <ul className="list-disc pl-5">
                 {q.mistakes.map((m) => (
-                  <li key={m}>{m}</li>
+                  <li key={m}><Inline text={m} /></li>
                 ))}
               </ul>
             </div>
