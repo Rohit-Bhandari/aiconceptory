@@ -63,6 +63,8 @@ import { MoeRouter } from '@/components/lesson/MoeRouter';
 import { ImageTokens } from '@/components/lesson/ImageTokens';
 import { ScoreGap } from '@/components/lesson/ScoreGap';
 import { ChatLoss } from '@/components/lesson/ChatLoss';
+import { DpoSteps } from '@/components/lesson/DpoSteps';
+import { GrpoGroup } from '@/components/lesson/GrpoGroup';
 import { NerScorer } from '@/components/lesson/NerScorer';
 import type { MDXComponents } from 'mdx/types';
 
@@ -133,6 +135,8 @@ export function getMDXComponents(components?: MDXComponents) {
     ImageTokens,
     ScoreGap,
     ChatLoss,
+    DpoSteps,
+    GrpoGroup,
     NerScorer,
     ...components,
   } satisfies MDXComponents;

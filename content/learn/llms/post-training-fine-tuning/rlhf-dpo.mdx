@@ -3,10 +3,174 @@ title: "RLHF and DPO"
 description: "Explain preference alignment with reward models, PPO and DPO."
 id: "9-rlhf-dpo"
 number: "9.2"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 14
+minutes: 25
 difficulty: intermediate
 topics: ["Preference data","Reward models and PPO","DPO and its variants","RLHF vs DPO trade-offs"]
 ---
+
+After lesson 9.1, a model can answer. But which of two correct answers is *better*? It is hard to write the perfect reply, and easy to say "I prefer this one". Preference training uses that. Mistral asks candidates to compare RLHF with DPO, TikTok asks how to build the data for DPO, and Google asks how to stop a model from cheating its reward. By the end of this lesson you will be able to:
+
+- turn people's choices into training data and into a reward,
+- explain PPO and DPO in plain words, and write the DPO loss,
+- recognise a model that is gaming its goal, and choose between the methods.
+
+## Preference data
+
+One example has three parts: a **prompt**, a **chosen** answer and a **rejected** answer.
+
+Where do the pairs come from?
+
+| Source | Strength | Watch out for |
+|---|---|---|
+| People compare two answers | Real taste | Slow; people disagree |
+| **People edit an answer** | The edit is chosen, the original rejected | Edits may be small |
+| Another model compares (AI feedback) | Fast and cheap | Copies the judge's habits |
+| A test decides, such as running code | Objective | Works only where a test exists |
+
+**People disagree more than you would expect.** So write clear rules, let several people judge a part of the pairs, and drop the ones that are a coin toss.
+
+**The pairs also carry bad habits.** Studies found that people and reward models tend to prefer **longer** answers, and answers that **agree with the user**. A model trained on such pairs becomes wordy and flattering.
+
+A special case is **Constitutional AI** (2022): the rules are written down as a short list of principles, and a model compares answers by those principles instead of a person.
+
+## Reward models and PPO
+
+This is the classic recipe, called **RLHF**: reinforcement learning from human feedback.
+
+<Mermaid chart={`flowchart TB
+  A["1. SFT model<br/>(lesson 9.1)"] --> B["2. people compare<br/>pairs of answers"]
+  B --> C["3. train a reward model<br/>answer in, score out"]
+  C --> D["4. PPO: the model writes,<br/>the reward model scores,<br/>good answers become more likely"]
+  A -. "stay close to this copy" .-> D`} />
+
+**The reward model** learns to give the chosen answer a higher score than the rejected one:
+
+$$
+\text{loss} = -\log \sigma(r_{\text{chosen}} - r_{\text{rejected}})
+$$
+
+Here $\sigma$ is the sigmoid from logistic regression. Only the *difference* counts. In the notebook, 600 votes between five answers are enough to recover their hidden scores, although people picked the worse answer in 24% of the votes.
+
+**PPO** (proximal policy optimisation) then improves the model in small steps. Did an answer score better than expected? Make its tokens a little more likely. Did it score worse? Make them less likely. "Proximal" means that no single step may change the model much.
+
+InstructGPT (2022) used this recipe. People preferred its version with 1.3 billion parameters to the original GPT-3 with 175 billion.
+
+### Reward hacking
+
+A reward model is only an imitation of human taste. Push hard enough, and the model finds its blind spots.
+
+In the notebook, people like answers of about 80 words best. The reward model has only seen answers of 10 to 60 words, where longer was always better:
+
+| Words | Reward model | What people think |
+|---|---|---|
+| 60 | 5.7 | good |
+| 80 | 7.5 | **best** |
+| 200 | 18.8 | bad |
+| 400 | **37.7** | terrible |
+
+It predicts 78% of the votes correctly and still points in the wrong direction. This is **reward hacking**: the score rises while the quality falls.
+
+**The leash.** RLHF therefore subtracts a penalty when the model moves away from its starting point:
+
+$$
+\text{goal} = \text{reward} - \beta \cdot \text{KL}(\text{model} \,\|\, \text{start})
+$$
+
+KL divergence (lesson 1.4) measures how different the two models' probabilities are.
+
+<VideoEmbed id="Gmy7hsgPcHQ" title="Reward hacking and the leash" credit="Dushyant" start={169} end={237} />
+
+## DPO and its variants
+
+RLHF is heavy. PPO keeps up to four models in memory: the model, its frozen copy, the reward model, and one that predicts the reward. **DPO** (direct preference optimisation, 2023) reaches the same goal without a reward model and without reinforcement learning.
+
+**The idea:** for RLHF's goal, the best possible model is known on paper. Turn that formula around, and the reward can be read from the model itself: how much more likely has an answer become, compared with the frozen copy? Put this into the loss of the reward model:
+
+$$
+\text{loss} = -\log \sigma\big(\beta\,(\Delta_{\text{chosen}} - \Delta_{\text{rejected}})\big)
+$$
+
+Each $\Delta$ is the log probability of the answer under the model minus its log probability under the frozen copy. In words: **the chosen answer should gain more than the rejected one.** At the start both are 0, so the loss is $\log 2 = 0.69$.
+
+```python
+margin = (chosen - chosen_ref) - (rejected - rejected_ref)
+loss = -F.logsigmoid(beta * margin).mean()
+```
+
+That is all. It trains like lesson 9.1, with two answers instead of one.
+
+<VideoEmbed id="I3sQYKtJN4U" title="The DPO loss in one minute" credit="Multi-Agent Academy" start={78} end={156} />
+
+### What can go wrong
+
+Our model talks too much. So we play the editor: the first sentence is "chosen", the full answer is "rejected". Then we train on 120 such pairs:
+
+<DpoSteps />
+
+- **After 10 steps** the answers are short, finished and mostly sensible. This is the moment to stop.
+- **After 25 steps** the loss looks far better, and the model is broken. "What is a battery?" gets the answer "digits".
+
+**Why?** Look at the last line of the numbers. The loss only asks for a *gap*. It is also satisfied when **both** answers become less likely, as long as the bad one falls faster. The lost probability goes to texts that nobody has ever judged. We asked for "short", and got it.
+
+**What helps:**
+
+- **Stop early.** Read real answers during the training, not only the loss.
+- **Hold on to the good answers.** Add the normal loss from lesson 9.1 for the chosen answers. Choose the second button above: the sentences stay intact.
+- **Use a low learning rate.** The authors of DPO used 0.000001 and β = 0.1.
+- **Use pairs from your own model.** Then the training changes texts that the model really writes.
+
+### Variants
+
+| Method | What is different |
+|---|---|
+| **IPO** | Aims for a fixed gap instead of an ever larger one |
+| **KTO** | Needs only "good" or "bad" for single answers, not pairs |
+| **SimPO** | Works without the frozen copy, and uses the average per token, so that length matters less |
+
+## RLHF vs DPO trade-offs
+
+| | RLHF with PPO | DPO |
+|---|---|---|
+| Learns from | New answers, scored as it goes | A fixed set of pairs |
+| Models in memory | Up to 4 | 2, or 1 with stored values |
+| Difficulty | High: many settings, can become unstable | Similar to SFT |
+| Main danger | Gaming the reward model | Drifting away from the data |
+| Strong when | You have a good reward and a large team | You have pairs and a small team |
+
+**Which one is better?** A careful comparison from 2024 found PPO ahead on every task it tried, most clearly for code. But it needs more work. Many teams start with DPO and repeat it: train, write new answers, collect new pairs, train again.
+
+**A simple rule:**
+
+- Can code check the answer? Use checked rewards (lesson 9.3).
+- Is it a matter of taste, and you have pairs? Use DPO.
+- Do you have a large team and a reward you trust? Consider RLHF.
+- Do you have only good examples? Stay with SFT.
+
+## Notebook
+
+It takes about 4 minutes on a CPU and downloads a model of 270 MB:
+
+- Votes turned into scores.
+- A reward model that is fooled by length.
+- Pairs made by editing the model's own answers.
+- The DPO loss, written by hand and checked.
+- Training that breaks the model, and the repair.
+
+<OpenInColab notebook="notebooks/post-training-fine-tuning/rlhf-dpo.ipynb" />
+
+### Common mistakes
+
+- Watching the loss and never reading the answers.
+- Thinking that DPO always makes the chosen answers more likely.
+- Building pairs in which one answer is long and the other short, by accident.
+- Taking pairs from a much stronger model, far from what your model writes.
+- Optimising a reward model on texts it has never seen.
+- Starting preference training before the model can answer at all.
+- Forgetting to test helpfulness, facts and refusals separately.
+
+## Interview questions
+
+<InterviewQA lesson="9-rlhf-dpo" />

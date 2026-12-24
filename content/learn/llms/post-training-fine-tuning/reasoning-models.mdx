@@ -3,10 +3,143 @@ title: "Reasoning models: RLVR, GRPO, test-time compute"
 description: "Explain how reinforcement learning from verifiable rewards builds reasoning models."
 id: "9-reasoning-models"
 number: "9.3"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 13
+minutes: 25
 difficulty: advanced
 topics: ["Verifiable rewards","GRPO in plain words","Test-time compute and long chains of thought","When reasoning models are worth the cost"]
 ---
+
+Try to work out 7 × 9 × 7 + 2 + 1 + 9 × 7 in your head. Now take a pen. You did not become smarter, you got room to work. Reasoning models get that room: they write long notes before they answer. The surprise of 2025 was *how* they learn it. Nobody has to show them good notes. It is enough to check the final answer. Anthropic lets candidates debug such a training loop, ByteDance asks how GRPO differs from PPO, and Amazon asks for GRPO in NumPy. By the end of this lesson you will be able to:
+
+- explain learning from rewards that a program can check,
+- calculate a GRPO step by hand,
+- decide when longer thinking is worth its price.
+
+## Verifiable rewards
+
+In lesson 9.2 the reward came from a model of human taste, and it could be fooled. For some tasks we have something better: a **check**.
+
+| Task | Check |
+|---|---|
+| Maths | Is the final number right? |
+| Code | Do the tests pass? |
+| Format | Is it valid JSON? Are there exactly three points? |
+| Puzzles and games | Does the solution follow the rules? |
+
+Reinforcement learning with such checks is called **RLVR**: reinforcement learning with verifiable rewards.
+
+**The famous example is DeepSeek-R1-Zero (2025).** The team took a base model, gave it maths and coding problems, and rewarded right answers in the right format. There were no example solutions. During training, the answers grew longer. The model began to check itself and to try other ways. On a hard maths contest (AIME 2024) it rose from 15.6% to 77.9%.
+
+**A check is harder to fool than a taste, but not impossible.** Models have changed the tests, returned fixed answers for known inputs, or hidden several answers in one text. Keep some tests secret, and read samples.
+
+## GRPO in plain words
+
+**GRPO** (group relative policy optimisation) is the training method behind it. PPO needs an extra model that predicts how good an answer will be. GRPO replaces it with a simple question: **was this answer better than the others in its group?**
+
+1. Take one problem and let the model answer it several times, for example 8 times.
+2. Check every answer: 1 for right, 0 for wrong.
+3. Compare each answer with the average of its group. This is its **advantage**.
+4. Make answers above the average more likely, and answers below it less likely.
+
+$$
+\text{advantage} = \frac{\text{reward} - \text{group average}}{\text{group spread}}
+$$
+
+<VideoEmbed id="8zGpdN5HI2g" title="The group replaces the critic" credit="DataMListic" start={122} end={176} />
+
+**Now watch it work.** In the notebook, a tiny model with 104,000 parameters learns from two kinds of examples: 80% give the answer at once, 20% write down the steps. Then GRPO starts. **The reward looks only at the last digit:**
+
+<GrpoGroup />
+
+| | Right | Writes its steps | Length |
+|---|---|---|---|
+| Before GRPO | 26% | 21% | 4.2 signs |
+| After 80 updates (14 seconds) | **96%** | **100%** | 9.0 signs |
+
+Nobody told the model to write its steps. Answers with steps were right more often, so they became more likely. This is the effect of R1-Zero, on a very small scale.
+
+**Three things to notice:**
+
+- **Lucky guesses are rewarded too.** At 0 updates, the second puzzle has two right answers without any steps. Over many problems, luck averages out.
+- **A group without differences teaches nothing.** If all eight are wrong, or all are right, every advantage is 0. So the problems must be neither too easy nor too hard.
+- **GRPO can only strengthen what already happens.** In the notebook, a second model has never seen steps. It gets the same training and stays at 10%, the level of guessing. It never writes a step, so there is nothing to reward. The base model matters.
+
+In real training, two more parts are added: a limit on how far one update may go (as in PPO), and often the leash to the starting model from lesson 9.2.
+
+## Test-time compute and long chains of thought
+
+Text that a model writes for itself before it answers is called a **chain of thought**. Each written step becomes input for the next one, so the text works as a notepad.
+
+Spending more computing on the *answer* instead of the *training* is called **test-time compute**. There are three ways:
+
+| Way | How it works | Price |
+|---|---|---|
+| **Think longer** | One long chain, trained as above | More tokens, longer wait |
+| **Think several times** | Many answers, then a vote | Many times the tokens, but in parallel |
+| **Search with a checker** | Many answers, and a test or a judge picks | As above, plus the checker |
+
+**Voting works without any training.** Here is the tiny model *before* GRPO:
+
+| Answers per puzzle | The vote is right | At least one is right |
+|---|---|---|
+| 1 | 29% | 29% |
+| 5 | 40% | 78% |
+| 15 | 60% | 99% |
+| 45 | **85%** | **100%** |
+
+Wrong answers are spread over all digits, while right ones agree. This is **self-consistency** (2022). Now compare the last two columns. If something can *check* the answers, 15 tries are nearly as good as perfect. That is why code with tests gains so much from many tries.
+
+But look at the price. The vote needs 45 answers for 85%. The trained model needs one for 96%.
+
+**Can you trust the notes?** Not fully. In a 2025 study, reasoning models used a hint that was hidden in the question, but often admitted it in fewer than 20% of the cases. The notes help the model to work. They are not a reliable report of why it answered as it did.
+
+## When reasoning models are worth the cost
+
+Thinking tokens are paid like any others, and the user has to wait for them.
+
+| Good fit | Poor fit |
+|---|---|
+| Maths, logic, planning | Looking up a fact |
+| Hard bugs, code across several files | Changing the tone of a text |
+| Long questions with many conditions | Sorting messages into groups |
+| Steps of an agent where a mistake is costly | Chat that must feel instant |
+
+<VideoEmbed id="7YvBV59bS0s" title="When more thinking helps, and when it does not" credit="Clyep" start={375} end={446} />
+
+**A calculation.** Suppose a normal answer has 300 tokens and is right in 80% of the cases. With thinking it has 3,000 tokens and is right in 92%. Per 1,000 questions you pay for 2.7 million more tokens and get 120 more right answers. That is 22,500 tokens for each extra right answer. For a support chat this may be too much. For a contract check it is cheap.
+
+**How to decide:**
+
+- **Test both on your own cases** (lesson 8.5), and write down tokens and waiting time as well.
+- **Set a thinking budget.** Many models let you choose low or high effort. Start low.
+- **Send only hard cases to the thinking model.** A cheap model can sort them first.
+- **Give it a tool.** For exact sums, a calculator beats a long chain of thought.
+- **More is not always better.** Models can also think too long about easy questions. And on puzzles beyond a certain difficulty, longer thinking did not save them in a 2025 study.
+
+## Notebook
+
+It takes about 1 minute on a CPU. There is nothing to download, because you train the model from nothing:
+
+- A puzzle that is hard in one go and easy in steps.
+- A tiny model that imitates both styles.
+- Voting with up to 45 answers.
+- GRPO for one group by hand, then as a training loop.
+- The same training for a model that never writes steps.
+
+<OpenInColab notebook="notebooks/post-training-fine-tuning/reasoning-models.ipynb" />
+
+### Common mistakes
+
+- Believing that R1-Zero was shown how to reason.
+- Expecting GRPO to teach a skill that the model never shows.
+- Training on problems that are always solved or never solved.
+- Rewarding a number that appears *anywhere* in the answer.
+- Reading the chain of thought as proof of the real reason.
+- Using a thinking model for every request.
+- Comparing two models by accuracy without their tokens.
+
+## Interview questions
+
+<InterviewQA lesson="9-reasoning-models" />
