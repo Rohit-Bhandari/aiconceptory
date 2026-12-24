@@ -1,0 +1,355 @@
+{
+  "lesson": "8-modern-architecture",
+  "researched": "2026-12-24",
+  "questions": [
+    {
+      "id": "mha-mqa-gqa",
+      "tier": "must",
+      "question": "Compare multi-head, multi-query and grouped-query attention. Why do most modern LLMs use the grouped version?",
+      "tests": "The link between key-value heads, cache memory and speed.",
+      "answer": "**All three have many query heads. They differ in how many key and value heads they keep.**\n\n| | Key-value heads | Cache | Quality |\n|---|---|---|---|\n| Multi-head | h | Largest | Best |\n| Grouped-query | g, for example 8 | g / h of that | Close to multi-head |\n| Multi-query | 1 | 1 / h of that | Often a little lower |\n\n**Why the cache matters.** When writing, the model stores a key and a value for every earlier token in every layer:\n\nbytes per token = 2 × layers × key-value heads × head size × bytes per number\n\n- **Llama 2 7B:** 2 × 32 × 32 × 128 × 2 = 512 KB per token, so 16 GB for 32,768 tokens.\n- **Llama 3.1 8B:** 8 key-value heads instead of 32, so 128 KB and 4 GB.\n\n**It is about speed as well as space.** Writing one token needs little arithmetic, but the GPU must read the whole cache. Memory speed is the limit, so a smaller cache means faster writing and more users per GPU.\n\n**Why not go all the way to one?** All query heads would read the same keys and values, which costs some quality. The 2023 GQA paper found that 8 groups came close to multi-head quality at nearly the speed of multi-query. It also showed that an existing multi-head model can be converted, by averaging the heads of each group and training for about 5% of the original compute.\n\n**What it does not change:** the number of token pairs. Reading a long prompt is still quadratic. That needs other methods.",
+      "followUps": [
+        "How would you convert a trained multi-head model?",
+        "Does it help when reading the prompt?",
+        "How does multi-head latent attention compare?"
+      ],
+      "mistakes": [
+        "Saying it makes attention linear.",
+        "Reducing the number of query heads instead of key-value heads."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/1911.02150",
+        "https://arxiv.org/abs/2407.21783",
+        "https://aiconceptory.vercel.app/learn/llms/how-llms-are-built/modern-architecture"
+      ],
+      "reported": [
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/transformer-complexity-inference-optimization-gqa-and-flashattention"
+        }
+      ]
+    },
+    {
+      "id": "implement-gqa-cache",
+      "tier": "must",
+      "question": "Implement grouped-query attention with a key-value cache for token-by-token generation. How do you test it?",
+      "tests": "Tensor shapes, caching order and the causal mask.",
+      "answer": "```python\nimport math\nimport torch\nimport torch.nn as nn\n\nclass GQA(nn.Module):\n    def __init__(self, dim, heads, kv_heads):\n        super().__init__()\n        assert dim % heads == 0 and heads % kv_heads == 0\n        self.h, self.g, self.s = heads, kv_heads, dim // heads\n        self.q, self.out = nn.Linear(dim, dim, bias=False), nn.Linear(dim, dim, bias=False)\n        self.k = nn.Linear(dim, kv_heads * self.s, bias=False)\n        self.v = nn.Linear(dim, kv_heads * self.s, bias=False)\n\n    def forward(self, x, cache=None):\n        B, T, D = x.shape\n        q = self.q(x).view(B, T, self.h, self.s).transpose(1, 2)            # (B, h, T, s)\n        k = self.k(x).view(B, T, self.g, self.s).transpose(1, 2)            # (B, g, T, s)\n        v = self.v(x).view(B, T, self.g, self.s).transpose(1, 2)\n        if cache is not None:\n            k, v = torch.cat([cache[0], k], 2), torch.cat([cache[1], v], 2)\n        cache = (k, v)                                                      # before repeating\n        k = k.repeat_interleave(self.h // self.g, dim=1)\n        v = v.repeat_interleave(self.h // self.g, dim=1)\n        S = k.shape[2]\n        mask = torch.ones(T, S, dtype=torch.bool, device=x.device).tril(S - T)\n        w = (q @ k.transpose(-2, -1) / math.sqrt(self.s)).masked_fill(~mask, float(\"-inf\")).softmax(-1)\n        return self.out((w @ v).transpose(1, 2).reshape(B, T, D)), cache\n\ntorch.manual_seed(0)\nlayer, x = GQA(32, 8, 2), torch.randn(2, 6, 32)\nfull, _ = layer(x)\ncache, steps = None, []\nfor t in range(6):\n    y, cache = layer(x[:, t:t + 1], cache)\n    steps.append(y)\nprint(torch.allclose(full, torch.cat(steps, 1), atol=1e-6), tuple(cache[0].shape))    # True (2, 2, 6, 4)\n```\n\n**What to say while writing:**\n- **Cache before you repeat.** If you store the repeated heads, you lose the whole memory saving.\n- **The mask must be shifted by the past length.** With a cache there are T rows but S columns. `tril(S - T)` handles one token, a block of tokens, and no cache.\n- `repeat_interleave` gives 0, 0, 0, 0, 1, 1, 1, 1. Using `repeat` would give 0, 1, 0, 1, which breaks pretrained weights without any error.\n- g = h is ordinary multi-head attention, and g = 1 is multi-query. Test both ends.\n- In a real model, apply RoPE to q and k **before** adding k to the cache, using the true positions.\n\n**The test above is the one to offer yourself:** token by token must equal the full pass.",
+      "followUps": [
+        "Why cache before repeating the heads?",
+        "Where does RoPE go?",
+        "How would you preallocate the cache?"
+      ],
+      "mistakes": [
+        "Caching the repeated heads.",
+        "Using a square causal mask when there is a cache."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2305.13245",
+        "https://docs.pytorch.org/docs/stable/generated/torch.repeat_interleave.html",
+        "https://aiconceptory.vercel.app/learn/llms/how-llms-are-built/modern-architecture"
+      ],
+      "reported": [
+        {
+          "company": "Datadog",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-grouped-query-attention-gqa"
+        },
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-multi-head-attention-with-a-kv-cache-and-cached-grouped-query-attention"
+        }
+      ]
+    },
+    {
+      "id": "explain-moe",
+      "tier": "must",
+      "question": "Explain a mixture-of-experts Transformer. What happens to a batch of tokens, from routing to the combined output?",
+      "tests": "Following the data through a sparse layer.",
+      "answer": "**The idea:** replace the feed-forward layer by several (the experts) and use only a few of them for each token. The model can hold far more knowledge without more work per token.\n\n**Follow one batch** of T tokens, with 8 experts and 2 used:\n\n1. **Score.** The router is one small matrix. It gives each token 8 scores.\n2. **Choose.** Take the best 2 for each token. Their weights are made to add up to 1.\n3. **Group.** Collect the tokens by expert, so that each expert runs once on all of its tokens.\n4. **Send.** If experts sit on different GPUs, every GPU sends tokens to every other one. This step is often the slow part.\n5. **Compute.** Each expert is an ordinary feed-forward network.\n6. **Return and add.** Outputs go back to their tokens and are added with the router's weights. The usual residual connection follows.\n\nNeighbouring tokens can take different experts, and each layer chooses again.\n\n**The numbers for Mixtral 8x7B:** 47 billion parameters, 13 billion active per token. Attention is shared; only the feed-forward part is copied.\n\n**What can go wrong:**\n- **Imbalance:** popular experts get more training and become more popular. A balance term, or a correction to the scores, prevents it.\n- **Overflow:** with a fixed number of places per expert, extra tokens are dropped and skip the layer.\n\n**Expert parallelism** means placing different experts on different GPUs. It spreads the memory, but the busiest expert decides how long everyone waits. So balance is a speed question too.",
+      "followUps": [
+        "Why is the experts' work grouped?",
+        "What is the communication pattern between GPUs?",
+        "What do experts specialise in?"
+      ],
+      "mistakes": [
+        "Saying that whole questions are sent to a subject expert.",
+        "Forgetting that attention is shared."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2401.04088",
+        "https://arxiv.org/abs/2101.03961",
+        "https://arxiv.org/abs/2409.02060",
+        "https://aiconceptory.vercel.app/learn/llms/how-llms-are-built/modern-architecture"
+      ],
+      "reported": [
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-mixture-of-experts-and-expert-parallelism"
+        },
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-transformer-and-moe-fundamentals"
+        }
+      ]
+    },
+    {
+      "id": "moe-vs-dense",
+      "tier": "must",
+      "question": "Compare mixture-of-experts and dense Transformers. When would you choose each?",
+      "tests": "Trade-offs across compute, memory, communication and serving.",
+      "answer": "**Compare them at the same active size,** meaning the same work per token:\n\n| | Dense | Mixture of experts |\n|---|---|---|\n| Quality | Base | Better, thanks to more parameters |\n| Compute per token | Base | About the same, plus the router |\n| Memory for weights | Base | Several times more |\n| Traffic between GPUs | Lower | Higher: tokens travel to their experts |\n| Training | Simpler | Needs balancing; more ways to fail |\n| Small batches | Fine | Inefficient: many experts get a few tokens each |\n| Fine-tuning | Well understood | More care: routing can shift |\n\n**At the same total size** the picture flips: the dense model is usually better, but much slower.\n\n**Choose a mixture of experts when:**\n- many users share large servers, so every expert stays busy;\n- compute per token is your limit, and memory is not;\n- you can spread the model over several fast-connected GPUs.\n\n**Choose dense when:**\n- the model must fit on one small GPU or a phone;\n- traffic is low, so experts would sit idle in memory;\n- the team is small and simplicity counts.\n\n**A number to remember:** Mixtral does the work of a 13-billion model but needs the memory of a 47-billion one, about 93 GB at 16 bits.\n\n**A middle road** is to keep the experts in ordinary memory and only the shared parts on the GPU. That makes large models run on a desktop, slowly.\n\n**How I would decide:** measure cost per million tokens at *our* traffic, on *our* hardware. A mixture of experts that wins at full load can lose at 5% load.",
+      "followUps": [
+        "What happens to the cost at low traffic?",
+        "How does quantisation change the comparison?",
+        "Why is latency sensitive to imbalance?"
+      ],
+      "mistakes": [
+        "Naming one as always better.",
+        "Comparing a total size with an active size."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2401.04088",
+        "https://arxiv.org/abs/2412.19437",
+        "https://arxiv.org/abs/2409.02060",
+        "https://aiconceptory.vercel.app/learn/llms/how-llms-are-built/modern-architecture"
+      ],
+      "reported": [
+        {
+          "company": "Voleon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/compare-mixture-of-experts-and-dense-transformers"
+        }
+      ]
+    },
+    {
+      "id": "implement-top-k-gating",
+      "tier": "often",
+      "question": "Implement vectorised top-k gating and the weighted combination of expert outputs. How would you avoid running every expert?",
+      "tests": "Correct indexing, ties, and dense against sparse computation.",
+      "answer": "```python\nimport torch\n\ndef top_k_gate(logits, k):\n    \"\"\"(tokens, experts) -> weights of the same shape: softmax over the k largest, zero elsewhere.\"\"\"\n    top, idx = logits.topk(k, dim=-1)\n    return torch.zeros_like(logits).scatter(-1, idx, top.softmax(-1))\n\ndef moe_combine(expert_outputs, logits, k):\n    \"\"\"expert_outputs: (experts, tokens, dim) -> (tokens, dim).\"\"\"\n    return torch.einsum(\"te,etd->td\", top_k_gate(logits, k), expert_outputs)\n\ndef moe_sparse(x, experts, logits, k):\n    \"\"\"Same result, but each expert runs only on the tokens that chose it.\"\"\"\n    top, idx = logits.topk(k, dim=-1)\n    weight, out = top.softmax(-1), None\n    for e, expert in enumerate(experts):\n        token, slot = (idx == e).nonzero(as_tuple=True)\n        if len(token):\n            y = weight[token, slot, None] * expert(x[token])\n            out = torch.zeros(len(x), y.shape[-1], dtype=y.dtype) if out is None else out\n            out = out.index_add(0, token, y)\n    return out\n\ntorch.manual_seed(0)\nexperts = [torch.nn.Linear(8, 8) for _ in range(4)]\nx, logits = torch.randn(10, 8), torch.randn(10, 4)\ngate = top_k_gate(logits, 2)\nprint((gate > 0).sum(1).tolist(), torch.allclose(gate.sum(1), torch.ones(10)))\ndense = moe_combine(torch.stack([e(x) for e in experts]), logits, 2)\nprint(torch.allclose(dense, moe_sparse(x, experts, logits, 2), atol=1e-6))      # True\n```\n\n**Explain the difference between the two versions.** `moe_combine` is easy to read and to test, but it runs **every** expert on every token, so it saves nothing. `moe_sparse` groups the tokens by expert. That is where the saving comes from.\n\n**Details that matter:**\n- **Softmax after the selection,** or renormalise. Otherwise the weights do not add up to 1. Some models do keep the weights from the full softmax, so check before you load their weights.\n- **Do not mask by value.** `logits >= kth_value` picks too many experts when two scores are equal. Use the indices.\n- **k = number of experts** must equal a plain softmax. That is a good test.\n- **Gradients** reach the router only through the weights of the chosen experts. The choice itself has no gradient.",
+      "followUps": [
+        "How do you handle ties?",
+        "Which gradients does the router receive?",
+        "How would you run all experts without a Python loop?"
+      ],
+      "mistakes": [
+        "Masking with a threshold, which breaks on ties.",
+        "Calling the version that runs every expert efficient."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2101.03961",
+        "https://arxiv.org/abs/2401.04088",
+        "https://aiconceptory.vercel.app/learn/llms/how-llms-are-built/modern-architecture"
+      ],
+      "reported": []
+    },
+    {
+      "id": "long-context-limits",
+      "tier": "often",
+      "question": "Why do Transformers struggle with very long inputs, and what changes when you make the context window larger?",
+      "tests": "Separating compute, memory, position and quality problems.",
+      "answer": "**Four different problems, with different fixes:**\n\n| Problem | Why | What helps |\n|---|---|---|\n| Compute | Every token looks at every other: twice the length, four times the work | Faster kernels, sliding windows, sparse attention |\n| Memory | The cache grows with each token | Fewer key-value heads, compressed or quantised cache |\n| Position | Distances never seen in training | Stretching RoPE, then training on long text |\n| Use of the context | Facts in the middle are missed; much irrelevant text distracts | Long-text training, better selection, putting key facts at the ends |\n\n**The position problem is easy to show.** A small model trained on 2,048 tokens had a loss near 3 inside its limit, and above 7 a little further on. Changing only the rotation speeds brought it back to about 3.\n\n**What a larger window changes for a product:**\n- **Better:** no cutting of documents, longer chats, more examples in the prompt.\n- **Worse:** cost and waiting time rise with every token sent, and fewer users fit on a GPU.\n- **Not automatic:** accepting 128,000 tokens is not the same as using them well.\n\n**Two meanings to keep apart:** the largest length the model *supports*, and how much of it the application *fills*. The second is your choice on every request.\n\n**My default:** send the smallest context that contains the answer. Use retrieval to choose it. Use the long window when the task truly needs everything, such as comparing two contracts.\n\n**Test at the real length,** with the fact at the start, middle and end, and with questions that combine several places.",
+      "followUps": [
+        "Which of the four does grouped-query attention fix?",
+        "When is retrieval better than a long window?",
+        "How would you test a 128,000-token claim?"
+      ],
+      "mistakes": [
+        "Mentioning only the quadratic cost.",
+        "Treating the advertised limit as the useful limit."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2309.00071",
+        "https://arxiv.org/abs/2306.15595",
+        "https://arxiv.org/abs/2307.03172",
+        "https://aiconceptory.vercel.app/learn/llms/how-llms-are-built/modern-architecture"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-context-window-length-shapes-llm-quality-cost-and-latency"
+        },
+        {
+          "company": "Dandy",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/why-do-transformers-struggle-with-long-context"
+        }
+      ]
+    },
+    {
+      "id": "vanilla-to-modern",
+      "tier": "often",
+      "question": "What are the main differences between the original Transformer and models such as Llama or Qwen, and why was each change made?",
+      "tests": "Knowing the reason behind every part.",
+      "answer": "| Part | 2017 | Today | Why |\n|---|---|---|---|\n| Structure | Encoder and decoder | Decoder only | One simple task: predict the next token |\n| Position | Fixed waves added to the input | RoPE inside attention | Relative distance; can be stretched |\n| Normalisation | LayerNorm after each part | RMSNorm before each part | Stabler deep training, less work |\n| Feed-forward | ReLU, two matrices | SwiGLU, three matrices | Better quality for the same size |\n| Key-value heads | One per query head | Grouped | Smaller cache, faster writing |\n| Feed-forward count | One | Often a mixture of experts | More parameters for the same work |\n| Bias terms | Yes | Mostly removed | No loss in quality, slightly simpler |\n| Context | Hundreds of tokens | 100,000 and more | Longer documents and chats |\n\n**Group them by purpose,** which is easier to remember than a list:\n- **Trains more reliably:** pre-norm, RMSNorm.\n- **Better for the same compute:** SwiGLU, mixture of experts.\n- **Cheaper to run:** grouped or latent attention, sliding windows.\n- **Reads longer text:** RoPE with scaling.\n\n**What did not change:** attention with queries, keys and values, residual connections, and stacked identical blocks.\n\n**A detail that shows depth:** SwiGLU has three matrices instead of two, so the hidden size is usually cut to about two thirds to keep the parameter count equal.\n\n**And a sober remark:** much of the progress between model generations came from more and better data, not from these parts. The Llama 3 paper says so about its own gains.",
+      "followUps": [
+        "Why RMSNorm instead of LayerNorm?",
+        "What does the gate in SwiGLU do?",
+        "Which change gives the largest speed-up when serving?"
+      ],
+      "mistakes": [
+        "Listing names without reasons.",
+        "Claiming that architecture explains most of the quality gain."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2407.21783",
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2002.05202",
+        "https://aiconceptory.vercel.app/learn/llms/how-llms-are-built/modern-architecture"
+      ],
+      "reported": [
+        {
+          "company": "Netflix",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-tokenization-and-transformer-variants"
+        },
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-llm-generational-improvements-multimodal-llms-and-normalization-in-llms"
+        }
+      ]
+    },
+    {
+      "id": "moe-load-balance",
+      "tier": "often",
+      "question": "What is router collapse in a mixture of experts? How do you detect it and keep the experts balanced?",
+      "tests": "Understanding the feedback loop and the tools against it.",
+      "answer": "**The loop:** early in training one expert is slightly better by chance. The router sends it more tokens, so it learns more, so it gets even more. In the end a few experts do everything. You pay the memory of all of them for the quality of a few.\n\n**How to detect it,** per layer and over time:\n- the share of tokens for each expert, against the ideal 1 / number of experts;\n- how many experts get almost nothing;\n- the share of dropped tokens;\n- the entropy of the router's average choice.\n\nLook at real batches from different domains too. A layer can be balanced on average and very uneven within a batch of code.\n\n**Tools:**\n\n| Tool | How it works | Price |\n|---|---|---|\n| Balance loss | Adds a penalty when load and probability are both high for one expert | Too strong, and it overrides good routing |\n| Capacity limit | A fixed number of places; the rest is dropped | Lost tokens, or empty places |\n| Noise in the scores | Lets quiet experts be tried | A less exact router |\n| Score correction | Raise a quiet expert's score a little after each step, lower a busy one's | One more setting; no extra loss needed |\n\nDeepSeek-V3 uses the last one as its main tool, and does not drop tokens.\n\n**How strong should balancing be?** Perfect balance is not the goal. Watch the main loss while you raise the strength, and stop before it gets worse. In the Switch Transformer paper a factor of 0.01 balanced quickly without harming the loss.\n\n**A capacity factor of about 1.25** is a common starting point in training. At 1.0 every small unevenness drops tokens. At 2.0 half of the places are empty.",
+      "followUps": [
+        "Why is perfect balance not the goal?",
+        "What happens to a dropped token?",
+        "How does the batch affect balance at serving time?"
+      ],
+      "mistakes": [
+        "Watching only the average over all layers.",
+        "Making the balance loss so strong that routing becomes random."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2101.03961",
+        "https://arxiv.org/abs/2408.15664",
+        "https://arxiv.org/abs/2412.19437",
+        "https://aiconceptory.vercel.app/learn/llms/how-llms-are-built/modern-architecture"
+      ],
+      "reported": []
+    },
+    {
+      "id": "latent-attention",
+      "tier": "often",
+      "question": "How does multi-head latent attention reduce the cache, and how does it compare with grouped-query attention?",
+      "tests": "The low-rank idea and its cost.",
+      "answer": "**The idea:** do not store keys and values. Store one small vector per token from which they can be rebuilt.\n\n1. **Compress:** the token's vector (7,168 numbers in DeepSeek-V3) becomes a **latent** vector of 512 numbers. Only this is cached.\n2. **Rebuild:** learned matrices turn it into keys and values for all 128 heads.\n3. **Position separately:** RoPE would break the shortcut below, so a small extra key of 64 numbers carries the position.\n\n**The memory, per token and layer:**\n\n| | Numbers stored |\n|---|---|\n| Multi-head, 128 heads of size 128 | 2 × 128 × 128 = 32,768 |\n| Grouped-query with 8 groups | 2 × 8 × 128 = 2,048 |\n| Latent attention | 512 + 64 = **576** |\n\n**The clever part:** the rebuilding matrix can be merged into the query side, so at serving time the keys never have to be written out in full.\n\n**Compared with grouped-query attention:** sharing heads is a *fixed* way of compressing, because groups get exact copies. Latent attention *learns* how to compress, and every head can still have its own keys and values. DeepSeek reports better quality than multi-head attention together with a much smaller cache.\n\n**The price:**\n- a more complex layer, with special handling of position;\n- more arithmetic per token in exchange for less memory traffic;\n- not every serving tool supports it equally well.\n\n**When I would choose which:** grouped-query for a standard model with the widest tool support. Latent attention when long contexts and many users make cache memory the main cost, and the team can afford the complexity.",
+      "followUps": [
+        "Why must position be handled separately?",
+        "Is latent attention a kind of low-rank approximation?",
+        "Could you convert a trained model to it?"
+      ],
+      "mistakes": [
+        "Calling it cache quantisation.",
+        "Forgetting the separate positional key."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2405.04434",
+        "https://arxiv.org/abs/2412.19437",
+        "https://arxiv.org/abs/2305.13245",
+        "https://aiconceptory.vercel.app/learn/llms/how-llms-are-built/modern-architecture"
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/grpo-deep-dive-critic-free-rl-parallelism-mla-and-reward-design-for-a-reasoning-llm"
+        }
+      ]
+    },
+    {
+      "id": "differentiable-router",
+      "tier": "senior",
+      "question": "A mixture-of-experts router makes hard choices with argmax. How can you train it with gradient descent?",
+      "tests": "Gradient estimators and their trade-offs.",
+      "answer": "**The problem:** argmax is a step. Its gradient is zero almost everywhere, so the router never learns.\n\n| Method | Forward pass | Gradient | Watch out for |\n|---|---|---|---|\n| **Weight by the score** (usual in LLMs) | Top k, multiplied by its softmax weight | Through the weights of the chosen experts | Experts not chosen get no signal |\n| **Straight-through** | Hard choice | As if it were the softmax | Biased; can be unstable |\n| **Gumbel-softmax** | Random sample, soft or hard | Exact for the soft version | Temperature must be lowered with care |\n| **REINFORCE** | Real sample | Unbiased estimate | Very noisy; needs a baseline |\n\n```python\nimport torch\nimport torch.nn.functional as F\n\ndef straight_through(logits):\n    soft = logits.softmax(-1)\n    hard = F.one_hot(soft.argmax(-1), logits.shape[-1]).to(soft.dtype)\n    return hard + soft - soft.detach()                 # value: hard; gradient: soft\n\n# Two fixed experts. Expert 0 is right for negative x, expert 1 for positive x.\ntorch.manual_seed(0)\nx = torch.randn(512, 1)\ntarget = torch.where(x < 0, -1.0, 1.0)\noutputs = torch.tensor([-1.0, 1.0])\nfor name, gate in [(\"hard only\", lambda z: F.one_hot(z.argmax(-1), 2).float() + 0 * z), (\"straight-through\", straight_through),\n                   (\"gumbel\", lambda z: F.gumbel_softmax(z, tau=0.5, hard=True))]:\n    router = torch.nn.Linear(1, 2)\n    torch.nn.init.zeros_(router.weight); torch.nn.init.constant_(router.bias, 0.0)\n    opt = torch.optim.Adam(router.parameters(), 0.05)\n    for _ in range(200):\n        loss = ((gate(router(x)) @ outputs[:, None] - target) ** 2).mean()\n        opt.zero_grad(); loss.backward(); opt.step()\n    right = (outputs[router(x).argmax(-1)][:, None] == target).float().mean()\n    print(f\"{name:17s} routed correctly: {right:.0%}\")\n```\n\nThe hard version stays at about half, because its gradient is zero. The other two reach nearly 100%.\n\n**What I would choose:** for a large language model, the first row. It is simple and stable, and the output changes smoothly with the score. If the final system must call exactly **one** expert, train with straight-through or Gumbel and check the result in hard mode, because soft training can hide a gap.\n\n**In every case add:** some exploration (noise in the scores), a balance term, and a watch on how many tokens each expert gets.\n\n**Avoid a very steep softmax.** It looks like a smooth argmax, but its gradient vanishes for the same reason.",
+      "followUps": [
+        "Why does weighting by the score work without a special trick?",
+        "How would you lower the Gumbel temperature?",
+        "When is REINFORCE worth its noise?"
+      ],
+      "mistakes": [
+        "Using a very steep softmax and expecting useful gradients.",
+        "Evaluating in soft mode and deploying in hard mode."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1611.01144",
+        "https://arxiv.org/abs/1308.3432",
+        "https://arxiv.org/abs/2101.03961",
+        "https://aiconceptory.vercel.app/learn/llms/how-llms-are-built/modern-architecture"
+      ],
+      "reported": [
+        {
+          "company": "Citadel",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/make-a-hard-moe-router-differentiable"
+        }
+      ]
+    },
+    {
+      "id": "moe-training-design",
+      "tier": "senior",
+      "question": "Design the training of a bilingual mixture-of-experts model on about 1 trillion tokens with 256 A100 GPUs. What are your main choices and risks?",
+      "tests": "Sizing, placement, balance and failure handling in one design.",
+      "answer": "**Size it first.** An A100 does about 312 trillion operations a second at 16 bits. At 40% real speed, 256 of them give about 3.2 × 10¹⁶.\n\nA model with 13 billion **active** parameters needs 6 × 13 × 10⁹ × 10¹² ≈ 7.8 × 10²² operations. That is about **28 days**. If we have two weeks, the active size must be about half.\n\n**Model:** 32 layers, 8 to 16 experts, 2 used, grouped-query attention. Start near a published design, because routing is the part most likely to surprise us.\n\n**Placement:**\n- Copies of the data across groups of GPUs (data parallel).\n- Experts spread over the GPUs *within* a group, so that token traffic stays on the fast links inside one machine.\n- Weights and optimiser states split across GPUs. At about 16 bytes per parameter, 47 billion parameters need about 750 GB, which is far below the 20 TB available. The rest goes to activations.\n\n**Routing:** a mild balance loss, capacity factor 1.25 in training and more in evaluation. Log dropped tokens per layer **and per language**.\n\n**Bilingual data:** remove copies, choose the share of each language on purpose, and check that the tokeniser treats both fairly. Mix both languages in every batch. Otherwise the load jumps from step to step.\n\n**Risks and responses:**\n\n| Risk | First sign | Response |\n|---|---|---|\n| Router collapse | A few experts above 2 times the average | Raise the balance term; restart from a checkpoint |\n| Slow GPU | Step time rises | Replace the machine automatically |\n| Loss jumps | Gradient size | Clip, skip the batch, inspect the data |\n| Weak second language | Its own test loss | Change the mixture early |\n\n**Before the big run:** the full recipe at 1% of the size, then a test with real traffic between machines.\n\n**With 1,024 GPUs:** do not expect four times the speed. Traffic between machines grows, so keep each expert group inside one machine and add more copies.\n\n**I would also ask** whether a dense model of 13 billion is good enough. It is simpler, and this budget is small for a first mixture of experts.",
+      "followUps": [
+        "How would you change the design for two weeks?",
+        "Why keep expert traffic inside one machine?",
+        "What do you log on every step?"
+      ],
+      "mistakes": [
+        "Choosing expert counts before checking the budget.",
+        "Using total instead of active parameters for compute."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2101.03961",
+        "https://arxiv.org/abs/2401.04088",
+        "https://arxiv.org/abs/2412.19437",
+        "https://aiconceptory.vercel.app/learn/llms/how-llms-are-built/modern-architecture"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-scalable-moe-pretraining-pipeline"
+        }
+      ]
+    },
+    {
+      "id": "choose-an-architecture",
+      "tier": "senior",
+      "question": "You must pick an open model to read long contracts for 200 users at once on four 80 GB GPUs. How do architecture details drive your choice?",
+      "tests": "Turning a model's settings file into a capacity estimate.",
+      "answer": "**Clarify:** contract length, how many of the 200 are active in the same second, waiting time allowed, and languages. Assume 30,000 tokens per contract and 40 requests running at once.\n\n**Read three things in each model's settings:** key-value heads, layers and head size (cache), total parameters (weights), and how the context limit was reached.\n\n**Calculate, at 16 bits, with 320 GB in total:**\n\n| | Dense, 8 billion, 8 KV heads | Dense, 70 billion, 8 KV heads | Mixtral-size mixture |\n|---|---|---|---|\n| Weights | 16 GB | 141 GB | 93 GB |\n| Cache per request (30,000 tokens) | 3.9 GB | 9.8 GB | 3.9 GB |\n| Cache for 40 requests | 157 GB | 393 GB | 157 GB |\n| Total | 173 GB | 534 GB | 250 GB |\n\n**What this says:**\n- The 70-billion model does **not** fit at 16 bits. The cache is the reason, not only the weights. With 4-bit weights (about 40 GB) and an 8-bit cache (about 197 GB) it could fit, with quality to check.\n- The mixture fits, and does only 13 billion parameters' worth of work per token. With 40 requests its experts stay busy.\n- An older model with 32 key-value heads would need four times the cache of the first column, and would be out.\n\n**Then check what the numbers cannot tell:**\n1. **Real long-text quality.** Test on our contracts, with clauses at the start, middle and end. A stretched limit may be weak near its end.\n2. **Reading time.** 30,000 tokens must be read before the first word appears. Reuse the cache when several questions concern the same contract. This may be the largest saving.\n3. **Whether whole contracts are needed.** Retrieval of the right clauses could cut the cache by ten times.\n\n**Decision:** test the 8-billion model and the mixture on 100 labelled questions. Take the smaller one unless the difference matters to the lawyers. Leave 10 to 20% of the memory free for peaks.",
+      "followUps": [
+        "How does prefix caching change the estimate?",
+        "What if contracts reach 120,000 tokens?",
+        "Why might the mixture be slower at low traffic?"
+      ],
+      "mistakes": [
+        "Comparing only the size of the weights.",
+        "Trusting the context limit in the model card."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2401.04088",
+        "https://arxiv.org/abs/2309.00071",
+        "https://arxiv.org/abs/2407.21783",
+        "https://aiconceptory.vercel.app/learn/llms/how-llms-are-built/modern-architecture"
+      ],
+      "reported": []
+    }
+  ]
+}

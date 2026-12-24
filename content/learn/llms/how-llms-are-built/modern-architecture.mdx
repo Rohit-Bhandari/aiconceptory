@@ -3,10 +3,167 @@ title: "Modern architecture: GQA, RoPE, long context, MoE"
 description: "Explain the architecture choices that separate modern LLMs from the original Transformer."
 id: "8-modern-architecture"
 number: "8.3"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 13
+minutes: 28
 difficulty: advanced
 topics: ["Grouped-query and multi-query attention","RoPE and scaling it for long context","Mixture-of-Experts","Trade-offs of each choice"]
 ---
+
+A 2017 Transformer and a 2026 LLM are built from the same blocks. What changed are a few parts, and each change removes one bottleneck: **memory** while writing, **length** of the input, or **compute** per token. Interviewers like this topic because every choice has a price. Datadog and Amazon ask candidates to write grouped-query attention, and Mistral AI, Voleon and Citadel ask about mixtures of experts. By the end of this lesson you will be able to:
+
+- explain why modern models share keys and values, and calculate the memory this saves,
+- say why a model fails on text longer than it was trained on, and how to stretch it,
+- explain how a mixture of experts works, what it saves and what it does not.
+
+## Grouped-query and multi-query attention
+
+When a model writes, it adds one token at a time. To avoid repeating work, it **stores the key and value** of every earlier token, in every layer. This store is the **KV cache**, and it grows with every token:
+
+$$
+\text{bytes per token} = 2 \times \text{layers} \times \text{KV heads} \times \text{head size} \times \text{bytes per number}
+$$
+
+For Llama 2 7B that is 512 KB per token. One conversation of 32,768 tokens takes 16 GB, more than the model's own weights. And at each step, the GPU spends most of its time *reading* this memory, not calculating.
+
+**The fix: let several query heads share one key and value head.**
+
+| | Key-value heads | Cache | Quality |
+|---|---|---|---|
+| Multi-head (MHA) | One per query head | Largest | Best |
+| **Grouped-query (GQA)** | One per group of query heads | In between | Close to MHA |
+| Multi-query (MQA) | One for all | Smallest | Often a little lower |
+
+<VideoEmbed id="Y-o545eYjXM" title="From many key-value heads to a few" credit="Jia-Bin Huang" start={582} end={731} />
+
+Real models, from their published settings:
+
+| Model | Query heads | KV heads | Cache for 32,768 tokens |
+|---|---|---|---|
+| Llama 2 7B (2023) | 32 | 32 | 16.0 GB |
+| Llama 3.1 8B (2024) | 32 | 8 | 4.0 GB |
+| Llama 3.1 70B (2024) | 64 | 8 | 10.0 GB |
+| Qwen3 235B (2025) | 64 | 4 | 5.9 GB |
+
+**Multi-head latent attention** (MLA, from DeepSeek) goes another way. It stores one small compressed vector per layer and rebuilds the keys and values of all heads from it. DeepSeek-V3 has 61 layers and needs only 2.1 GB for the same text.
+
+**What GQA does not do:** it does not reduce the number of token pairs. Attention over a long input is still quadratic. Lesson 10.2 covers the full memory calculation.
+
+## RoPE and scaling it for long context
+
+From lesson 7.4: RoPE turns each pair of numbers in a query or key by an angle that grows with the position. Fast pairs encode exact local order. Slow pairs encode rough, long distances.
+
+**Why models fail on longer text.** During training, the slow pairs never finish a full turn. Beyond the training length they reach angles that the model has never seen, and attention goes wrong.
+
+The notebook shows it on a real model. Pythia-160M was trained on 2,048 tokens. We let it read 6,144 tokens of a novel and measured its loss (lower is better):
+
+| Tokens | 0 to 1,024 | 2,048 to 3,072 | 3,072 to 4,096 | 4,096 to 6,144 |
+|---|---|---|---|---|
+| As trained | 3.77 | 3.00 | **7.30** | **7.73** |
+| Interpolation | 5.14 | 4.97 | 4.55 | 4.50 |
+| NTK-aware | 3.98 | 2.44 | 2.99 | 2.98 |
+| YaRN | 3.87 | 2.49 | 3.04 | 3.08 |
+
+It copes a little past its limit and then collapses. The three repairs only change the **turning speeds**. No weight was trained:
+
+- **Interpolation** slows every pair equally. The collapse is gone, but so is some sense of local word order. It needs a short fine-tune.
+- **NTK-aware scaling** raises the base number of RoPE, so slow pairs change a lot and fast pairs hardly at all.
+- **YaRN** leaves fast pairs alone, slows down the slow ones fully, and blends in between.
+
+This three-minute clip compares them:
+
+<VideoEmbed id="Mr4to-DKIfA" title="Three ways to stretch RoPE" credit="Multi-Agent Academy" start={36} end={176} />
+
+DeepSeek-V3 and gpt-oss list YaRN in their settings, both stretched from 4,096 tokens. Llama 3.1 uses a similar method of its own to go from 8,192 to 131,072.
+
+**A long limit is not the same as good use of it.** After stretching, models are usually trained further on long documents. Test with your own long texts: find one fact, combine several facts, summarise. A model can accept 128,000 tokens and still miss what is in the middle (lesson 11.5).
+
+**Other ways to handle length:**
+- **Sliding-window layers** look only at the last few thousand tokens or fewer. gpt-oss alternates such layers with full ones.
+- **Hybrid models** replace some attention layers with cheaper ones that keep a running summary.
+
+## Mixture-of-Experts
+
+A bigger model is better but slower. A **mixture of experts** (MoE) breaks that link: it has many parameters, but uses only some of them for each token.
+
+It replaces the feed-forward layer with several, called **experts**, and a small **router**:
+
+<Mermaid chart={`flowchart TB
+  T["one token's vector"] --> R["router: a score for each expert"]
+  R -- "0.7" --> E2["expert 2"]
+  R -- "0.3" --> E5["expert 5"]
+  R -. "not used" .-> E1["the other experts"]
+  E2 --> S["add, weighted by the router"]
+  E5 --> S
+  S --> N["to the next layer"]`} />
+
+<VideoEmbed id="sOPDGQjFcuM" title="Experts and the router" credit="Maarten Grootendorst" start={98} end={332} />
+
+| Model | Total parameters | Active per token | Experts used |
+|---|---|---|---|
+| Mixtral 8x7B (2023) | 47 billion | 13 billion | 2 of 8 |
+| DeepSeek-V3 (2024) | 671 billion | 37 billion | 8 of 256, plus 1 always on |
+
+**"Experts" are rarely specialists in medicine or law.** In our small model they split the work by characters: one takes capitals, another punctuation. In Mixtral, the choice follows grammar more than subject. OLMoE, with 64 smaller experts per layer, does show some that prefer certain subjects.
+
+**The hard part is balance.** An expert that gets more tokens early improves faster and then gets even more. Try it:
+
+<MoeRouter />
+
+Three tools keep it in order:
+
+- **A balance term in the loss** that rewards an even spread.
+- **A capacity limit** for each expert. Tokens beyond it are dropped and skip the layer.
+- **A small correction to each router score,** raised for quiet experts and lowered for busy ones. DeepSeek-V3 does this and drops no tokens.
+
+**Many small experts beat a few big ones.** The notebook trains three small models that do about the same work per token. The average loss over three runs:
+
+| Feed-forward layer | Loss |
+|---|---|
+| One normal layer | 1.86 |
+| 8 big experts, 1 used | 1.90 |
+| 8 half-size experts, 2 used | **1.81** |
+
+The version with big experts has three times the parameters of the normal model and was still worse, because each expert sees only a small share of the text. This is a tiny test, but larger studies point the same way.
+
+## Trade-offs of each choice
+
+| Choice | You save | You pay |
+|---|---|---|
+| GQA | Cache memory, and time per written token | A little quality |
+| MLA | Even more cache memory | A more complex layer |
+| Stretched RoPE | Training from scratch for longer text | Some quality, and long-text fine-tuning |
+| Sliding window | Compute and cache on long text | Direct access to distant tokens |
+| MoE | Compute per token | Memory for all experts, traffic between GPUs, harder training |
+
+**MoE saves compute, not memory.** Mixtral needs about 93 GB at 16 bits, because the next token may need any expert. So it suits big servers with many users, and it is awkward on one small GPU.
+
+**Two quieter changes** are in nearly every modern model: **RMSNorm**, a simpler and cheaper layer normalisation, and **SwiGLU**, a feed-forward layer in which one part of the signal controls how much of the other passes.
+
+**How to talk about this in an interview:** name the bottleneck, then the choice that removes it, then its price. "We are limited by cache memory, so I would use GQA with 8 groups, and I would check quality on our own tasks."
+
+## Notebook
+
+It takes about 5 minutes on a CPU:
+
+- Cache memory of six real models, from their settings.
+- Grouped-query attention written from scratch, with a cache, checked against PyTorch.
+- The long-text test above, with all three repairs.
+- A mixture-of-experts layer, trained against a normal layer.
+- What the experts learned, and what a capacity limit drops.
+
+<OpenInColab notebook="notebooks/how-llms-are-built/modern-architecture.ipynb" />
+
+### Common mistakes
+
+- Saying that GQA makes attention linear. It shrinks the cache, not the number of pairs.
+- Storing the repeated keys and values in the cache, which loses the whole saving.
+- Believing a model's context limit without testing it on long text.
+- Judging a mixture of experts by its total size, or its memory by its active size.
+- Describing experts as human-style specialists. Most follow tokens and grammar.
+- Forgetting that an unbalanced router wastes both training and GPUs.
+
+## Interview questions
+
+<InterviewQA lesson="8-modern-architecture" />
