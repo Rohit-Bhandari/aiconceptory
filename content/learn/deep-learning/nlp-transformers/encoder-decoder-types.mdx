@@ -3,10 +3,119 @@ title: "Encoder vs decoder vs encoder-decoder"
 description: "Choose between BERT-style, GPT-style and T5-style models for a task."
 id: "7-encoder-decoder-types"
 number: "7.5"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 11
+minutes: 22
 difficulty: intermediate
 topics: ["Encoder-only models like BERT","Decoder-only models like GPT","Encoder-decoder models like T5","How to choose"]
 ---
+
+BERT, GPT and T5 are built from the same blocks (lesson 7.4). What makes them different is **what each token may look at** and **what the model is trained to predict**. Those two choices decide what each is good at. TikTok asked candidates to compare GPT with BERT, Roblox to compare encoder-decoder with decoder-only models, and Google to explain perplexity. By the end of this lesson you will be able to:
+
+- explain the three families by their masks and training tasks,
+- say why BERT cannot write and GPT cannot fill a gap,
+- choose a family for a task, with reasons about cost as well as quality.
+
+Start with the picture. Switch between the families:
+
+<ModelFamilies />
+
+Bai Li walks through the three types and what each is used for:
+
+<VideoEmbed id="wOcbALDw0bU" title="Encoder-only, encoder-decoder and decoder-only models" credit="Efficient NLP" start={42} end={440} />
+
+## Encoder-only models like BERT
+
+An encoder reads the whole text at once, and every token sees every other token. The output is **one vector per token**, each informed by the full sentence.
+
+**Training: fill in the blanks.** BERT (2018) hides some tokens and predicts them from both sides. This is **masked language modelling**. The recipe: pick 15% of the tokens. Of those, replace 80% with `[MASK]`, 10% with a random token, and leave 10% unchanged. The loss counts only the picked tokens.
+
+**Use: add a small head and fine-tune.** One vector goes to a classifier for sentiment or topic. One vector per token goes to a tagger for names and dates. An averaged vector, after more training, becomes a sentence embedding.
+
+**Limit: it does not write.** It learned to fill gaps when both sides are known. When you write, the right side does not exist yet.
+
+Encoders are not old news. They are small, answer in a single pass, and run most of the world's classifiers, search embeddings and rerankers. ModernBERT (2024) updates the design with RoPE and 8,192 tokens of context.
+
+## Decoder-only models like GPT
+
+A decoder uses a causal mask: each token sees only itself and what came before.
+
+**Training: predict the next token.** Every position in every text is a training example, with no labels and no special design. The product of the predictions gives the probability of a whole text, so the model can both write and score text.
+
+**Use: prompting.** Classification, translation and coding all become "continue this text". GPT-3 (2020) showed that a large enough model can do new tasks from a few examples in the prompt.
+
+**Limit: it cannot look ahead.** See what that costs when there is a gap to fill:
+
+<FillBlank />
+
+In the notebook, on 600 blanks from Wikipedia sentences, BERT gets **60.7%** right with the whole sentence, and GPT-2 gets **28.8%** with the left side only. The words on the right are worth a lot. But hide them from BERT too, and it falls to **8.3%**, far below GPT-2: it was never trained to continue a text that stops in the middle. Each model is good at the situation it was trained for.
+
+Do not conclude that decoders "do not understand". The **last** token of a prompt has seen everything before it. That is why you put the question after the document, and why a large decoder can classify very well.
+
+## Encoder-decoder models like T5
+
+An encoder-decoder has both stacks. The encoder reads the input with full attention. The decoder writes the output step by step and looks at the encoder's result through **cross-attention**.
+
+**Training: rebuild missing spans.** T5 (2019) removes short spans from a text, marks each gap, and learns to write the missing words. It treats every task as text in, text out: "translate English to German: ..." is just another input.
+
+**Use: turning one sequence into another.** Translation, summarising in a fixed style, and speech to text: Whisper encodes sound and decodes words.
+
+**Limit: long, changing conversations.** Add one message and the encoder must read everything again. A decoder-only model keeps its cache and only processes the new part.
+
+Karpathy explains why the original Transformer had an encoder and a decoder, and why GPT needs only one of them:
+
+<VideoEmbed id="kCc8FmEb1nY" title="Let's build GPT: encoder, decoder and cross-attention" credit="Andrej Karpathy" start={6150} end={6378} />
+
+### Why did decoder-only win for chat models?
+
+- The training task is simple and uses every token of any text.
+- One interface, the prompt, covers every task.
+- Products need generated text.
+- Serving is simpler: one stack, one cache, reusable prompts.
+
+It is not because decoders are better at everything. Wang and colleagues (2022) compared the designs at the same size. Decoder-only models did best with no fine-tuning; after fine-tuning on many tasks, encoder-decoders did better.
+
+## How to choose
+
+| | Encoder-only | Decoder-only | Encoder-decoder |
+|---|---|---|---|
+| Best at | Labels, tags, embeddings, reranking | Open-ended text, chat, many tasks | Fixed input → output tasks |
+| Needs | Some labelled data | A good prompt | Paired examples |
+| Cost per request | Lowest: one pass | Highest: one pass per new token | In between |
+| Examples | BERT, ModernBERT | GPT, Llama, Qwen | T5, BART, Whisper |
+
+Ask in this order:
+
+1. **What comes out?** A label or a vector points to an encoder. Free text points to a decoder.
+2. **How many labels do you have?** With a few hundred or more, fine-tune an encoder. With none, prompt an LLM.
+3. **How much traffic, and how fast?** At millions of requests a day, a small encoder can be hundreds of times cheaper than an LLM.
+4. **How often does the task change?** If the categories change every week, prompting saves you from retraining.
+
+Often the best answer is **both**: an LLM labels the data and handles the rare cases, and a small encoder does the daily work.
+
+## Notebook
+
+It runs in about 4 minutes on a CPU:
+
+- A test that shows who can see whom in BERT, GPT-2 and T5.
+- BERT's masking recipe written by hand.
+- The 600-blank comparison above.
+- T5's span-filling loss, and translation with the same model.
+- Frozen features for movie-review sentiment: BERT 85.0%, T5-small's encoder 83.9%, GPT-2 82.9%, each averaging all token vectors.
+- The time for one BERT pass (about 70 ms on a laptop CPU) against GPT-2 writing 60 tokens (about 1.7 seconds).
+
+<OpenInColab notebook="notebooks/nlp-transformers/encoder-decoder-types.ipynb" />
+
+### Common mistakes
+
+- Choosing an LLM for a fixed classification task at high volume without checking what an encoder would cost.
+- Saying "GPT cannot understand context". It sees all *earlier* context; the last token has seen everything.
+- Saying the 80/10/10 rule applies to all tokens. It applies to the 15% that were picked.
+- Using BERT's raw `[CLS]` vector as a sentence embedding. It needs fine-tuning first (lesson 7.6).
+- Taking the *first* token's vector from a decoder. It has seen nothing but itself; use the last one, or an average.
+- Comparing perplexity between models with different tokenisers.
+
+## Interview questions
+
+<InterviewQA lesson="7-encoder-decoder-types" />

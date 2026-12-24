@@ -3,10 +3,124 @@ title: "Classic NLP tasks with transformers"
 description: "Fine-tune a transformer for classification, NER and extraction."
 id: "7-classic-nlp-tasks"
 number: "7.7"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 26
 difficulty: intermediate
 topics: ["Text classification","Named entity recognition","Information extraction","Multilingual and cross-lingual models"]
 ---
+
+Before chat, there was sorting messages, finding names and pulling data out of documents. These tasks still run most NLP in production, and they are where a small fine-tuned transformer often beats a large model on cost, speed and control. eBay asks candidates to design entity recognition for product listings, Meta to build a harmful-text classifier, and Amazon to explain how they would evaluate one. By the end of this lesson you will be able to:
+
+- fine-tune a transformer for classification, and know when TF-IDF is enough,
+- train an entity tagger, with labels aligned to subwords,
+- score it on whole entities, not single words,
+- use an English-trained model in another language, and know what is lost.
+
+One dataset runs through the lesson: **MASSIVE**, real commands to a voice assistant in 51 languages. Each has an **intent** (what the person wants, 60 types) and **slots** (the details):
+
+> wake me up at `[time: six thirty]` `[date: tomorrow]` → intent `alarm_set`
+
+## Text classification
+
+One text in, one label out: topic, sentiment, intent, spam.
+
+**Start with a baseline.** TF-IDF counts words and gives rare ones more weight; a linear classifier does the rest. It trains in seconds and tells you how hard the task is.
+
+**Then fine-tune.** Take a pretrained encoder, add one linear layer on top of its pooled output, and train both on your labels for a few epochs. Use a **small learning rate** (1e-5 to 1e-4), because the pretrained layers already know the language. The new layer starts from random numbers, so it can learn faster.
+
+| Model, on English commands | Accuracy | Macro F1 |
+|---|---|---|
+| TF-IDF + linear classifier | 79.8% | 0.756 |
+| Fine-tuned multilingual MiniLM | 84.6% | 0.753 |
+
+Both trained on the same 5,000 commands. The transformer gets 5 points more accuracy, but look at the last column. **Macro F1** averages the score of every class equally, so rare intents count as much as common ones, and there the two are level. With 60 intents, some have only a handful of examples, and a bigger model does not fix that. More examples of the rare intents would.
+
+The baseline is strong because intents have clear signal words ("alarm", "play"). The gap becomes huge in a new language, as you will see below.
+
+## Named entity recognition
+
+Here the model labels **every word**. An entity can span several words, so we mark where each begins and continues. This is the **BIO** scheme:
+
+| Sarah | Connor | joined | Tata | Motors | in | Delhi |
+|---|---|---|---|---|---|---|
+| B-PER | I-PER | O | B-ORG | I-ORG | O | B-LOC |
+
+`B-` begins an entity, `I-` continues it, `O` is outside. A linear layer on each token's vector predicts the tag.
+
+**The subword problem.** Labels belong to words, but the model sees tokens: *Siddharth* may become `sid`, `##dha`, `##rth`. The usual fix is to give the word's label to its **first** token and −100 to the rest, which tells the loss to ignore them. The same goes for special tokens and padding. Hugging Face shows it step by step:
+
+<VideoEmbed id="iY2AZYdZAr0" title="Data processing for token classification" credit="Hugging Face" start={60} end={193} />
+
+**Score whole entities.** Most words are `O`, so accuracy by word looks good even for a useless model. An entity counts as right only if its **type, start and end** all match. See how much one wrong word costs:
+
+<NerScorer />
+
+On the MASSIVE test set, the tagger gets 91.8% of the words right, but its entity F1 is **0.725**. A model that always answers `O` gets 77.9% of the words right and finds nothing.
+
+**Look at the kind of error.** Of the mistakes on true entities, 46% had the wrong boundary, 36% were missed and 19% had the wrong type. Each needs a different fix: more examples, clearer definitions, or better boundary rules.
+
+## Information extraction
+
+Put the two together and free text becomes data:
+
+```
+"book a train ticket from delhi to agra on friday"
+→ {"intent": "transport_ticket", "transport_type": ["train"], "place_name": ["delhi", "agra"], "date": ["friday"]}
+```
+
+The record has two places, but not which one is the start. That needs a **role** on top of the type. Full extraction usually adds two more steps:
+
+- **Normalise:** "friday" → a date; "six thirty" → 06:30.
+- **Link:** which Delhi, which customer, which product?
+
+**Tagger or LLM?** An LLM with a fixed output format needs no training data, copes with many layouts and can connect fields. But it can **invent** values. A tagger cannot, because it only marks words that are there. If you use an LLM:
+
+- allow "missing" as an answer;
+- ask for the exact quote behind each value, and check in code that it appears in the text;
+- check types and totals.
+
+## Multilingual and cross-lingual models
+
+Multilingual encoders such as **XLM-R** and multilingual MiniLM are pretrained on dozens of languages with one shared vocabulary. Sentences with the same meaning end up close together, whatever the language. So you can train on English and use the model on Hindi. This is **zero-shot cross-lingual transfer**.
+
+| On Hindi commands | Intent accuracy | Slot F1 |
+|---|---|---|
+| TF-IDF trained on English | 9.0% | not tested |
+| Transformer trained on English only | 72.5% | 0.478 |
+| + 500 labelled Hindi examples | 77.3% | 0.545 |
+
+What this shows:
+
+- **Classification transfers well.** TF-IDF collapses, because it has never seen a Hindi word.
+- **Tagging transfers less well.** It depends on word order and on where words begin and end, and those change between languages.
+- **500 real examples help both,** in under two minutes of training, and English stays as good as before. They are often the best use of a labelling budget.
+
+Test on text that people really write. Much everyday Hindi is typed in Latin letters or mixed with English, and a clean test set will not show that weakness.
+
+## Notebook
+
+It takes about 12 minutes on a CPU, or 2 on a GPU:
+
+- The TF-IDF baseline and the fine-tuned intent classifier.
+- Label alignment, a slot tagger, and entity F1 written by hand and checked against `seqeval`.
+- The error breakdown.
+- A function that turns a sentence, in English or Hindi, into structured data.
+- Hindi with no Hindi training, then with 500 examples.
+
+<OpenInColab notebook="notebooks/nlp-transformers/classic-nlp-tasks.ipynb" />
+
+### Common mistakes
+
+- Skipping the TF-IDF baseline.
+- A learning rate that is too high, which wipes out what the model learned in pretraining.
+- Reporting word accuracy for entity recognition.
+- Labels shifted by one because `[CLS]` was forgotten, or 0 used instead of −100, which means `O`.
+- Repeating `B-` on every piece of a split word, so one name becomes three.
+- Testing a multilingual model only on text translated from English.
+- Near-duplicate texts in both training and test data.
+
+## Interview questions
+
+<InterviewQA lesson="7-classic-nlp-tasks" />

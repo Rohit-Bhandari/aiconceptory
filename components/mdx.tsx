@@ -54,6 +54,10 @@ import { AttentionStepper } from '@/components/lesson/AttentionStepper';
 import { AttentionHeads } from '@/components/lesson/AttentionHeads';
 import { PositionExplorer } from '@/components/lesson/PositionExplorer';
 import { TransformerCalculator } from '@/components/lesson/TransformerCalculator';
+import { ModelFamilies } from '@/components/lesson/ModelFamilies';
+import { FillBlank } from '@/components/lesson/FillBlank';
+import { RerankExplorer } from '@/components/lesson/RerankExplorer';
+import { NerScorer } from '@/components/lesson/NerScorer';
 import type { MDXComponents } from 'mdx/types';
 
 export function getMDXComponents(components?: MDXComponents) {
@@ -114,6 +118,10 @@ export function getMDXComponents(components?: MDXComponents) {
     AttentionHeads,
     PositionExplorer,
     TransformerCalculator,
+    ModelFamilies,
+    FillBlank,
+    RerankExplorer,
+    NerScorer,
     ...components,
   } satisfies MDXComponents;
 }

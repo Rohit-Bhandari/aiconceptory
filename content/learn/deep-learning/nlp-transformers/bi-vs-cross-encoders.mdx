@@ -3,10 +3,134 @@ title: "Bi-encoders vs cross-encoders"
 description: "Explain when to use a bi-encoder, a cross-encoder or both."
 id: "7-bi-vs-cross-encoders"
 number: "7.6"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 10
+minutes: 24
 difficulty: intermediate
 topics: ["Sentence embeddings with SBERT","Bi-encoder speed vs cross-encoder accuracy","Retrieve then rerank","Latency trade-offs"]
 ---
+
+Search has two jobs: look through millions of texts quickly, and put the best one first. No single model does both well. A **bi-encoder** is fast enough for the first job, a **cross-encoder** is accurate enough for the second, and most modern search and RAG systems use one after the other. Raiffeisenbank and ByteDance ask for exactly this comparison, and Mercor gives candidates 75 minutes to improve a search engine's recall and reranking. By the end of this lesson you will be able to:
+
+- explain how sentence embeddings are made, and why raw BERT vectors do not work,
+- say why a cross-encoder is more accurate, and why it cannot search,
+- build a retrieve-then-rerank pipeline and choose its settings from measurements.
+
+## Sentence embeddings with SBERT
+
+Lesson 7.2 ended with one vector per **token**. For search we want one vector per **text**, such that similar meanings are close together.
+
+Averaging raw BERT vectors gives poor results. BERT was trained to fill in blanks, and nothing in that task asks for "similar sentences, close vectors". In the Sentence-BERT paper (2019), plain averaged GloVe word vectors beat raw BERT on sentence similarity.
+
+**Sentence-BERT** fixes this with more training:
+
+1. Run two texts through **the same** BERT, separately.
+2. **Average** the token vectors of each, leaving out padding.
+3. Train on pairs so that related texts get close vectors and unrelated ones do not. Today this is usually the contrastive loss from lesson 6.4: each question's own answer is the positive, and the other answers in the batch are the negatives.
+
+The result is a **bi-encoder**: two texts, encoded separately, compared by a dot product.
+
+## Bi-encoder speed vs cross-encoder accuracy
+
+<Mermaid chart={`flowchart TB
+  subgraph BI["Bi-encoder"]
+    Q1["question"] --> E1["encoder"] --> V1["vector"]
+    D1["text"] --> E2["same encoder"] --> V2["vector<br/>(stored in advance)"]
+    V1 --> S1["dot product"]
+    V2 --> S1
+  end
+  subgraph CE["Cross-encoder"]
+    QD["question + text together"] --> E3["encoder"] --> S2["one score"]
+  end`} />
+
+A **bi-encoder** must squeeze each text into one vector *before* it knows the question. The benefit: text vectors are computed once and stored. A query needs one short pass and a vector search.
+
+A **cross-encoder** reads `[CLS] question [SEP] text [SEP]` in one go. Every word of the question can attend to every word of the text, in every layer. It gives one score, and nothing can be stored: a new question means a new pass for every text.
+
+Real scores from the notebook, for "How many people live in Berlin?":
+
+| Text | Bi-encoder | Cross-encoder |
+|---|---|---|
+| Berlin is home to about 3.8 million residents. | 0.83 | **8.5** |
+| How many people live in Munich? | **0.79** | −3.8 |
+| Many people move to Berlin for its music and art. | 0.70 | 0.7 |
+
+The bi-encoder likes the Munich *question* almost as much as the answer, because the two questions look alike. The cross-encoder sees that it answers nothing. (The scales are different: compare the order, not the numbers.)
+
+This short clip explains the trade-off with simple pictures:
+
+<VideoEmbed id="8pcDKi5g-1Q" title="Bi-encoders and cross-encoders compared" credit="AdvSkill Learning" start={81} end={262} />
+
+## Retrieve then rerank
+
+Use each model where it is strong:
+
+1. **Retrieve.** A bi-encoder, keyword search, or both, picks 20 to 100 candidates from the whole collection. Its job is **recall**: do not lose the answer.
+2. **Rerank.** A cross-encoder scores only those candidates and re-sorts them. Its job is **precision**: put the best first.
+
+Try it on real data. Pick a claim, change how many candidates are reranked, and see what it would cost:
+
+<RerankExplorer />
+
+**The rule to remember: a reranker cannot find what retrieval missed.** If the answer is not among the candidates, no reranker can help. So measure **recall@k** for the first stage and **nDCG@10** for the final order (lesson 2.5).
+
+The notebook runs the full pipeline on SciFact, 300 scientific claims against 5,183 abstracts:
+
+| Method | nDCG@10 | Recall@50 |
+|---|---|---|
+| Keywords only (BM25) | 0.660 | 0.870 |
+| Bi-encoder | 0.648 | 0.889 |
+| Bi-encoder, top 5 reranked | 0.685 | 0.889 |
+| Bi-encoder, top 50 reranked | 0.685 | 0.889 |
+| BM25 and bi-encoder merged | 0.689 | 0.944 |
+
+Three honest lessons from this table:
+
+- **Keywords are a strong baseline.** The small bi-encoder does not beat BM25 here, because scientific claims repeat exact terms.
+- **More candidates did not help.** Reranking 5 gave all of the gain. Plot this curve on your own data before you pay for 50.
+- **Merging two rankings was as good as reranking, and almost free.** Reciprocal rank fusion adds 1 / (60 + position) from each list. Each method finds about 25 answers that the other misses. Lesson 13.1 returns to it.
+
+A second test on the same data, with latency and index size:
+
+<VideoEmbed id="tA85v3aGBIU" title="Benchmark: bi-encoder against cross-encoder on SciFact" credit="Abid Saudagar" start={332} end={480} />
+
+## Latency trade-offs
+
+**The reranker's time ≈ candidates × time per pair.** Longer texts cost more per pair. To make it faster:
+
+- rerank fewer candidates: find the point where quality stops rising;
+- shorten the texts, or split them into chunks;
+- use a GPU with large batches of similar length;
+- use a smaller cross-encoder;
+- set a time limit, and return the first stage's order if it is exceeded.
+
+**In between the two designs is late interaction** (ColBERT, 2020). It stores one vector per *token* and matches each question token with its best text token. It is more accurate than one vector and faster than a cross-encoder, but the index is many times larger.
+
+**You can also teach the fast model.** Score pairs with the cross-encoder and train the bi-encoder to copy the gaps between scores. This raises first-stage quality with no extra cost per query.
+
+## Notebook
+
+It takes about 5 minutes on a CPU, or 1 on a GPU. On a CPU it reranks only 60 of the 300 claims, so those scores differ from the table above:
+
+- Pairs scored by both models, including the examples above.
+- BM25 in 15 lines, and the metrics written by hand.
+- A bi-encoder index, then reranking at six depths.
+- The cost of a cross-encoder over a million texts.
+- Reciprocal rank fusion.
+
+<OpenInColab notebook="notebooks/nlp-transformers/bi-vs-cross-encoders.ipynb" />
+
+### Common mistakes
+
+- Using raw BERT vectors for search.
+- Trying to index cross-encoder scores. They depend on the question, so there is nothing to store.
+- Adding a reranker when the real problem is recall.
+- Fixing the number of candidates at 100 without looking at the curve.
+- Comparing cosine similarities with cross-encoder scores, or reading either as a probability.
+- Skipping BM25. It is the baseline your neural search has to beat.
+- Letting texts be cut off at the model's limit without noticing.
+
+## Interview questions
+
+<InterviewQA lesson="7-bi-vs-cross-encoders" />

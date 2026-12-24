@@ -1,0 +1,353 @@
+{
+  "lesson": "7-bi-vs-cross-encoders",
+  "researched": "2026-12-24",
+  "questions": [
+    {
+      "id": "bi-vs-cross",
+      "tier": "must",
+      "question": "What is the difference between a bi-encoder and a cross-encoder, and when do you use each?",
+      "tests": "The core trade-off in neural search.",
+      "answer": "**Bi-encoder:** encode the query and the text **separately** into vectors, and compare them with a dot product or cosine.\n**Cross-encoder:** put both into **one input**, `[CLS] query [SEP] text [SEP]`, and output one relevance score.\n\n| | Bi-encoder | Cross-encoder |\n|---|---|---|\n| Query and text meet | Only in the final dot product | In every attention layer |\n| Text vectors computed in advance | Yes | No: the score depends on the query |\n| Cost per query, N texts | One short pass + a vector search | N full passes |\n| Quality | Good | Usually better at the top of the list |\n| Output | Reusable vectors | One score; nothing to store |\n| Role | Search millions | Re-sort the best 20 to 100 |\n\n**Why the cross-encoder is more accurate.** A bi-encoder must squeeze a text into one vector *before* knowing the question. A cross-encoder can line up \"after 30 days\" in the question with \"within 30 days\" in the text and see that they differ.\n\n**Why you cannot search with it.** At 0.5 ms per pair on a GPU, one million texts take over 8 minutes for one query.\n\n**When to use which:**\n- Search, clustering, near-duplicate detection → bi-encoder.\n- Reranking, or scoring a small number of pairs → cross-encoder.\n- Usually **both**: retrieve with the first, re-sort with the second.\n- With only a few hundred texts, you can run the cross-encoder on everything.\n\n**Do not compare their scores.** A cosine and a cross-encoder's raw score are on different scales, and neither is a probability unless you calibrate it.",
+      "followUps": [
+        "Why can cross-encoder scores not be computed in advance?",
+        "How long would a cross-encoder take over a million texts?",
+        "Can you compare the two models' scores?"
+      ],
+      "mistakes": [
+        "Saying the cross-encoder produces better embeddings: it produces none.",
+        "Suggesting a cross-encoder for searching a large collection."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1908.10084",
+        "https://arxiv.org/abs/1901.04085",
+        "https://sbert.net/examples/sentence_transformer/applications/retrieve_rerank/README.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders"
+      ],
+      "reported": [
+        {
+          "company": "Raiffeisenbank",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/bi-encoders-vs-cross-encoders-and-the-search-methods-used-in-rag"
+        },
+        {
+          "company": "ByteDance",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/rag-retrieval-bi-encoders-vs-cross-encoders-similarity-metrics-and-ann-vector-search"
+        }
+      ]
+    },
+    {
+      "id": "retrieve-then-rerank",
+      "tier": "must",
+      "question": "Explain the retrieve-then-rerank pipeline. Why two stages, how do you choose the number of candidates, and what can a reranker not fix?",
+      "tests": "Multi-stage search and its limits.",
+      "answer": "**Stage 1, retrieve (aim: recall).** From millions of passages, get 50 to 200 that probably contain the answer. Use vector search, keyword search (BM25), or both merged. It must be cheap per passage.\n\n**Stage 2, rerank (aim: precision).** A cross-encoder scores each candidate with the query and re-sorts them. Keep the top 5 to 10.\n\n**Stage 3, use.** Show them, or pass them to an LLM with sources.\n\n**Why two stages?** The accurate model is too slow for everything, and the fast one is not precise enough at the top. The first removes 99.99% of the collection; the second spends its effort where it matters.\n\n**The rule to remember: a reranker cannot add what retrieval missed.** If recall@50 is 0.80, one query in five is lost before reranking starts. So:\n- answer missing from the candidates → fix retrieval (chunks, hybrid search, query rewriting);\n- answer present but low → rerank;\n- answer at the top but the reply is wrong → fix the prompt or the LLM.\n\n**Choosing k:** plot final quality and latency against k. Quality rises, then flattens. Take the smallest k near the flat part that fits the latency limit.\n\n**Practical details:**\n- Apply **permission filters before or inside stage 1**, never only after the LLM has seen the text.\n- Rerank the same passage text that you will use, and check for truncation at the model's limit.\n- Remove near-duplicates, or the top 5 may be one passage five times.\n- Have a fallback: if the reranker times out, return stage 1's order.\n- Use a score threshold to say \"nothing relevant found\".",
+      "followUps": [
+        "What do you do if recall@50 is only 0.8?",
+        "Where do permission checks belong?",
+        "What happens when the reranker times out?"
+      ],
+      "mistakes": [
+        "Expecting reranking to repair poor recall.",
+        "Filtering by permission only after the LLM has seen the text."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1901.04085",
+        "https://sbert.net/examples/sentence_transformer/applications/retrieve_rerank/README.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders"
+      ],
+      "reported": [
+        {
+          "company": "Databricks",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/retrieve-and-rerank-tables-and-notebooks-for-a-data-aware-coding-agent"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-multi-tenant-enterprise-rag-assistant-hybrid-retrieval-reranking-acls"
+        },
+        {
+          "company": "Helo",
+          "year": 2026,
+          "source": "https://crackml.com/interview-experiences"
+        }
+      ]
+    },
+    {
+      "id": "sentence-bert",
+      "tier": "must",
+      "question": "Why are plain BERT vectors poor for sentence similarity, and how does Sentence-BERT fix it?",
+      "tests": "Pooling and contrastive training for sentence embeddings.",
+      "answer": "**Why raw BERT vectors are poor for similarity.** BERT was trained to fill in masked words, and nothing in that asks for \"similar sentences → close vectors\". Its vectors also crowd into a narrow cone, so even unrelated sentences have a high cosine. In the Sentence-BERT paper (2019), averaging GloVe word vectors beat both BERT's `[CLS]` vector and its averaged output on sentence similarity.\n\n**The other option, running BERT on every pair,** is accurate but does not scale: finding the closest pair among 10,000 sentences needs about 50 million passes. The paper puts that at about 65 hours, against about 5 seconds with SBERT.\n\n**What Sentence-BERT does:**\n1. Two copies of BERT with **shared weights**, one text through each.\n2. **Average** the token vectors into one vector per text.\n3. Train on pairs so that the *vectors* become comparable. The original used natural language inference pairs; today **in-batch negatives** are standard: each question's own answer is the positive, and the other answers in the batch are negatives.\n\n```python\nimport torch\nimport torch.nn.functional as F\n\ndef mean_pool(h, mask):\n    \"\"\"h: (B, T, d) token vectors; mask: (B, T), 1 for real tokens.\"\"\"\n    m = mask[..., None].to(h.dtype)\n    return (h * m).sum(1) / m.sum(1).clamp(min=1)\n\ndef in_batch_loss(q, d, scale=20.0):\n    sims = F.normalize(q, dim=1) @ F.normalize(d, dim=1).T * scale       # (B, B): the right answers are on the diagonal\n    return F.cross_entropy(sims, torch.arange(len(q)))\n\nh = torch.randn(2, 4, 8); mask = torch.tensor([[1, 1, 0, 0], [1, 1, 1, 1]])\nprint(torch.allclose(mean_pool(h, mask)[0], h[0, :2].mean(0)))           # True: padding is left out\n```\n\n**Details that matter:**\n- Leave padding out of the average.\n- Add **hard negatives**: texts that look right but are wrong, for example from BM25. Random ones become too easy.\n- Use the pooling the model was trained with, and its prefixes if it has them (\"query: \", \"passage: \").\n- Watch for false negatives: another text in the batch may also be a correct answer.",
+      "followUps": [
+        "Why leave padding out of the average?",
+        "What are in-batch negatives?",
+        "What makes a good hard negative?"
+      ],
+      "mistakes": [
+        "Using the raw [CLS] vector for search.",
+        "Mixing pooling methods between training and use."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1908.10084",
+        "https://arxiv.org/abs/1909.00512",
+        "https://arxiv.org/abs/2004.04906",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders"
+      ],
+      "reported": []
+    },
+    {
+      "id": "sparse-dense-hybrid",
+      "tier": "must",
+      "question": "Compare keyword (BM25) and vector search. When does each fail, and how do you combine them?",
+      "tests": "Sparse, dense and hybrid retrieval.",
+      "answer": "**Sparse search (BM25)** scores shared words: rare words count more, repeats count less and less, long texts are penalised.\n**Dense search** compares vectors from a bi-encoder, so it matches meaning.\n\n| | BM25 | Dense |\n|---|---|---|\n| Exact names, codes, error numbers | Strong | Weak |\n| Synonyms and paraphrases | Weak | Strong |\n| Another language | No | Yes, with a multilingual model |\n| New domain without training | Reliable | Can drop a lot |\n| Explaining a result | Easy: the matching words | Hard |\n| Cost | CPU, cheap index | Embedding every text, vector index |\n\n**Hybrid:** run both and merge. **Reciprocal rank fusion** needs no score scaling: each text gets Σ 1 / (60 + position) over the lists.\n\n```python\nfrom collections import defaultdict\n\ndef rrf(rankings, k=60):\n    score = defaultdict(float)\n    for ranking in rankings:\n        for position, doc in enumerate(ranking, start=1):\n            score[doc] += 1 / (k + position)\n    return sorted(score, key=score.get, reverse=True)\n\nprint(rrf([[\"a\", \"b\", \"c\"], [\"b\", \"d\", \"a\"]]))      # ['b', 'a', 'd', 'c']\n```\n\nTexts found by both lists rise. The constant 60 stops first place in one list from dominating. RRF throws away how *far* apart the scores were; a weighted sum of normalised scores can do better if you have labelled queries to tune it.\n\n**Where tokenising enters:** BM25 depends on how you split words. \"SKU-4471\", \"C++\" and compound words need care, and Hindi or Chinese need their own rules. Dense models use subwords, so rare codes break into pieces with little meaning.\n\n**My default:** hybrid, then a reranker, then measure recall@k separately for query types (codes, questions, short keywords). The BEIR benchmark (2021) found BM25 hard to beat for many dense models on domains they were not trained on.",
+      "followUps": [
+        "Why does reciprocal rank fusion ignore the scores?",
+        "How does tokenising affect BM25?",
+        "When would you use a weighted sum instead?"
+      ],
+      "mistakes": [
+        "Assuming vectors always beat keywords.",
+        "Adding BM25 scores to cosines without scaling."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2104.08663",
+        "https://arxiv.org/abs/2004.04906",
+        "https://plg.uwaterloo.ca/~gvcormac/cormacksigir09-rrf.pdf",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders"
+      ],
+      "reported": [
+        {
+          "company": "C3 AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/choose-tokenization-and-dense-or-sparse-retrieval"
+        },
+        {
+          "company": "Raiffeisenbank",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/bi-encoders-vs-cross-encoders-and-the-search-methods-used-in-rag"
+        },
+        {
+          "company": "Databricks",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-rag-retrieval-for-data-assets"
+        }
+      ]
+    },
+    {
+      "id": "cosine-map-at-k",
+      "tier": "often",
+      "question": "Without libraries, implement cosine similarity and mean average precision at K, and explain the maths.",
+      "tests": "Clean code for retrieval basics.",
+      "answer": "```python\nimport math\n\ndef cosine(a, b):\n    if len(a) != len(b):\n        raise ValueError(\"vectors must have the same length\")\n    dot = sum(x * y for x, y in zip(a, b))\n    na, nb = math.sqrt(sum(x * x for x in a)), math.sqrt(sum(y * y for y in b))\n    return 0.0 if na == 0 or nb == 0 else dot / (na * nb)          # a zero vector has no direction\n\ndef average_precision_at_k(ranked, relevant, k):\n    relevant, seen = set(relevant), set()\n    if not relevant:\n        return None                                                # nothing to find: leave this query out\n    hits, total = 0, 0.0\n    for i, doc in enumerate(ranked[:k], start=1):\n        if doc in relevant and doc not in seen:\n            seen.add(doc)\n            hits += 1\n            total += hits / i                                      # precision at this position\n    return total / min(len(relevant), k)\n\ndef map_at_k(rankings, relevants, k):\n    scores = [average_precision_at_k(r, rel, k) for r, rel in zip(rankings, relevants)]\n    scores = [s for s in scores if s is not None]\n    return sum(scores) / len(scores) if scores else 0.0\n\nprint(cosine([1, 0], [1, 1]))                                      # 0.7071...\nprint(average_precision_at_k([\"a\", \"x\", \"b\"], [\"a\", \"b\"], 3))      # (1/1 + 2/3) / 2 = 0.8333...\nprint(map_at_k([[\"a\", \"x\", \"b\"], [\"x\", \"y\"]], [[\"a\", \"b\"], [\"z\"]], 3))   # 0.4166...\n```\n\n**Explain as you write:**\n- **Average precision** adds the precision at each position that holds a right answer. A right answer at position 1 adds 1; the same answer at position 3, with one hit before it, adds 2/3. So early hits count more.\n- **Divide by min(number relevant, k).** Dividing by the number of hits found would reward finding one answer and stopping.\n- **MAP** is the mean over queries, so each query counts the same.\n\n**Edge cases to mention:** no relevant documents, duplicates in the ranking, fewer than k results, zero vectors.\n\n**In production** you would use matrices: normalise all vectors once, then one matrix product gives every cosine.\n\n**When to choose another metric:** MAP uses yes/no relevance. With graded relevance use nDCG; with one right answer use MRR.",
+      "followUps": [
+        "Why divide by min(relevant, K)?",
+        "How do you treat a query with no relevant documents?",
+        "When is nDCG a better choice?"
+      ],
+      "mistakes": [
+        "Dividing by the number of hits found.",
+        "Crashing on a zero vector."
+      ],
+      "sources": [
+        "https://en.wikipedia.org/wiki/Evaluation_measures_(information_retrieval)",
+        "https://arxiv.org/abs/2104.08663",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders"
+      ],
+      "reported": [
+        {
+          "company": "Yahoo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/hand-code-document-embedding-cosine-similarity-and-mean-average-precision-at-k"
+        }
+      ]
+    },
+    {
+      "id": "stage-metrics",
+      "tier": "often",
+      "question": "Why is retrieval judged with recall@k but reranking with nDCG? How do you use both to decide what to fix?",
+      "tests": "Matching the metric to each stage's job.",
+      "answer": "**Each stage has a different job, so measure each one by its job.**\n\n- **Retrieval must not lose the answer.** Order hardly matters, because the reranker will re-sort. Metric: **recall@k**, with k equal to the number of candidates you pass on.\n- **The ranker must put the best first.** People and LLMs use the top few. Metric: **nDCG@10**, which rewards right answers more the higher they stand, or **MRR** when one answer is enough.\n\n**An example.** Two retrievers put the answer at position 40 and at position 3. For recall@50 they are equal, and after reranking they may well be. Ranked by nDCG@10, the first looks useless, and you might drop a retriever that works fine in the pipeline.\n\n**How to read the numbers together:**\n\n| recall@50 | nDCG@10 | Fix |\n|---|---|---|\n| Low | Low | Retrieval |\n| High | Low | Reranker, or its training data |\n| High | High, but users are unhappy | Labels, freshness, the answer step, or speed |\n\n**recall@k is the ceiling:** the reranker's recall@10 can never exceed the retriever's recall@50.\n\n**Pitfalls:**\n- **Missing labels.** If only the old system's results were judged, a new system that finds other good texts looks wrong. Judge a sample of the new results.\n- **Averages hide groups.** Report by query type and language.\n- **Offline is not online.** Confirm with an A/B test on clicks, solved tickets or reformulated queries, and watch latency.\n- With a few hundred queries, give a confidence interval. A gain of 0.01 may be noise.",
+      "followUps": [
+        "What is the ceiling on the reranker's recall?",
+        "How do missing labels bias the comparison?",
+        "What would you measure online?"
+      ],
+      "mistakes": [
+        "Choosing a retriever by nDCG@10 when a reranker follows.",
+        "Trusting labels made only from the old system's results."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2104.08663",
+        "https://sbert.net/examples/sentence_transformer/applications/retrieve_rerank/README.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders"
+      ],
+      "reported": []
+    },
+    {
+      "id": "reranker-latency",
+      "tier": "often",
+      "question": "Your search must answer within a strict latency limit. How do you fit a reranker into the budget, and what do you cut first?",
+      "tests": "Latency budgeting and practical optimisation.",
+      "answer": "**Start from the budget.** Example: p99 of 1.5 seconds for a support assistant.\n\n| Step | Time |\n|---|---|\n| Embed the query | 10 ms |\n| Vector and keyword search, in parallel | 30 ms |\n| Rerank | **150 ms** |\n| LLM until the first words appear | 800 ms |\n| Network and safety margin | the rest |\n\n**The reranker's cost ≈ candidates × time per pair,** and time per pair grows with passage length. So there are four levers: fewer candidates, shorter passages, a smaller model, better hardware use.\n\n**What I would do, in order:**\n1. **Find the knee.** Plot nDCG against the number of candidates. Going from 100 to 30 often costs little quality and saves 70% of the time.\n2. **Batch and sort by length,** use 16-bit numbers on a GPU, and a compiled runtime.\n3. **Truncate passages** to what the model needs, after checking the effect.\n4. **Use a smaller cross-encoder** (6 layers, or 2), distilled from the large one.\n5. **Cascade:** a tiny model cuts 200 to 30, and a better one orders the 30.\n6. **Skip it when it is not needed:** if the first result is far ahead of the second, or the query is an exact ID.\n7. **Cache** results for popular queries, with the document version in the key.\n\n**Protect the tail.** p99 suffers from long passages and queues, not from the average. Set a timeout and fall back to stage 1's order. One slow component must not break the page.\n\n**Is it worth it?** Compare gains on both sides: a reranker that lets you send 5 passages to the LLM instead of 20 can *save* time and money overall, because the prompt is shorter.",
+      "followUps": [
+        "How does passage length change the cost?",
+        "What does a cascade of rerankers look like?",
+        "What is your fallback when it times out?"
+      ],
+      "mistakes": [
+        "Optimising the average and ignoring p99.",
+        "Reranking a fixed 100 candidates without checking the curve."
+      ],
+      "sources": [
+        "https://sbert.net/examples/sentence_transformer/applications/retrieve_rerank/README.html",
+        "https://arxiv.org/abs/1901.04085",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-low-latency-rag-system"
+        },
+        {
+          "company": "Roblox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-game-recommendation-system-with-reranker-latency-and-embedding-size-trade-offs"
+        }
+      ]
+    },
+    {
+      "id": "train-a-reranker",
+      "tier": "often",
+      "question": "How would you train a cross-encoder reranker on your own data? Cover labels, negatives, loss functions and click bias.",
+      "tests": "Learning to rank with text models.",
+      "answer": "**Model:** a pretrained encoder with one output number. Input: `[CLS] query [SEP] text [SEP]`.\n\n**Labels, from best to cheapest:**\n- human judgements (few, reliable): keep these for testing;\n- clicks and purchases (many, biased);\n- an LLM's judgements, checked against the human ones.\n\n**Negatives decide the quality.** Take them from **your own retriever's top results** that are not relevant, because those are what the model will face. Random texts are too easy. Check a sample, since some \"negatives\" are unlabelled right answers.\n\n**Loss:**\n\n| Type | How | Notes |\n|---|---|---|\n| Pointwise | Yes/no loss on each pair | Simple; gives a usable score |\n| Pairwise | The right text must beat the wrong one | Works well with clicks |\n| Listwise | Softmax over one right text and several wrong ones | Often best for ranking |\n\n```python\nimport torch\nimport torch.nn.functional as F\n\ndef listwise_loss(scores):\n    \"\"\"scores: (queries, 1 + negatives), with the right text in column 0.\"\"\"\n    return F.cross_entropy(scores, torch.zeros(len(scores), dtype=torch.long))\n\ngood, bad = torch.tensor([[5.0, 0.0, 0.0]]), torch.tensor([[0.0, 5.0, 0.0]])\nprint(listwise_loss(good) < listwise_loss(bad))        # tensor(True)\n```\n\n**Position bias in clicks:** people click what is at the top, so a model trained on raw clicks learns to copy the current order. Correct for it by estimating how often each position is seen (from a little random swapping) and weighting clicks by its inverse, or compare only a clicked result with unclicked ones *above* it.\n\n**Split by query,** never by pair, or the same query lands in both training and test. For a live product, also split by time.\n\n**When facts beyond the text matter** (freshness, popularity, price, permissions), feed the cross-encoder's score into a gradient-boosted ranker with those features. That is easier to debug than putting numbers into the text.\n\n**Release** through a shadow run, then an A/B test, with latency as a guardrail.",
+      "followUps": [
+        "Why take negatives from your own retriever?",
+        "How do you correct for position bias?",
+        "Why split by query?"
+      ],
+      "mistakes": [
+        "Using only random negatives.",
+        "Training on raw clicks as if they were relevance."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1901.04085",
+        "https://arxiv.org/abs/1608.04468",
+        "https://sbert.net/docs/cross_encoder/training_overview.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders"
+      ],
+      "reported": [
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-search-ranker-feature-inputs-model-design-training-hosting-and-evaluation"
+        },
+        {
+          "company": "Box",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/improve-keyword-search-ranking"
+        }
+      ]
+    },
+    {
+      "id": "late-interaction",
+      "tier": "often",
+      "question": "What is late interaction (ColBERT)? How does it compare with bi-encoders and cross-encoders in quality, speed and storage?",
+      "tests": "The middle ground between the two designs.",
+      "answer": "**Late interaction** keeps **one vector per token** instead of one per text. The query and the text are still encoded separately, so text vectors can be computed in advance. At search time:\n\nscore(q, d) = Σ over query tokens of the **maximum** similarity to any text token. This is called **MaxSim**.\n\n```python\nimport torch\nimport torch.nn.functional as F\n\ndef maxsim(Q, D):\n    \"\"\"Q: (query tokens, dim), D: (text tokens, dim), all unit length.\"\"\"\n    return (Q @ D.T).max(dim=1).values.sum()\n\nQ = F.normalize(torch.eye(3), dim=1)\nprint(maxsim(Q, Q[[2, 0, 1]]).item())       # 3.0: every query token finds its match, in any order\nprint(maxsim(Q, Q[[0]]).item())             # 1.0: only one of three is covered\n```\n\n**Why it helps:** each query token can find its own match, so a rare word is not averaged away.\n\n| | Bi-encoder | Late interaction | Cross-encoder |\n|---|---|---|---|\n| Stored per text | 1 vector | 1 per token | Nothing |\n| Interaction | One dot product | Tokens, at the end | Tokens, in every layer |\n| Speed | Fastest | Middle | Slowest |\n| Quality | Good | Between the two, often close to a cross-encoder | Usually best |\n\n**The catch is storage.** 10 million passages × 150 tokens × 128 dimensions × 2 bytes ≈ 384 GB, against about 15 GB for one 768-dimensional 16-bit vector each. ColBERTv2 compresses token vectors to a few dozen bytes, which cuts this by 6 to 10 times.\n\n**When to use it:** as the reranker when a cross-encoder is too slow, for long or detailed queries, or as the main search when quality justifies the storage. The same idea applied to image patches (ColPali) searches page images without reading the text first.\n\n**It is still weaker than a cross-encoder at logic between words,** because the two texts never see each other while being encoded. Negation is the usual example.",
+      "followUps": [
+        "Why does the index grow so much?",
+        "What does MaxSim compute?",
+        "Where does it still lose to a cross-encoder?"
+      ],
+      "mistakes": [
+        "Forgetting the storage cost.",
+        "Describing it as a kind of cross-encoder."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2004.12832",
+        "https://arxiv.org/abs/2112.01488",
+        "https://arxiv.org/abs/2407.01449",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders"
+      ],
+      "reported": []
+    },
+    {
+      "id": "distil-cross-to-bi",
+      "tier": "senior",
+      "question": "How would you use a cross-encoder to improve a bi-encoder? Which loss do you use, and why not match the scores directly?",
+      "tests": "Distillation across architectures.",
+      "answer": "**The idea:** the cross-encoder is accurate but slow, the bi-encoder fast but weaker. Let the first **teach** the second, and keep only the fast one online.\n\n**Steps:**\n1. Collect queries. If you have few, have an LLM write questions for your passages, and filter out bad ones.\n2. For each query, retrieve candidates with your current system. These include hard negatives.\n3. Score all pairs with the cross-encoder.\n4. Train the bi-encoder to reproduce the **differences** between scores.\n\n**Why differences?** A cross-encoder's score runs from about −11 to +11, and a cosine from −1 to 1. Matching raw values makes no sense. **Margin-MSE** (Hofstätter and colleagues, 2020) matches the gap between a right and a wrong text:\n\nL = mean of [ (s(q, d⁺) − s(q, d⁻)) − (t(q, d⁺) − t(q, d⁻)) ]²\n\n```python\nimport torch\n\ndef margin_mse(q, pos, neg, teacher_pos, teacher_neg):\n    student = (q * pos).sum(1) - (q * neg).sum(1)        # dot products, not cosines: they must be free to grow\n    return ((student - (teacher_pos - teacher_neg)) ** 2).mean()\n\nq, p, n = torch.tensor([[1.0, 0.0]]), torch.tensor([[7.0, 0.0]]), torch.tensor([[2.0, 0.0]])\nprint(margin_mse(q, p, n, torch.tensor([9.0]), torch.tensor([4.0])).item())     # 0.0: both gaps are 5\n```\n\n**Why it beats training on yes/no labels:** the teacher says *how much* better one text is, and it repairs wrong labels. If a \"negative\" is actually a right answer, the teacher gives it a high score, and the student is not punished for ranking it well.\n\n**What you gain:** better recall at the same serving cost, and often fewer candidates to rerank. **What stays:** one vector per text is still a bottleneck, so a gap to the cross-encoder remains.\n\n**Costs to plan for:** re-embedding the whole collection for every new model, running two indexes during the switch, and testing on **human** labels, not only on agreement with the teacher.",
+      "followUps": [
+        "Why does this repair wrong negatives?",
+        "What must you redo when the bi-encoder changes?",
+        "How do you get queries if you have none?"
+      ],
+      "mistakes": [
+        "Regressing cosines onto raw cross-encoder scores.",
+        "Evaluating only by agreement with the teacher."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2010.02666",
+        "https://arxiv.org/abs/1908.10084",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders"
+      ],
+      "reported": []
+    },
+    {
+      "id": "improve-search-timed",
+      "tier": "senior",
+      "question": "You are given a working baseline search engine and 75 minutes to improve its recall and ranking, scored automatically. What do you do, in what order?",
+      "tests": "Prioritising under time pressure.",
+      "answer": "With about 75 minutes and an automatic score, order matters.\n\n**First 10 minutes: measure.** Compute recall@100 and nDCG@10 for the baseline, and read 20 failures. Decide whether answers are **missing** or **badly ordered**. Set aside queries you do not tune on.\n\n**Next 30 minutes: recall.**\n- Fix the text: include titles, lower-case, handle hyphens and codes, look for empty or cut-off fields.\n- Split long documents into chunks, and score a document by its best chunk.\n- Tune BM25's k1 and b; it takes minutes.\n- Add a pretrained bi-encoder and merge the two lists with reciprocal rank fusion. This is usually the largest gain.\n- For short queries, try query expansion: add words from the top results, or an LLM's rewrite.\n\n**Next 20 minutes: ranking.**\n- Run a pretrained cross-encoder on the top 50.\n- Mix its score with the first stage's score: a weighted sum of positions is safer than trusting either alone.\n- Remove duplicates.\n\n**Last 15 minutes: check and write up.** Run on the held-out queries, record latency, list what you tried and what each step added.\n\n**A table like this wins the review:**\n\n| Step | recall@100 | nDCG@10 | ms per query |\n|---|---|---|---|\n| Baseline | ... | ... | ... |\n| + chunks | | | |\n| + dense, merged | | | |\n| + reranker | | | |\n\n**Discipline:** change one thing at a time, save each version, submit something early, and never tune on the test queries.\n\n**With more time:** fine-tune the bi-encoder on hard negatives, train a ranker with extra features (freshness, popularity), and judge more results by hand, because missing labels punish new methods.",
+      "followUps": [
+        "How do you decide whether recall or ranking is the problem?",
+        "Which single change usually helps most?",
+        "How do you avoid tuning to the test queries?"
+      ],
+      "mistakes": [
+        "Starting with fine-tuning.",
+        "Changing several things at once."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2104.08663",
+        "https://sbert.net/examples/sentence_transformer/applications/retrieve_rerank/README.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders"
+      ],
+      "reported": [
+        {
+          "company": "Mercor",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/improve-recall-and-re-ranking-of-a-baseline-search-engine"
+        }
+      ]
+    },
+    {
+      "id": "reranker-hurts",
+      "tier": "senior",
+      "question": "You add a popular open reranker and search quality drops. What are the likely causes, and how do you tell them apart?",
+      "tests": "Diagnosing a pipeline instead of swapping models.",
+      "answer": "**It happens, and first I would check that it is real.** Compare per query, with a confidence interval, and read the 20 worst cases.\n\n**Likely causes, from most to least common:**\n\n1. **Domain shift.** Most public rerankers were trained on MS MARCO: short web questions and short passages. Scientific claims, code, legal text or Hindi look nothing like that.\n2. **Truncation.** The model reads 512 tokens, query included. If the answer is at the end of a long chunk, it never sees it.\n3. **Wrong input.** Query and text swapped, a missing separator, a missing title, or a missing prompt template for LLM-based rerankers.\n4. **Sorting bug.** Ascending instead of descending, scores matched to the wrong documents after batching by length, or text scores sorted as strings.\n5. **Labels.** Only the old system's results were judged, so good new results count as wrong. Judge a sample.\n6. **A different idea of relevance.** The model rewards \"answers the question\", while your users want the official, newest or in-stock item.\n7. **Too many candidates.** Each extra one is a chance for a confident mistake. Quality can *fall* as k grows.\n\n**How to separate them:**\n- Score a few obvious pairs by hand. If \"capital of France\" does not prefer a passage about Paris, it is a bug (3 or 4).\n- Give it perfect candidates: the right text plus nine random ones. If it still fails, it is domain shift.\n- Plot quality against passage length (2) and against k (7).\n\n**Fixes, in order:** the bug; shorter chunks, taking the best chunk's score; mixing the reranker's score with the first stage's; a reranker trained for your domain or language; fine-tuning on a few thousand of your own pairs with negatives from your own retriever.\n\n**If nothing helps, remove it.** A stage that adds 150 ms and no quality is a cost.",
+      "followUps": [
+        "How do you separate a bug from domain shift?",
+        "Why can more candidates lower quality?",
+        "How do you handle passages longer than the model's limit?"
+      ],
+      "mistakes": [
+        "Trying other models before checking the inputs.",
+        "Trusting incomplete labels."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2104.08663",
+        "https://arxiv.org/abs/1901.04085",
+        "https://sbert.net/examples/sentence_transformer/applications/retrieve_rerank/README.html",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders"
+      ],
+      "reported": []
+    }
+  ]
+}

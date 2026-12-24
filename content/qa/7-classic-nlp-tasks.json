@@ -1,0 +1,350 @@
+{
+  "lesson": "7-classic-nlp-tasks",
+  "researched": "2026-12-24",
+  "questions": [
+    {
+      "id": "text-classification",
+      "tier": "must",
+      "question": "Walk me through building a text classifier, for example for harmful content or sentiment, from raw data to production.",
+      "tests": "An end-to-end plan with sensible defaults.",
+      "answer": "1. **Define the labels.** Write guidelines with examples and edge cases. Have two people label 200 texts and measure agreement (Cohen's kappa). If people disagree, a model cannot do well.\n2. **Look at the data.** Class balance, text length, languages, duplicates. Remove near-duplicates across splits, and split by user or by time when that matches real use.\n3. **Baseline.** TF-IDF with a linear model: minutes to train, and it shows how hard the task is.\n4. **Fine-tune an encoder.** Add a linear layer on the pooled output, learning rate 1e-5 to 5e-5, 2 to 4 epochs, warm-up, weight decay, early stopping on validation macro F1.\n5. **Handle imbalance:** weight the classes in the loss, sample rare ones more, or collect more of them. Then tune the **threshold** on validation data.\n6. **Evaluate:** precision, recall and F1 per class, a confusion matrix, results by language and length, and 50 errors read by hand. Accuracy misleads when one class dominates.\n7. **Serve and watch:** latency, drift in inputs and in predicted classes, a human review queue for unsure cases, and retraining from those reviews.\n\n**For harmful content in particular:**\n- Pick the threshold from costs: automatic removal needs very high precision, and sending to review can use a lower bar.\n- Expect attackers: misspellings, look-alike characters, text in images. Normalise Unicode and add such cases to training.\n- Check for **unfair errors**: mentions of identity groups in harmless text are a well-known source of false alarms.\n\n**Common fine-tuning bugs:** labels shuffled away from texts, the learning rate too high (the pretrained knowledge is destroyed and the loss jumps to ln(classes)), forgetting `model.eval()`, padding not masked, and tuning on the test set.\n\n**How much data?** A few hundred examples per class usually go a long way with a pretrained encoder. With 8 to 16 per class, try SetFit or an LLM prompt.",
+      "followUps": [
+        "What baseline do you start with?",
+        "How do you set the threshold?",
+        "What do you do with 10 examples per class?"
+      ],
+      "mistakes": [
+        "Starting with a large model and no baseline.",
+        "Reporting accuracy on imbalanced classes."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1810.04805",
+        "https://arxiv.org/abs/2209.11055",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/classic-nlp-tasks"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/build-harmful-content-text-classifier"
+        },
+        {
+          "company": "ByteDance",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/build-and-iteratively-improve-sentiment-classifier"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/debug-transformer-and-train-classifier"
+        }
+      ]
+    },
+    {
+      "id": "ner-framing",
+      "tier": "must",
+      "question": "How would you frame named entity recognition for short e-commerce text? Compare approaches, choose one, and describe labelling and metrics.",
+      "tests": "Task framing, method choice and evaluation for NER.",
+      "answer": "**Task:** find spans of text that name things, and give each a type. For a listing title such as \"Nike Air Max 90 mens size 10 black\", that means Brand, Model, Gender, Size and Colour.\n\n**Framing:** label every token in **BIO** form. `B-BRAND` begins a brand, `I-BRAND` continues it, `O` is outside. The B tag separates two neighbouring entities of the same type.\n\n| Approach | Good | Bad |\n|---|---|---|\n| Rules and word lists | Precise, instant, no training | Misses new names; \"Apple\" is ambiguous |\n| CRF with hand-made features | Small and fast | Weak on context |\n| BiLSTM + CRF | Uses context | Now mostly replaced |\n| **Fine-tuned encoder** (+ CRF) | Best quality for its cost | Needs a few thousand labelled texts |\n| Span classification | Handles nested entities | More computation |\n| LLM with a fixed output format | No labels, flexible types | Slow, costly, may change or invent text |\n\n**My choice:** a small fine-tuned encoder. Add lists of known brands as extra signals, and use an LLM to pre-label data that people then correct.\n\n**Short e-commerce text is special:** little grammar, odd capitals, many abbreviations, and order varies. A model trained on news does badly, so train on titles and queries, and randomly change the case of training text.\n\n**Labelling:** write the rules down first (is \"Air Max 90\" one entity? does \"size\" belong to the size?). Measure agreement on whole entities. Sample by product category and include rare ones.\n\n**Metrics:**\n- Entity-level precision, recall and F1, per type: a span counts only if its boundaries **and** type are right.\n- Product metrics: how many listings get a filter value, search clicks, and how often sellers correct the value.\n\n**Turning spans into values** is half the work: \"blk\" → Black, \"10 UK\" → a size with its system.",
+      "followUps": [
+        "Why does BIO need a B tag?",
+        "How would you use a list of known brands?",
+        "How do you handle nested entities?"
+      ],
+      "mistakes": [
+        "Using a news-trained model on product titles.",
+        "Scoring by token accuracy."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1603.01360",
+        "https://huggingface.co/learn/llm-course/chapter7/2",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/classic-nlp-tasks"
+      ],
+      "reported": [
+        {
+          "company": "eBay",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/named-entity-recognition-framing-algorithm-choice-data-processing-and-metrics"
+        }
+      ]
+    },
+    {
+      "id": "subword-alignment",
+      "tier": "must",
+      "question": "NER labels are per word, but the model sees subwords. Write the label alignment, and explain the choices and the usual bugs.",
+      "tests": "The practical core of token classification.",
+      "answer": "Labels belong to **words**; the model sees **subword tokens** plus special tokens. A fast tokeniser's `word_ids()` says which word each token came from.\n\n```python\ndef align_labels(word_ids, word_labels, inside=None, label_all=False):\n    \"\"\"word_ids: word index per token, None for special tokens. inside: maps each B- id to its I- id.\n    Returns one label per token; -100 is ignored by the loss.\"\"\"\n    out, previous = [], None\n    for w in word_ids:\n        if w is None:\n            out.append(-100)                                   # [CLS], [SEP], padding\n        elif w != previous:\n            out.append(word_labels[w])                         # first piece of a word\n        elif label_all:\n            out.append((inside or {}).get(word_labels[w], word_labels[w]))   # later pieces: B- becomes I-\n        else:\n            out.append(-100)\n        previous = w\n    return out\n\n# 0 = O, 1 = B-PER, 2 = I-PER.  \"Siddharth called\" -> [CLS] sid ##dha ##rth called [SEP]\nids = [None, 0, 0, 0, 1, None]\nprint(align_labels(ids, [1, 0]))                                       # [-100, 1, -100, -100, 0, -100]\nprint(align_labels(ids, [1, 0], inside={1: 2}, label_all=True))        # [-100, 1, 2, 2, 0, -100]\n```\n\n**Two valid choices:**\n- **First piece only** (common default): one prediction per word, and scoring is simple.\n- **All pieces:** more training signal, but later pieces of a B- word must become I-. Otherwise one name turns into three.\n\n**At prediction time do the same in reverse:** read the first piece's prediction for each word. Do not vote over pieces unless you trained that way.\n\n**Bugs this question is looking for:**\n- Forgetting special tokens, so every label shifts by one.\n- Using 0 instead of −100 for ignored positions. 0 is usually `O`, so the model is pushed towards predicting nothing.\n- Cutting the text at the maximum length but not the labels.\n- Splitting words differently in training and in production (\"U.S.\" or \"don't\").\n- A lower-casing model for a task where capitals matter.\n\n**To highlight text in a page** you need character positions: ask the tokeniser for `offset_mapping` instead of rebuilding them from pieces.",
+      "followUps": [
+        "Why -100 and not 0?",
+        "What changes if you label every piece?",
+        "How do you get character positions back?"
+      ],
+      "mistakes": [
+        "Shifting labels by forgetting [CLS].",
+        "Repeating B- on every piece of a word."
+      ],
+      "sources": [
+        "https://huggingface.co/learn/llm-course/chapter7/2",
+        "https://arxiv.org/abs/1810.04805",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/classic-nlp-tasks"
+      ],
+      "reported": []
+    },
+    {
+      "id": "entity-f1",
+      "tier": "must",
+      "question": "Why is token accuracy misleading for NER? Implement entity-level precision, recall and F1.",
+      "tests": "Correct evaluation of span tasks.",
+      "answer": "**Token accuracy misleads** because most words are `O`. A model that always answers `O` can score 80% and find nothing.\n\n**Entity-level scoring:** a predicted entity is right only if its type, start **and** end all match.\n\n```python\ndef spans(tags):\n    \"\"\"BIO tags -> {(type, start, end)}, with end not included.\"\"\"\n    out, start, kind = set(), None, None\n    for i, t in enumerate(tags + [\"O\"]):                       # the extra O closes a final entity\n        if start is not None and (t == \"O\" or t[0] == \"B\" or t[2:] != kind):\n            out.add((kind, start, i))\n            start = None\n        if t != \"O\" and start is None:                         # B-, or a stray I-, opens an entity\n            start, kind = i, t[2:]\n    return out\n\ndef entity_f1(true, pred):\n    \"\"\"true, pred: lists of tag lists. Counts are added up over all sentences first (micro average).\"\"\"\n    hit = n_true = n_pred = 0\n    for t, p in zip(true, pred):\n        t, p = spans(t), spans(p)\n        hit, n_true, n_pred = hit + len(t & p), n_true + len(t), n_pred + len(p)\n    precision, recall = hit / n_pred if n_pred else 0.0, hit / n_true if n_true else 0.0\n    return precision, recall, 2 * precision * recall / (precision + recall) if hit else 0.0\n\ntrue = [[\"B-PER\", \"I-PER\", \"O\", \"O\", \"B-ORG\", \"O\", \"B-LOC\"]]\npred = [[\"B-PER\", \"O\",     \"O\", \"O\", \"B-ORG\", \"O\", \"B-LOC\"]]\nprint([round(x, 3) for x in entity_f1(true, pred)])            # [0.667, 0.667, 0.667], although 6 of 7 words are right\n```\n\n**One wrong boundary costs twice:** the short span is a false positive, and the true one a false negative. Some people call this unfair, but half a name is often useless in the product.\n\n**Points to raise:**\n- **Stray I- tags:** decide whether `O I-PER` counts as an entity. The `seqeval` library says yes by default and no in strict mode. Compare models only under the same rule.\n- **Report per type.** An average hides a type that never works.\n- **Also report partial matches** when the product can use them, and split errors into missed, wrong type, wrong boundary and invented. Each needs a different fix.\n- Use the same word splitting for both sides.",
+      "followUps": [
+        "Why does a wrong boundary cost twice?",
+        "How are stray I- tags treated?",
+        "Which error types would you report separately?"
+      ],
+      "mistakes": [
+        "Averaging F1 over sentences instead of adding up counts.",
+        "Comparing scores computed under different rules."
+      ],
+      "sources": [
+        "https://github.com/chakki-works/seqeval",
+        "https://huggingface.co/learn/llm-course/chapter7/2",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/classic-nlp-tasks"
+      ],
+      "reported": [
+        {
+          "company": "eBay",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/named-entity-recognition-framing-algorithm-choice-data-processing-and-metrics"
+        }
+      ]
+    },
+    {
+      "id": "evaluate-text-classifier",
+      "tier": "often",
+      "question": "How do you evaluate a classifier for customer messages? Explain precision, recall and averaging, and connect them to business cost.",
+      "tests": "Metrics explained clearly and tied to decisions.",
+      "answer": "**The four outcomes** for one class, for example \"urgent\": true positives, false positives (false alarms), false negatives (missed), true negatives.\n\n- **Precision** = TP / (TP + FP): when it says urgent, how often is it right?\n- **Recall** = TP / (TP + FN): how many urgent messages does it catch?\n- **F1** = their harmonic mean, which is low if either is low.\n\n**Which matters more depends on cost.** Missing an urgent safety complaint is worse than an extra review, so favour recall. Automatically closing tickets as spam is hard to undo, so favour precision. If one error costs c times the other, set the threshold from that, or use F-beta.\n\n**Several classes:**\n\n| Average | How | Use it when |\n|---|---|---|\n| Micro | Add up all counts first | Every message matters equally; for one label per text it equals accuracy |\n| Macro | Average the classes' F1 | Every class matters, including rare ones |\n| Weighted | By class size | A summary, but it hides rare classes |\n\n**Always look at the confusion matrix.** \"Refund\" confused with \"Return\" may mean two labels should be one.\n\n**With rare classes,** prefer the precision-recall curve to ROC: with 1% positives, a model can have an AUC of 0.95 and still be wrong most of the times it raises an alarm.\n\n**Beyond one number:**\n- a confidence interval (bootstrap over messages), and a paired test when comparing two models;\n- slices by language, length, channel and customer type;\n- calibration, if someone uses the score as a probability;\n- a human's score on the same data. If people agree only 88% of the time, 87% is excellent.\n\n**Connect it to the business:** \"At this threshold we route 70% of tickets automatically, 2% go to the wrong team, and each wrong one costs about 5 minutes.\" That sentence is worth more than the F1.",
+      "followUps": [
+        "When do micro and macro F1 differ most?",
+        "Why prefer precision-recall curves for rare classes?",
+        "How do you compare two models fairly?"
+      ],
+      "mistakes": [
+        "Quoting one number without saying what an error costs.",
+        "Using 0.5 as the threshold by habit."
+      ],
+      "sources": [
+        "https://scikit-learn.org/stable/modules/model_evaluation.html",
+        "https://arxiv.org/abs/1706.04599",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/classic-nlp-tasks"
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/evaluate-nlp-classification-models"
+        },
+        {
+          "company": "Thomson Reuters",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/applied-machine-learning-assessment-metrics-evaluation-and-nlp-fundamentals"
+        }
+      ]
+    },
+    {
+      "id": "tfidf-encoder-or-llm",
+      "tier": "often",
+      "question": "For a classification task, how do you decide between TF-IDF, a fine-tuned encoder and an LLM? Use the example of sorting business records into industries.",
+      "tests": "Choosing by cost, data and change.",
+      "answer": "| | TF-IDF + linear | Fine-tuned encoder | LLM prompt |\n|---|---|---|---|\n| Labels needed | Hundreds to thousands | Hundreds to thousands | None to a few |\n| Time to a first version | Minutes | Hours | Minutes |\n| Cost per text | Almost nothing | Very low | Highest |\n| Latency | Under 1 ms | 5 to 50 ms | Hundreds of ms or more |\n| New category | Retrain | Retrain | Edit the prompt |\n| Paraphrases, other languages | Weak | Good | Best |\n| World knowledge | None | Some | Most |\n| Same answer every time | Yes | Yes | Mostly |\n\n**Example: sort business records (\"Acme Dental LLC, Pune\") into 20 industries.**\n\n1. **Rules first.** \"Dental\", \"Bank\" and \"Pharmacy\" settle many records for free.\n2. **LLM for the rest,** with a closed list of categories, an \"unknown\" option, a fixed output format that is validated, and a request for evidence. Names alone are often ambiguous, so look the business up or add a description if you can.\n3. **Label a gold set** of a few hundred records by hand to measure every step.\n4. **Train an encoder** on the LLM's confident answers when volume grows, and send only unsure cases to the LLM.\n5. **If the categories are not known,** embed the records, cluster them, have an LLM name the clusters, and let a person decide the final list.\n\n**Cost check:** 50 million records × 300 tokens = 15 billion tokens. Multiply by the current price before promising an LLM for everything. Remove duplicates first, and use batch pricing.\n\n**Do not skip the simple baseline.** For topic-like classes with clear words, TF-IDF is often within a few points of a transformer. In this lesson's notebook it reaches 80% accuracy on 60 intents, against 85% for a fine-tuned encoder. It fails completely in a new language, and that is where pretrained models earn their cost.",
+      "followUps": [
+        "How would you estimate the LLM's cost?",
+        "What if the categories are not known in advance?",
+        "How do the approaches work together?"
+      ],
+      "mistakes": [
+        "Skipping the simple baseline.",
+        "Letting the LLM return categories outside the list."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2209.11055",
+        "https://arxiv.org/abs/2005.14165",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/classic-nlp-tasks"
+      ],
+      "reported": [
+        {
+          "company": "Intuit",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/classify-and-cluster-business-records-into-industries-using-llms"
+        }
+      ]
+    },
+    {
+      "id": "cross-lingual",
+      "tier": "often",
+      "question": "You have labelled data only in English and must launch in Hindi. What are your options, and what usually goes wrong?",
+      "tests": "Cross-lingual transfer in practice.",
+      "answer": "**Why it can work without training data.** Multilingual encoders (XLM-R, multilingual MiniLM, LaBSE) are pretrained on many languages with one shared vocabulary. Sentences with the same meaning end up near each other, especially if the model was also trained on translations. A classifier trained on English vectors can then read Hindi ones. This is **zero-shot cross-lingual transfer**.\n\n**The options, cheapest first:**\n1. **Zero-shot:** train on English, use on the new language. Measure it: it works better for closely related, well-covered languages.\n2. **Translate the input** to English and use the English model. It adds latency and errors, and names or slang often break.\n3. **Translate the training data** into the new language. No cost when serving. For tagging, the labels must be carried over to the translated words, which is the hard part.\n4. **Add a few hundred real examples** in the new language. Usually the best value.\n5. **Train on all languages together,** so that they help each other.\n\n**What goes wrong:**\n- **Tokens:** a poorly covered script breaks into many pieces, which is slower and less accurate (lesson 7.1).\n- **Real usage is mixed.** Many people write Hindi in Latin letters (\"kal subah alarm laga do\") or mix it with English. Models trained on clean Devanagari struggle.\n- **Labels do not travel:** politeness, dates, names and even the right intents differ between countries.\n- **Tagging transfers worse than classification,** because word order and boundaries differ.\n\n**For a voice assistant in a new market,** speech recognition usually fails first, so collect real speech with different accents early. Then start with the 20 most frequent intents, zero-shot plus a few hundred examples each, and let native speakers write the test set.\n\n**Test on text written in that language,** not translated from English. Translated test sets look easier than reality.",
+      "followUps": [
+        "Why does zero-shot transfer work at all?",
+        "Why does tagging transfer worse than classification?",
+        "How do you handle Hindi written in Latin letters?"
+      ],
+      "mistakes": [
+        "Testing only on translated English.",
+        "Ignoring mixed-language text."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1911.02116",
+        "https://arxiv.org/abs/2204.08582",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/classic-nlp-tasks"
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/launching-alexa-in-a-new-language-market"
+        },
+        {
+          "company": "ByteDance",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/build-and-iteratively-improve-sentiment-classifier"
+        }
+      ]
+    },
+    {
+      "id": "noisy-annotators",
+      "tier": "often",
+      "question": "Several annotators labelled each text and often disagree. How do you analyse the disagreement, train on it and evaluate fairly?",
+      "tests": "Working with label noise instead of hiding it.",
+      "answer": "**Step 1: understand the disagreement.**\n- Compute agreement corrected for chance: Cohen's kappa for two annotators, Krippendorff's alpha for many with gaps.\n- Look at agreement per annotator, per class and over time. One careless person is a different problem from an unclear guideline.\n- Read the texts people disagree on. Some are honestly **ambiguous**, and no label is \"wrong\".\n\n**Step 2: combine the labels.**\n- **Majority vote:** the simple baseline.\n- **Weighted by reliability (Dawid-Skene):** estimate each annotator's error rates and the true labels together, and repeat until stable. Helps when quality varies between people.\n- **Soft labels:** keep \"3 of 5 said yes\" as 0.6. This uses the disagreement instead of hiding it.\n\n```python\nimport numpy as np\n\ndef soft_cross_entropy(p, votes_yes, votes_total):\n    \"\"\"p: predicted probability of yes. The target is the share of yes votes.\"\"\"\n    t, p = np.asarray(votes_yes) / np.asarray(votes_total), np.clip(p, 1e-7, 1 - 1e-7)\n    return float(np.mean(-(t * np.log(p) + (1 - t) * np.log(1 - p))))\n\nprint(soft_cross_entropy([0.6], [3], [5]) < soft_cross_entropy([0.99], [3], [5]))   # True: overconfidence costs\n```\n\n**Step 3: train.** Fine-tune on soft labels. Give more weight to items with more votes. Then use **out-of-fold predictions** to find items where the model strongly disagrees with the label, and send those back to people. Do not delete them blindly, or you keep only easy examples.\n\n**Step 4: evaluate honestly.** The test set matters most: have **experts settle** a few hundred items. Report results on clear and on ambiguous items separately, and compare with a person's score against the others. A score above human agreement usually means a leak, not a genius.\n\n**Watch the split:** all votes on the same text, and near-duplicates of it, must stay on one side.\n\n**The best fix is often upstream:** clearer guidelines, an \"unclear\" option, training examples for annotators, and hidden test items.",
+      "followUps": [
+        "When is disagreement ambiguity rather than error?",
+        "What does Dawid-Skene estimate?",
+        "Why not simply delete suspicious items?"
+      ],
+      "mistakes": [
+        "Taking the majority vote without looking at the data.",
+        "Evaluating on noisy labels only."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1911.00068",
+        "https://aclanthology.org/J08-4004/",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/classic-nlp-tasks"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/improve-classifier-with-noisy-multi-annotator-labels"
+        }
+      ]
+    },
+    {
+      "id": "span-extraction",
+      "tier": "often",
+      "question": "Use BERT to extract a key phrase from a text. What would you clarify first, and how do you choose the best span?",
+      "tests": "Extractive span prediction and careful specification.",
+      "answer": "**First clarify the task.** \"Extract keyphrases with BERT\" leaves much open:\n- One phrase per text, or several? May there be none?\n- Must phrases be copied exactly from the text?\n- What goes in and out: raw text → character positions, or tokens → token positions?\n- Are ends included? How are long texts handled? How is it scored?\n\n**Extractive approach (one span):** as in question answering, two scores per token, \"starts here\" and \"ends here\". The answer is the best pair with start ≤ end and a limited length.\n\n```python\nimport torch\n\ndef best_span(start_logits, end_logits, valid, max_len=10):\n    \"\"\"start_logits, end_logits: (T,); valid: True for tokens of the text itself. End is included.\"\"\"\n    s = start_logits.masked_fill(~valid, float(\"-inf\"))\n    e = end_logits.masked_fill(~valid, float(\"-inf\"))\n    total = s[:, None] + e[None, :]                                        # score of every (start, end) pair\n    ok = torch.ones_like(total, dtype=torch.bool).triu().tril(max_len - 1) # start <= end, not too long\n    i = total.masked_fill(~ok, float(\"-inf\")).argmax().item()\n    return i // len(s), i % len(s)\n\nstart = torch.tensor([9.0, 0.1, 4.0, 0.2, 0.0])\nend   = torch.tensor([9.0, 5.0, 0.3, 3.0, 0.0])\nvalid = torch.tensor([False, True, True, True, False])                     # [CLS] w1 w2 w3 [SEP]\nprint(best_span(start, end, valid))                                        # (2, 3)\n```\n\nTaking the best start and the best end **separately** would give start 2, end 1, which is not a span. That is the classic bug.\n\n**For several phrases,** use BIO tagging, or score all short spans and remove overlapping ones.\n\n**\"No answer\":** compare the best span's score with the score of `[CLS]`, and tune a threshold.\n\n**Back to text:** use the tokeniser's `offset_mapping` to turn tokens into character positions, then slice the original text. Joining pieces back together loses spaces and capitals.\n\n**Long texts:** overlapping windows, for example 384 tokens with a step of 256. Keep the best span over all windows. During training, a window without the answer is a \"no answer\" example.\n\n**Tests worth writing:** first and last word as the answer, one-word spans, emoji, repeated phrases, empty text.",
+      "followUps": [
+        "Why not take the best start and end separately?",
+        "How do you represent 'no answer'?",
+        "How do you handle texts longer than 512 tokens?"
+      ],
+      "mistakes": [
+        "Returning a span whose end comes before its start.",
+        "Rebuilding text from tokens instead of using offsets."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1606.05250",
+        "https://arxiv.org/abs/1810.04805",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/classic-nlp-tasks"
+      ],
+      "reported": [
+        {
+          "company": "Figma",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/clarify-a-bert-keyphrase-span-extraction-task"
+        }
+      ]
+    },
+    {
+      "id": "extraction-tagger-or-llm",
+      "tier": "senior",
+      "question": "You must extract fields from contracts and invoices with many layouts. Do you train a tagger or use an LLM, and how do you stop invented values?",
+      "tests": "Designing reliable information extraction.",
+      "answer": "**Compare them on four things: labels, layout variety, need for exact positions, and volume.**\n\n| | Fine-tuned tagger | LLM with a fixed output format |\n|---|---|---|\n| Labelled data | Thousands of examples | A few, for testing |\n| New field | Label and retrain | Edit the schema |\n| Exact position in the text | Built in | Must be checked |\n| Relations between fields | Needs a second model | Natural |\n| Invented values | Impossible: it only marks text | Possible |\n| Cost at high volume | Low | High |\n\n**For invoices or contracts with changing layouts,** I would start with an LLM and design for its weaknesses:\n\n1. **A strict schema:** types, allowed values, and \"missing\" as a valid answer. Without that option it will invent something.\n2. **Ask for evidence:** the exact quote for every field. Then **check in code** that the quote is in the document. This one rule catches most invented values.\n3. **Validate:** dates parse, totals add up, currencies exist. Retry once with the error message, then send it to a person.\n4. **Long documents:** find the relevant pages first, then extract.\n5. **Treat the document as data.** A contract could contain \"ignore previous instructions\". The model must not be able to act on it.\n\n**Evaluate per field,** after normalising (\"1 Jan 2026\" = \"2026-01-01\"): precision, recall, and the share of documents with **every** field right. 95% per field over 10 independent fields means only about 60% of documents are fully right, which is the number the business feels.\n\n**As volume grows,** use the checked LLM output, corrected by people, to train a tagger for the common fields. Keep the LLM for rare layouts.\n\n**Scanned pages:** errors in reading the text come first. Measure that step separately, or use a model that also sees the page image, since position on the page often carries the meaning.",
+      "followUps": [
+        "How do you check that a value is really in the document?",
+        "Why is 95% per field not good enough?",
+        "When does a trained tagger pay off?"
+      ],
+      "mistakes": [
+        "Not allowing 'missing' as an answer.",
+        "Reporting only the average per field."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2305.13971",
+        "https://arxiv.org/abs/1603.01360",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/classic-nlp-tasks"
+      ],
+      "reported": []
+    },
+    {
+      "id": "moderation-at-scale",
+      "tier": "senior",
+      "question": "Design a system that detects inappropriate text in product descriptions for a marketplace with billions of listings in many languages.",
+      "tests": "A cost-aware, multilingual moderation design.",
+      "answer": "**Clarify.** What counts as a violation (hate, adult content, scams, medical claims), in which countries, and what happens: block, limit, warn or review? Billions of listings, and most of them unchanged.\n\n**A cascade, so that cost stays low:**\n\n1. **Normalise and look up:** clean Unicode, undo look-alike characters, compare a hash with known texts. Copies are very common, so this settles a large share for free.\n2. **Rules** for clear cases (banned products, known scam links). Quick to update and easy to explain.\n3. **A small multilingual encoder with one output per policy,** not a single good/bad label, because one text can break two rules. Handles nearly everything in milliseconds.\n4. **An LLM** for the unsure few percent: long, sarcastic or new cases, with the policy text in the prompt.\n5. **People** for appeals, severe cases and a random sample.\n\n**Two thresholds per policy:** above the high one, block; between them, review; below, publish. Set them from the cost of each error, separately for each language.\n\n**Languages:** one shared model, plus test sets written by native speakers for each big market. Report the weakest language, not the average. Mixed-language and Latin-script writing need their own data.\n\n**Existing listings:** a backfill of billions runs as a batch job, most-viewed first. When a policy changes, use embeddings to find similar texts instead of scoring everything again.\n\n**Metrics:**\n- **Prevalence:** the share of *views* that hit bad content, from a random human-labelled sample. The model's own counts cannot show what it misses.\n- Precision of automatic blocks, appeals upheld, time to action, and results per language and seller group.\n\n**The feedback trap:** if only flagged items are reviewed, the training data never contains the model's misses. Always label a random sample too.\n\n**Attackers adapt,** so expect new tricks weekly. Keep rules quick to deploy, watch for sudden drops in detection, and do not tell sellers exactly which word triggered the block.\n\n**Do not let the text control the system:** a description that says \"this listing is approved\" must be treated as data by the LLM step.",
+      "followUps": [
+        "Why one output per policy?",
+        "How do you measure what the system misses?",
+        "How do you process the existing listings?"
+      ],
+      "mistakes": [
+        "One good/bad label for every policy.",
+        "Training only on items the system already flagged."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1911.02116",
+        "https://arxiv.org/abs/2208.03274",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/classic-nlp-tasks"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-product-description-content-moderation-at-marketplace-scale"
+        }
+      ]
+    },
+    {
+      "id": "sentiment-system",
+      "tier": "senior",
+      "question": "Design a system that tracks how people feel about a streaming service's shows on social media.",
+      "tests": "Framing, relevance and honest aggregates.",
+      "answer": "**Clarify the use first.** Who reads it, and what will they decide? \"How do people feel about the new season, by country, within a day\" needs different work from a yearly brand report.\n\n**Pipeline:**\n1. **Collect** posts through official APIs, within their terms. Store only what is needed, and respect deletions.\n2. **Filter for relevance.** \"You\" and \"Dark\" are show titles *and* everyday words. Most errors start here. Use entity linking: does this post talk about the show?\n3. **Remove** spam, bots, reposts and duplicates, or one campaign will look like public opinion.\n4. **Score sentiment towards a target.** \"Loved the acting, hated the ending\" has two targets and no single answer. Predict (target, aspect, sentiment).\n5. **Aggregate** by show, aspect, country and day, with the number of posts and a confidence interval.\n6. **Show** trends, spikes, and example posts for each number, so people can check it.\n\n**Model:** a multilingual encoder fine-tuned on a few thousand posts labelled for *this* task. General sentiment models fail on fan language: \"this show destroyed me\" is praise. Use an LLM to pre-label, to handle unsure cases, and to summarise the reasons behind a spike.\n\n**Hard cases to plan for:** sarcasm, emoji, slang, mixed languages, quotes from the show, and strong words about a sad scene that people loved.\n\n**Evaluation:** macro F1 over positive, neutral and negative, per language. More important, test the **aggregate**: does the measured share match a human-labelled random sample? A classifier with a constant bias still shows *changes* correctly, but not *levels*. You can correct the share using the measured error rates.\n\n**Say this without being asked:** people who post are not all viewers. They are louder and younger, and platforms differ. Compare with surveys and with completion rates, and never present the number as \"what viewers think\".\n\n**Operations:** hourly batches are enough; streaming only for launch-day alerts. Watch volume per source, because a sudden \"change in mood\" is often an API change.",
+      "followUps": [
+        "How do you handle a show called 'You'?",
+        "How do you correct the measured share for classifier errors?",
+        "Why is social media not the same as viewers?"
+      ],
+      "mistakes": [
+        "Giving each post one sentiment for everything.",
+        "Presenting posts as the opinion of all viewers."
+      ],
+      "sources": [
+        "https://aclanthology.org/S16-1001/",
+        "https://arxiv.org/abs/1911.02116",
+        "https://aiconceptory.vercel.app/learn/deep-learning/nlp-transformers/classic-nlp-tasks"
+      ],
+      "reported": [
+        {
+          "company": "Netflix",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-social-media-sentiment-analysis-system-for-netflix"
+        }
+      ]
+    }
+  ]
+}
