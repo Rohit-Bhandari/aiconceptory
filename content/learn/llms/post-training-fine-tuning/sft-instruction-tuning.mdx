@@ -3,10 +3,154 @@ title: "SFT and instruction tuning"
 description: "Explain how a base model becomes an instruction-following assistant."
 id: "9-sft-instruction-tuning"
 number: "9.1"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 22
 difficulty: intermediate
 topics: ["Supervised fine-tuning data","Chat templates","What SFT can and cannot teach","Catastrophic forgetting"]
 ---
+
+Ask a freshly pretrained model "What is the capital of France?" and it may answer with the same question, again and again. It is not broken. It continues text, because that is all it has learned. This lesson turns it into something that answers. Lyft asks candidates how pretraining and fine-tuning differ, Voleon asks how to fine-tune on question-answer pairs, and Cohere asks for a whole training pipeline. By the end of this lesson you will be able to:
+
+- explain what changes when a base model becomes an assistant, and what does not,
+- prepare chat data and decide which tokens are graded,
+- predict what fine-tuning can teach, and what it will break.
+
+## Supervised fine-tuning data
+
+**Pretraining** gives a model knowledge of language and the world. The result is a **base model**. **Post-training** then shapes its behaviour, usually in steps:
+
+<Mermaid chart={`flowchart TB
+  B["base model<br/>continues text"] --> S["supervised fine-tuning (SFT)<br/>copies good answers"]
+  S --> P["preference training<br/>prefers better answers (9.2)"]
+  P --> R["reinforcement learning<br/>learns from checked results (9.3)"]`} />
+
+**Supervised fine-tuning (SFT)** is the first step. People, or a stronger model, write good answers to many prompts. The model then trains on them with the *same* next-token loss as before. Only the documents change.
+
+**Instruction tuning** is SFT on a wide mix of tasks: explain, translate, summarise, write code. The variety matters. In 2021, the FLAN study showed that a model tuned on many tasks also gets better at tasks it has never practised.
+
+**Here is the effect,** from the notebook. A small base model trains for 100 steps on 1,200 short examples, which takes about two minutes:
+
+| Question | Before | After |
+|---|---|---|
+| What is the capital of France? | Repeats the question without end | "The capital of France is Paris." |
+| Why do birds fly south in winter? | Repeats the question without end | "...because they need to find food in the winter." |
+
+**How much data?** Less than you might think, if it is good:
+
+| Model | Hand-made examples |
+|---|---|
+| InstructGPT (2022) | about 13,000 prompts |
+| Llama 2 (2023) | 27,540 |
+| LIMA (2023) | 1,000 |
+
+LIMA's authors chose those 1,000 examples with great care. **The model copies everything you show it:** the tone, the length, and the mistakes. So read a random sample of your data before every training run. Look for wrong answers, answers that are cut off, duplicates, and one type of task that crowds out the rest.
+
+## Chat templates
+
+A model sees one long row of tokens. It does not know what a "user" is. A **chat template** adds markers that show who is speaking and where each turn ends:
+
+```text
+<|im_start|>user
+What is the capital of France?<|im_end|>
+<|im_start|>assistant
+The capital of France is Paris.<|im_end|>
+```
+
+These markers are special tokens (lesson 7.1). Each model family has its own.
+
+**Which tokens should be graded?** The user's words are given. The model never has to write them. So we usually grade only the answer. This is called **loss masking**:
+
+<ChatLoss />
+
+Try these two things:
+
+- **Look at the end marker** `<|im_end|>`. Before training, the model gives it almost no chance. Afterwards it is the most likely way to go on. This is how a model learns to **stop**.
+- **Choose the long text and grade every token.** Most of the training signal now comes from the question, not from the answer.
+
+<VideoEmbed id="u8pitUokrfE" title="Loss masking with small numbers" credit="Easy Explain" start={234} end={341} />
+
+In code, you copy the tokens into a list of labels and set every ungraded position to `-100`. PyTorch's loss skips this value.
+
+**Three classic mistakes:**
+
+- The end marker is missing from the graded part. The model never learns to stop.
+- The template at training time differs from the one in production. One missing line break can be enough to hurt the answers.
+- The labels are shifted twice. Hugging Face models already shift them by one position.
+
+**Print one finished example and read it, token by token.** It takes a minute and finds most of these mistakes.
+
+## What SFT can and cannot teach
+
+SFT is good at teaching **behaviour**: answer the question, use this format, keep this tone, stop here. It is poor at teaching **facts**.
+
+In the notebook, the model learns the discoverers of twelve invented comets. Then we ask in three ways. Guessing gets about 1 of 12:
+
+| How we ask | Right |
+|---|---|
+| The same words as in training | **12 of 12** |
+| Other words | 3 of 12 |
+| The other way round: "Which comet did Tavik Orlund discover?" | **1 of 12** |
+
+It has learned sentences, not facts. Large models cope better with new wordings, above all when they see each fact in many forms. But the last row is a known problem for them too. It is called the **reversal curse**: a model trained on "A is B" does not learn "B is A" by itself.
+
+**There is a worse side effect.** We also asked who discovered the comet Halvorsen, which appears nowhere. The model answered: "The comet Halvorsen was discovered by Ines Calloway." It learned to always name someone. A 2024 study found the same pattern in a large model: the more unknown facts it learned through fine-tuning, the more it invented.
+
+<VideoEmbed id="GssyUp5j3oI" title="Fine-tuning teaches the format, not the facts" credit="TwinScale AI" start={265} end={391} />
+
+So:
+
+| You want | Use |
+|---|---|
+| A format, a tone, a fixed way of working | SFT |
+| Facts that change, or that need a source | Retrieval (RAG), lesson 9.4 |
+| Better judgement between two good answers | Preference training, lesson 9.2 |
+| Honest "I don't know" | Examples in which that *is* the right answer |
+
+## Catastrophic forgetting
+
+All skills share the same weights. Training on something new moves them, and nothing in that training protects the old skills. This is **catastrophic forgetting**.
+
+In the notebook, a company trains our assistant on 200 support messages, and nothing else. After 40 steps we ask:
+
+- **Question:** What is the capital of France?
+- **Answer:** "Thank you for contacting Acme Support! We are checking France and will email you within 24 hours."
+
+The support task looks perfect: its loss is almost zero. **If you test only the new task, you will not notice the damage.**
+
+<VideoEmbed id="Kr9xxWe01LE" title="Why new training overwrites old skills" credit="xajeel" start={92} end={143} />
+
+**What helps:**
+
+- **Replay.** Mix general examples into the training. In the notebook every second example is an old one, and the model answers both kinds of question again.
+- **Small steps.** Use a low learning rate and few passes through the data. The open Tülu 3 recipe used a rate of 0.000005 and two passes for its model with 8 billion parameters.
+- **Change less.** LoRA trains a small addition and leaves the original weights alone (lesson 9.5). It reduces forgetting, but does not remove it.
+- **Stay close to the old model.** Add a penalty when the new model's probabilities move far from the old ones (KL divergence, lesson 1.4).
+- **Test old skills every time,** next to the new task.
+
+## Notebook
+
+It takes about 6 minutes on a CPU and downloads a model of 270 MB:
+
+- What a base model does with a question.
+- The labels, token by token, and the loss calculated by hand.
+- Fine-tuning on 1,200 examples written by people.
+- A narrow training that ruins the assistant, and the repair with old examples.
+- Twelve invented facts, asked in three ways.
+
+<OpenInColab notebook="notebooks/post-training-fine-tuning/sft-instruction-tuning.ipynb" />
+
+### Common mistakes
+
+- Using SFT to load a company's documents into a model.
+- Forgetting the end marker, or using another model's template.
+- Grading the prompt by accident. Print the labels.
+- Collecting 50,000 careless examples instead of 1,000 good ones.
+- Testing only the new task.
+- Training until the training loss is almost zero.
+- Putting almost the same question into the training set and the test set.
+
+## Interview questions
+
+<InterviewQA lesson="9-sft-instruction-tuning" />

@@ -193,7 +193,7 @@ export const curriculum: Tab[] = [
         ['model-cards-benchmarks', 'Reading model cards and benchmarks', '', 'Read a model card and benchmark table critically.', ['What a model card tells you', 'Common benchmarks and what they test', 'Contamination and cherry-picking', 'Testing a model on your own task'], 22],
       ]),
       mod(9, 'post-training-fine-tuning', 'Post-training & fine-tuning', true, 'intermediate', [
-        ['sft-instruction-tuning', 'SFT and instruction tuning', '', 'Explain how a base model becomes an instruction-following assistant.', ['Supervised fine-tuning data', 'Chat templates', 'What SFT can and cannot teach', 'Catastrophic forgetting']],
+        ['sft-instruction-tuning', 'SFT and instruction tuning', '', 'Explain how a base model becomes an instruction-following assistant.', ['Supervised fine-tuning data', 'Chat templates', 'What SFT can and cannot teach', 'Catastrophic forgetting'], 22],
         ['rlhf-dpo', 'RLHF and DPO', 'h', 'Explain preference alignment with reward models, PPO and DPO.', ['Preference data', 'Reward models and PPO', 'DPO and its variants', 'RLHF vs DPO trade-offs']],
         ['reasoning-models', 'Reasoning models: RLVR, GRPO, test-time compute', 'ha', 'Explain how reinforcement learning from verifiable rewards builds reasoning models.', ['Verifiable rewards', 'GRPO in plain words', 'Test-time compute and long chains of thought', 'When reasoning models are worth the cost']],
         ['prompt-rag-finetune', 'Prompt vs RAG vs fine-tune', 'h', 'Choose between prompting, RAG and fine-tuning for a given problem.', ['What each approach changes', 'A decision flow with examples', 'Cost and maintenance', 'How to answer this in an interview']],
