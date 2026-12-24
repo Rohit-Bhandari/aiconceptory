@@ -61,6 +61,7 @@ import { DataPipeline } from '@/components/lesson/DataPipeline';
 import { TokensPerParameter } from '@/components/lesson/TokensPerParameter';
 import { MoeRouter } from '@/components/lesson/MoeRouter';
 import { ImageTokens } from '@/components/lesson/ImageTokens';
+import { ScoreGap } from '@/components/lesson/ScoreGap';
 import { NerScorer } from '@/components/lesson/NerScorer';
 import type { MDXComponents } from 'mdx/types';
 
@@ -129,6 +130,7 @@ export function getMDXComponents(components?: MDXComponents) {
     TokensPerParameter,
     MoeRouter,
     ImageTokens,
+    ScoreGap,
     NerScorer,
     ...components,
   } satisfies MDXComponents;
