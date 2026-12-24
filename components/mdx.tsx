@@ -58,6 +58,7 @@ import { ModelFamilies } from '@/components/lesson/ModelFamilies';
 import { FillBlank } from '@/components/lesson/FillBlank';
 import { RerankExplorer } from '@/components/lesson/RerankExplorer';
 import { DataPipeline } from '@/components/lesson/DataPipeline';
+import { TokensPerParameter } from '@/components/lesson/TokensPerParameter';
 import { NerScorer } from '@/components/lesson/NerScorer';
 import type { MDXComponents } from 'mdx/types';
 
@@ -123,6 +124,7 @@ export function getMDXComponents(components?: MDXComponents) {
     FillBlank,
     RerankExplorer,
     DataPipeline,
+    TokensPerParameter,
     NerScorer,
     ...components,
   } satisfies MDXComponents;

@@ -3,10 +3,134 @@ title: "Scaling laws and compute budgets"
 description: "Use scaling laws to reason about model size, data and compute."
 id: "8-scaling-laws"
 number: "8.2"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 20
 difficulty: intermediate
 topics: ["What scaling laws say","The Chinchilla result","Estimating training compute","Where scaling laws break down"]
 ---
+
+Training a large model can cost millions of dollars, and you usually get one try. So teams need to know *before* they start roughly how good the model will be, and how to split the money between a bigger model and more text. **Scaling laws** answer both questions. Meta asked about them in two reported 2026 interviews. By the end of this lesson you will be able to:
+
+- say what a scaling law is, and what it does not promise,
+- explain the Chinchilla result, and why many models today ignore its ratio on purpose,
+- estimate the compute, time and cost of a training run on paper.
+
+## What scaling laws say
+
+Make a language model bigger, give it more text, and its loss falls. The surprise is how **smoothly** it falls. Plotted on log scales, the points lie close to a straight line over many orders of magnitude.
+
+<VideoEmbed id="5eqRuVp65eY" title="The line AI models do not cross" credit="Welch Labs" start={0} end={79} />
+
+A common way to write it, with N for parameters and D for training tokens:
+
+$$
+\text{loss} \approx E + \frac{A}{N^{\alpha}} + \frac{B}{D^{\beta}}
+$$
+
+Read it as three parts:
+
+- **E is the floor.** Text is not fully predictable, so the loss never reaches zero.
+- **The second term is the price of a model that is too small.**
+- **The third term is the price of too little text.**
+
+The numbers A, B, E and the two powers are **fitted to experiments**. They are not laws of nature, and they change with the data, the tokeniser and the architecture.
+
+**Each step costs more than the last.** With one published fit, growing the model *and* its text by ten times each means 100 times more compute:
+
+| Parameters | Tokens | Predicted loss | Gain |
+|---|---|---|---|
+| 1 billion | 20 billion | 2.53 | |
+| 10 billion | 200 billion | 2.13 | 0.40 |
+| 100 billion | 2 trillion | 1.96 | 0.18 |
+
+## The Chinchilla result
+
+Suppose your compute is fixed. A bigger model then gets less text, and more text means a smaller model. Which split is best?
+
+In 2020 an OpenAI study suggested putting most extra compute into a **bigger model**. Teams followed: GPT-3 had 175 billion parameters but only 300 billion tokens.
+
+In 2022 DeepMind trained over 400 models and found a different answer: **grow both at the same rate.** For their setup this came to about **20 tokens per parameter**. They tested it with one large model, Chinchilla:
+
+| | Gopher | Chinchilla |
+|---|---|---|
+| Parameters | 280 billion | 70 billion |
+| Training tokens | 300 billion | 1.4 trillion |
+| Compute | About the same | About the same |
+| Score on MMLU | 60.0% | **67.6%** |
+
+This five-minute summary explains it well:
+
+<VideoEmbed id="qjPBhn5POSQ" title="Chinchilla and the 20-tokens rule" credit="Papers by Hand" start={34} end={309} />
+
+One reason for the disagreement was the **learning rate schedule**. The earlier study used the same schedule for every run, so shorter runs never got a schedule that fitted them.
+
+**Now look at what happened next:**
+
+<TokensPerParameter />
+
+**Why does Llama 3 8B use 1,875 tokens per parameter?** Because the Chinchilla rule answers a narrow question: *what is the best model for this **training** budget?* A model that serves millions of people also costs money for every answer, and that cost grows with its size. Training a small model for much longer costs more once, and saves money on every request.
+
+So **20 to 1 is not a target**. It is the cheapest point for training only.
+
+## Estimating training compute
+
+One formula covers most interview questions about dense models:
+
+$$
+\text{operations} \approx 6 \times \text{parameters} \times \text{tokens}
+$$
+
+Where the 6 comes from: about 2 operations per parameter for the forward pass (a multiply and an add), and about 4 for the backward pass.
+
+**Worked example: 70 billion parameters, 1.4 trillion tokens.**
+
+1. **Operations:** 6 × 70 billion × 1.4 trillion ≈ 5.9 × 10²³.
+2. **Speed of one GPU:** an H100 can do about 989 trillion operations a second at 16-bit precision. Real training runs reach perhaps 40% of that. Say 400 trillion.
+3. **GPU-hours:** 5.9 × 10²³ ÷ (4 × 10¹⁴) ≈ 1.5 billion seconds ≈ **410,000 GPU-hours**.
+4. **With 1,000 GPUs:** about **17 days**.
+5. **Cost at an assumed 2.50 dollars per GPU-hour:** about **1 million dollars**.
+
+Check it against a real paper: for Llama 3 405B with 15.6 trillion tokens, the formula gives 3.8 × 10²⁵, the same number Meta reports.
+
+**What this leaves out:** failed runs, experiments, data work, evaluation and salaries. DeepSeek-V3's paper gives 5.6 million dollars for its official training run, and says plainly that earlier research and experiments are not included.
+
+**Mixture-of-experts models** use only some of their parameters for each token, so count the *active* ones. Lesson 8.3 explains why.
+
+## Where scaling laws break down
+
+- **They predict loss, not usefulness.** Lower loss usually means better answers, but it does not tell you whether the model can do *your* task.
+- **The fits are fragile.** A 2024 replication found that the best-known formula in the Chinchilla paper did not fit its own data well. Refitted, it agreed with the paper's other two methods. The main conclusion survived; the exact numbers did not.
+- **Text runs out.** A 2023 study found that repeating the data up to about four times is nearly as good as new text. After that, the benefit fades.
+- **Data quality moves the line.** Better text gives a lower loss for the same compute (lesson 8.1).
+- **They cover pretraining only.** Fine-tuning, reasoning training and longer thinking at answer time improve models in ways that these curves do not show (lesson 9.3).
+
+**Do abilities appear suddenly?** Some skills seem to jump from zero to good at a certain size. Often the **scoring** is the cause. Suppose an answer needs ten steps in a row, and each step is right with a probability that grows smoothly:
+
+| Each step right | All ten right |
+|---|---|
+| 50% | 0.1% |
+| 80% | 11% |
+| 95% | 60% |
+
+The model improved steadily, but an all-or-nothing score makes it look like a jump. Give partial credit, and much of the jump disappears. This does not explain every case, but check it first.
+
+**In practice, use your own small runs.** Train a few small models with your data, fit a curve, predict the next size up, and check the prediction before spending the real budget.
+
+## Notebook
+
+The notebook for this lesson is **coming later**. Until then, repeat the worked example with other numbers: how long would 8 billion parameters and 15 trillion tokens take on 1,000 GPUs? (About 21 days.)
+
+### Common mistakes
+
+- Treating 20 tokens per parameter as the goal for every model.
+- Using a GPU's peak speed to plan a schedule.
+- Quoting the price of the final run as the price of the project.
+- Reading a scaling law as a promise about abilities.
+- Predicting far beyond the largest model you trained.
+- Counting all the parameters of a mixture-of-experts model.
+
+## Interview questions
+
+<InterviewQA lesson="8-scaling-laws" />
