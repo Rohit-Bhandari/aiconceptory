@@ -3,10 +3,137 @@ title: "LoRA and QLoRA"
 description: "Fine-tune a model cheaply with low-rank adapters."
 id: "9-lora-qlora"
 number: "9.5"
-status: planned
+status: published
 hot: false
 lab: true
-minutes: 30
+minutes: 25
 difficulty: intermediate
 topics: ["The low-rank idea","QLoRA and 4-bit base models","Choosing rank and target modules","Lab: fine-tune a small model with LoRA"]
 ---
+
+Fine-tuning a model with 8 billion weights the classic way needs almost 100 GB of GPU memory, and leaves you with another 16 GB file for every task. LoRA needs a fraction of that, and the file is smaller than a photo album. It is one of the most frequent topics in this field: Netflix, ByteDance, Siemens and UiPath ask how it works, and one bank asks you to count its weights on the spot. By the end of this lesson you will be able to:
+
+- explain LoRA with a picture and calculate its size,
+- say what QLoRA adds, and what fits on which GPU,
+- build LoRA yourself and use it for a real task.
+
+## The low-rank idea
+
+Fine-tuning changes a weight matrix $W$ into $W + \Delta W$. The change $\Delta W$ is as large as $W$. LoRA (low-rank adaptation, 2021) bets that this change is *simple*. It writes it as the product of two thin matrices:
+
+$$
+W' = W + \frac{\alpha}{r}\, B A
+$$
+
+- $W$ is **frozen**. It is only read.
+- $A$ squeezes the input into $r$ numbers. $B$ expands them to full size again.
+- $r$ is the **rank**: how many independent directions the change may use. Often it is 8 or 16.
+- $\alpha$ sets the strength.
+
+<VideoEmbed id="DhRoTONcyZE" title="LoRA in two questions, by its inventor" credit="Edward Hu" start={94} end={175} />
+
+**Count it once by hand.** A layer has 4,096 inputs and 4,096 outputs:
+
+- all weights: 4,096 × 4,096 = 16.8 million,
+- LoRA with rank 8: 8 × (4,096 + 4,096) = **65,536**, or 0.4%.
+
+The rule is *rank × (inputs + outputs)*. Remember it, it is a popular question.
+
+**Three details that matter:**
+
+- **$B$ starts at zero.** So at the first step the model behaves exactly like the original. In the notebook, the difference is 0.0.
+- **Less memory for training.** Gradients and the optimiser's values are needed only for the small matrices. In full fine-tuning they take five times as much memory as the weights themselves.
+- **No price at answer time.** $BA$ has the same shape as $W$, so you can add it once and remove the small matrices. This is called **merging**.
+
+**One base model, many adapters.** The small matrices are called an **adapter**. You can keep one frozen model in memory and a separate adapter for each customer or task. In the notebook, one adapter is 1.9 MB, and the model is 538 MB.
+
+## QLoRA and 4-bit base models
+
+With LoRA, the frozen weights are now the largest part. They are never changed, only read. So why store them exactly?
+
+**QLoRA** (2023) stores the frozen model in **4 bits** per weight, and trains a LoRA adapter on top in normal precision:
+
+- **NF4:** weights lie mostly near zero. The 16 possible values are placed close together there, and further apart at the edges.
+- **Double quantisation:** the scaling numbers of each block are compressed as well.
+- For each multiplication, a layer is expanded for a moment and then forgotten.
+
+<VideoEmbed id="DHwoSSDNXI0" title="How QLoRA saves memory" credit="Papers by Hand" start={60} end={153} />
+
+The authors trained a model with 65 billion weights on a single 48 GB card, instead of more than 780 GB. Try it for other models:
+
+<LoraCalculator />
+
+**What does it cost?** Training is somewhat slower, because of the constant expanding. The quality is often the same: in the notebook, LoRA and QLoRA both reach about 91%.
+
+**Be careful when merging.** If you add the adapter to the 4-bit weights, you round again. It is safer to load the model in 16 bits, merge there, and compress the result afterwards if needed. Then test it again.
+
+## Choosing rank and target modules
+
+**Target modules** are the layers that get an adapter.
+
+| Setting | A good start | Change it when |
+|---|---|---|
+| Rank | 8 or 16 | Quality stays below a full fine-tuning: double it |
+| Where | All attention and MLP layers | Memory is short: only q and v |
+| α | Twice the rank | Rarely. If you change it, treat it like the learning rate |
+| Learning rate | 0.0001 to 0.0002 | The loss jumps: lower it |
+| Dropout | 0 to 0.1 | Few examples: raise it |
+
+The learning rate is higher than for full fine-tuning, because the small matrices start from nothing.
+
+**The rank matters less than most people think.** From the notebook, for a real task with ten topics:
+
+| | Trained weights | Right |
+|---|---|---|
+| No training | 0 | 3% |
+| Rank 1 | 57,600 | 86% |
+| Rank 8 | 460,800 | 91% |
+| Full fine-tuning | 134.5 million | 96% |
+
+Even a single direction per layer goes most of the way. Full fine-tuning is still a little better here. **LoRA is a trade, not magic.** A 2024 study with larger models found the same: for hard new skills such as code and maths, LoRA learned less than full fine-tuning, but it also forgot less.
+
+**When is LoRA not enough?** When the model must learn a lot that is really new, such as another language, or when you have billions of tokens of training text.
+
+## Lab: fine-tune a small model with LoRA
+
+**The job:** a bank receives thousands of messages. "I am still waiting on my card?" should go to the team for card delivery. You will teach a small model to choose between ten topics, with 480 real customer messages.
+
+**Your steps:**
+
+1. Write the LoRA layer. It has about ten lines.
+2. Check it against the PEFT library. The outputs must be the same.
+3. Measure the untrained model.
+4. Train for a minute or two and measure again.
+5. Compare rank 1, rank 8 and full fine-tuning.
+6. Merge the adapter and check that nothing has changed.
+7. Repeat it with a model in 4 bits.
+
+**What you should see:** 3% before, about 91% after one to two minutes of training on a CPU.
+
+<OpenInColab notebook="notebooks/post-training-fine-tuning/lora-qlora.ipynb" />
+
+It takes about 8 minutes on a CPU and downloads a model of 270 MB. The 4-bit part runs on a CPU as well, so you do not need a GPU.
+
+**In your own projects,** the PEFT library does the first step for you:
+
+```python
+from peft import LoraConfig, get_peft_model
+
+model = get_peft_model(model, LoraConfig(r=8, lora_alpha=16, target_modules=["q_proj", "v_proj"], task_type="CAUSAL_LM"))
+model.print_trainable_parameters()
+model.save_pretrained("my-adapter")      # a few megabytes
+```
+
+### Common mistakes
+
+- Saying that LoRA makes the model smaller at answer time. It does not.
+- Starting both matrices at zero. Then neither of them ever learns.
+- Raising the rank when the data is the problem.
+- Using the learning rate of a full fine-tuning, and wondering why nothing happens.
+- Changing the rank without looking at α, which changes the strength.
+- Loading an adapter on a different base model from the one it was trained on.
+- Merging into 4-bit weights and not testing again.
+
+## Interview questions
+
+<InterviewQA lesson="9-lora-qlora" />

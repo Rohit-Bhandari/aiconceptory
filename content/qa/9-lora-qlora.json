@@ -1,0 +1,375 @@
+{
+  "lesson": "9-lora-qlora",
+  "researched": "2026-12-24",
+  "questions": [
+    {
+      "id": "how-lora-works",
+      "tier": "must",
+      "question": "How does LoRA work, and what does the rank control?",
+      "tests": "The formula, the freezing, the start at zero.",
+      "answer": "**LoRA leaves the weights as they are and learns only a small addition to them.**\n\n`W' = W + (alpha / r) · B · A`\n\n- **W** is frozen.\n- **A** has the shape r × inputs. It squeezes the input into r numbers.\n- **B** has the shape outputs × r. It expands them again.\n- Only A and B are trained.\n\n**Why can this work?** For a new task, the needed change is usually much simpler than the whole matrix. A few directions are enough.\n\n**The rank r** is the number of independent directions the change may use. It sets the number of trained weights: `r × (inputs + outputs)`. For a 4096 × 4096 layer and r = 8, this is 65,536 instead of 16.8 million: 0.4%.\n\n**More rank is not always better.** In a small experiment with ten topics, rank 1 reached 86%, rank 8 reached 91%, and full fine-tuning 96%. I start with 8 or 16, and raise it only if quality stops too low.\n\n**Details that show understanding:**\n- **B starts at zero,** so the model behaves like the original at the first step. A starts with random values. If both were zero, no gradient would flow and nothing would be learned.\n- **alpha / r** sets the strength. It also keeps the strength similar when you change r.\n- **Merging:** after training, B·A can be added to W. Then the model is as fast as before.",
+      "followUps": [
+        "Why must A not start at zero too?",
+        "What does alpha do?",
+        "Does LoRA make answers faster?"
+      ],
+      "mistakes": [
+        "Saying that LoRA compresses the model.",
+        "Calling the rank the number of layers."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2106.09685",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/lora-qlora"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-does-lora-work-and-what-does-its-rank-control"
+        },
+        {
+          "company": "Netflix",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/compare-losses-and-explain-lora"
+        },
+        {
+          "company": "UiPath",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/llm-fundamentals-transformer-internals-beam-search-decoding-and-lora-fine-tuning"
+        }
+      ]
+    },
+    {
+      "id": "count-lora-parameters",
+      "tier": "must",
+      "question": "Why is LoRA needed? A layer has a 500 × 1000 weight matrix. How many weights does LoRA train at rank 8?",
+      "tests": "A calculation in the head.",
+      "answer": "**Why it is needed:** full fine-tuning trains all weights. For each one, training must keep not only the weight, but also its gradient and two values for the Adam optimiser. For a model with 1 billion weights, this is about 12 GB instead of 2 GB. And every task leaves a full copy of the model.\n\n**The calculation:**\n- full matrix: 500 × 1000 = **500,000**\n- A: 8 × 500 = 4,000\n- B: 1000 × 8 = 8,000\n- LoRA together: **12,000**, or 2.4%\n\nIn one formula: `r × (inputs + outputs)` = 8 × 1,500.\n\n**The larger the matrix, the greater the gain:**\n\n| Matrix | Full | Rank 8 | Share |\n|---|---|---|---|\n| 500 × 1000 | 500,000 | 12,000 | 2.4% |\n| 4096 × 4096 | 16,777,216 | 65,536 | 0.4% |\n\nThe full matrix grows with the *product* of its sides, LoRA only with their *sum*.\n\n**For a whole model:** multiply by the number of adapted matrices per block and by the number of blocks. With q and v in 32 blocks of width 4096, both square: 2 × 32 × 65,536 = 4.2 million, for a model of 7 billion. That is 0.06%.\n\n**When would LoRA not save anything?** When r × (inputs + outputs) reaches inputs × outputs. For 500 × 1000 this is at r = 333.",
+      "followUps": [
+        "What if the layer has a bias?",
+        "How large is the file with these weights?",
+        "How does the count change if you add the MLP layers?"
+      ],
+      "mistakes": [
+        "Forgetting one of the two matrices.",
+        "Calculating 8 × 500 × 1000."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2106.09685",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/lora-qlora"
+      ],
+      "reported": [
+        {
+          "company": "Raiffeisenbank",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/lora-why-it-is-needed-and-how-to-count-adapter-parameters-at-rank-8"
+        },
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-does-lora-work-and-what-does-its-rank-control"
+        }
+      ]
+    },
+    {
+      "id": "qlora",
+      "tier": "must",
+      "question": "What does QLoRA add to LoRA? Where does the memory saving come from?",
+      "tests": "Four bits for frozen weights only.",
+      "answer": "**With LoRA, most of the memory goes to the frozen weights.** They are only read, never changed. QLoRA therefore stores them in **4 bits** instead of 16, and trains the LoRA matrices in normal precision.\n\n**Three ideas from the paper (2023):**\n1. **NF4.** Weights are mostly close to zero. The 16 possible values are placed to fit this, instead of at equal distances.\n2. **Double quantisation.** Each block of 64 weights needs a scaling number. These numbers are compressed too, which saves about 0.4 bits per weight.\n3. **Paged optimiser.** If memory gets short for a moment, optimiser values move to normal RAM.\n\n**What happens in a step?** A layer's weights are expanded to 16 bits for the multiplication and then dropped. The gradient flows *through* them to A and B.\n\n**Memory for a model with 7 billion weights, without the working memory for texts:**\n\n| | Weights | Gradients and optimiser | Together |\n|---|---|---|---|\n| Full, 16 bits | 14 GB | 70 GB | 84 GB |\n| LoRA | 14 GB | under 0.1 GB | about 14 GB |\n| QLoRA | about 4 GB | under 0.1 GB | about 4 GB |\n\nThe authors trained a 65-billion model on one 48 GB card.\n\n**The price:**\n- somewhat slower steps,\n- small rounding errors in the base model, which the adapter largely learns to balance,\n- care when merging: load the model in 16 bits first.",
+      "followUps": [
+        "Why can't you train the 4-bit weights directly?",
+        "How do you serve a QLoRA model?",
+        "What else needs memory during training?"
+      ],
+      "mistakes": [
+        "Saying that the adapter is trained in 4 bits.",
+        "Forgetting the memory for the texts."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2305.14314",
+        "https://arxiv.org/abs/2106.09685",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/lora-qlora"
+      ],
+      "reported": [
+        {
+          "company": "Hugging Face",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "lora-vs-full",
+      "tier": "must",
+      "question": "LoRA or full fine-tuning: what are the trade-offs, and when does LoRA fall short?",
+      "tests": "An honest comparison.",
+      "answer": "| | LoRA | Full fine-tuning |\n|---|---|---|\n| Trained weights | Often under 1% | 100% |\n| Memory | About the model itself | About six times the 16-bit model |\n| Stored per task | Megabytes | A whole model |\n| Learning new, hard skills | Weaker | **Stronger** |\n| Keeping old skills | Usually better | Riskier |\n| Many tasks on one model | Easy to switch | One model for each |\n\n**My default is LoRA.** For style, format, classification or a well-defined task, the result is usually close, and I can try ten versions for the price of one.\n\n**When LoRA falls short:**\n- The model must learn a lot that is new, such as a new language or a rare programming language.\n- There is a very large amount of training text (continued pre-training).\n- The rank is too small for the variety of the data.\n- Only q and v were adapted, but the task needs the MLP layers.\n\nA 2024 study found this on code and maths: LoRA learned less than full fine-tuning, but also forgot less.\n\n**Before I blame LoRA,** I check: learning rate (LoRA needs a higher one), adapters in all layers, rank 32 or 64, and above all the data. Only then do I pay for a full fine-tuning.\n\n**The rest is the same:** the data format, the chat template, and the loss (cross-entropy on the answer tokens only).",
+      "followUps": [
+        "How do you notice that the rank is the limit?",
+        "Why does LoRA forget less?",
+        "Which learning rate would you start with?"
+      ],
+      "mistakes": [
+        "Saying that LoRA is always just as good.",
+        "Comparing both with the same learning rate."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2106.09685",
+        "https://arxiv.org/abs/2405.09673",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/lora-qlora"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/lora-vs-full-supervised-fine-tuning-trade-offs-training-data-format-and-loss"
+        },
+        {
+          "company": "Siemens",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/choose-lora-for-fine-tuning-and-explain-its-limitations"
+        },
+        {
+          "company": "Cohere",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "implement-lora",
+      "tier": "often",
+      "question": "Implement a LoRA layer in PyTorch, and show that merging does not change the output.",
+      "tests": "Correct shapes, freezing, starting values.",
+      "answer": "```python\nimport torch\nimport torch.nn as nn\n\nclass LoRA(nn.Module):\n    def __init__(self, layer, rank=8, alpha=16):\n        super().__init__()\n        self.layer, self.scale = layer, alpha / rank\n        for p in layer.parameters():\n            p.requires_grad = False                                    # the old weights stay as they are\n        self.a = nn.Parameter(torch.randn(rank, layer.in_features) / rank)\n        self.b = nn.Parameter(torch.zeros(layer.out_features, rank))   # zero: the first output is unchanged\n\n    def forward(self, x):\n        return self.layer(x) + self.scale * (x @ self.a.T @ self.b.T)\n\n    @torch.no_grad()\n    def merge(self):\n        self.layer.weight += self.scale * (self.b @ self.a)\n        return self.layer\n\ntorch.manual_seed(0)\nlayer, x = nn.Linear(500, 1000, bias=False), torch.randn(4, 500)\nbefore = layer(x)\nlora = LoRA(layer)\nprint(torch.equal(before, lora(x)))                                    # True\nprint(sum(p.numel() for p in lora.parameters() if p.requires_grad))    # 12000\nlora.b.data.normal_(std=0.02)                                          # as if it had been trained\nwanted = lora(x)\nprint(torch.allclose(wanted, lora.merge()(x), atol=1e-5))              # True\n```\n\n**What I would point out while writing:**\n- **Freeze first.** Otherwise the optimiser also changes the original weights.\n- **Shapes:** `x @ A.T` gives r numbers per input, `@ B.T` expands them to the output size. Never build `B @ A` during training. It would need the memory of the full matrix.\n- **The start:** B is zero, so the output is exactly the same at first. The code checks this.\n- **Merging** adds `scale · B · A` to the weight. The result is equal up to rounding.\n\n**What I would add for real use:**\n- dropout on the input of A,\n- a function to undo the merge,\n- saving only A and B,\n- for models with 4-bit weights: expand before merging.\n\n**Tests:** the same output at the start, 12,000 trained weights, the original weight unchanged after a training step, the same output after merging.",
+      "followUps": [
+        "How would you do this for a convolution layer?",
+        "What changes if A and B are both zero?",
+        "How do you apply this to all layers of a model?"
+      ],
+      "mistakes": [
+        "Registering the frozen weight in the optimiser.",
+        "Forgetting the scale when merging."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2106.09685",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/lora-qlora"
+      ],
+      "reported": []
+    },
+    {
+      "id": "estimate-memory",
+      "tier": "often",
+      "question": "Estimate the GPU memory for fine-tuning a 7B model: full with Adam, LoRA and QLoRA.",
+      "tests": "Bytes per weight, plus what is not in the formula.",
+      "answer": "**Count the bytes for each weight.** 7 billion weights × 1 byte = 7 GB.\n\n**Full fine-tuning** (weights and gradients in 16 bits, Adam in 32 bits):\n\n| | Bytes | 7B model |\n|---|---|---|\n| Weights | 2 | 14 GB |\n| Gradients | 2 | 14 GB |\n| Adam: two values | 4 + 4 | 56 GB |\n| **Together** | **12** | **84 GB** |\n\nIf you also keep a 32-bit master copy of the weights, add 28 GB.\n\n**LoRA,** rank 8 on q and v, about 4.2 million trained weights:\n- frozen weights: 14 GB\n- everything for A and B in 32 bits: 4.2 million × 16 bytes = 0.07 GB\n- **about 14 GB**\n\n**QLoRA:** 4 bits plus scaling numbers, about 0.52 bytes per weight, and the embeddings stay in 16 bits: **about 4 GB**.\n\n**On top, in all cases: the activations.** The intermediate results of the forward pass are needed for the gradients. They grow with batch size × text length × number of layers, and can reach many GB. What helps:\n- gradient checkpointing: save only some results and calculate the others again, for about a third more time,\n- smaller batches, with gradients added up over several steps,\n- attention code that does not store the whole attention table.\n\n**In practice:** full on several cards, LoRA on one 24 GB card with short texts and small batches, QLoRA on 12 to 16 GB. I always measure the peak with one step at the longest text.",
+      "followUps": [
+        "How does the sum change for 70B?",
+        "What does 8-bit Adam save?",
+        "Why do activations matter with LoRA too?"
+      ],
+      "mistakes": [
+        "Counting only the weights.",
+        "Forgetting that activations grow with text length."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2106.09685",
+        "https://arxiv.org/abs/2305.14314",
+        "https://arxiv.org/abs/1604.06174",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/lora-qlora"
+      ],
+      "reported": [
+        {
+          "company": "Voleon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/estimate-fine-tuning-memory-requirements"
+        },
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Hugging Face",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "choose-rank-modules",
+      "tier": "often",
+      "question": "How do you choose the rank, alpha, the target modules and the learning rate for LoRA?",
+      "tests": "Good defaults and a search with few runs.",
+      "answer": "**My starting point:**\n\n| Setting | Start | Direction |\n|---|---|---|\n| Rank | 16 | Up if the training loss stays too high |\n| alpha | 32 (twice the rank) | Leave it, change the learning rate instead |\n| Modules | All linear layers of attention and MLP | Only q and v if memory is short |\n| Learning rate | 0.0002 | Down if the loss jumps |\n| Dropout | 0.05 | Up with little data |\n\n**In which order do I tune?** Data first, then the learning rate, then the modules, and the rank last. The learning rate usually changes more than the rank.\n\n**What the curves tell me:**\n- *Training loss high, test loss high:* the model learns too little. More steps, a higher learning rate, more modules, a higher rank.\n- *Training loss low, test loss rising:* it memorises. Fewer epochs, more data, a lower rank, dropout.\n\n**The trap with alpha:** the strength is alpha / r. If I raise r from 8 to 64 and leave alpha at 16, the addition gets eight times weaker. A 2023 paper suggests dividing by the *square root* of r, so that high ranks work better (rsLoRA).\n\n**Why a higher learning rate than for full fine-tuning?** The small matrices start from nothing, while the full weights only need small corrections. Some even use a higher rate for B than for A (LoRA+).\n\n**A cheap search:** 10% of the data, three learning rates, one rank. Then the best with a second rank.",
+      "followUps": [
+        "What does DoRA change?",
+        "How would you notice that alpha is too high?",
+        "Would you also adapt the embeddings?"
+      ],
+      "mistakes": [
+        "Trying ten ranks and only one learning rate.",
+        "Changing the rank without checking alpha / r."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2106.09685",
+        "https://arxiv.org/abs/2312.03732",
+        "https://arxiv.org/abs/2402.12354",
+        "https://arxiv.org/abs/2402.09353",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/lora-qlora"
+      ],
+      "reported": [
+        {
+          "company": "Siemens",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/choose-lora-for-fine-tuning-and-explain-its-limitations"
+        }
+      ]
+    },
+    {
+      "id": "peft-overview",
+      "tier": "often",
+      "question": "What is PEFT? Compare LoRA with other parameter-efficient methods.",
+      "tests": "Overview without a long list.",
+      "answer": "**PEFT** (parameter-efficient fine-tuning) is the family of methods that train only a small number of weights and leave the rest frozen. It is also the name of the Hugging Face library.\n\n| Method | What is trained | Weak point |\n|---|---|---|\n| **LoRA** | Small matrices next to weight matrices | Less room for very new skills |\n| **Adapter layers** | Small extra layers inside each block | They stay, so answers get slower |\n| **Prompt tuning** | Vectors in front of the input | Weak for small models, uses input space |\n| **Prefix tuning** | Such vectors in every layer | Harder to train |\n| **BitFit** | Only the bias values | Limited, and many modern models have none |\n\n**Why LoRA won:**\n- After merging, there is no extra time per answer.\n- It works in every linear layer, also in image models.\n- Files are small and easy to exchange.\n- It works well with 4-bit weights.\n\n**Variants worth knowing:** QLoRA (4-bit base), DoRA (splits each weight column into length and direction, often a bit better at low rank), rsLoRA (another scaling for high ranks).\n\n**What they have in common:** less memory, small files, often less forgetting. **What they do not solve:** bad data, a missing test set, or missing facts.",
+      "followUps": [
+        "Why do adapter layers slow a model down?",
+        "Can you combine two LoRA adapters?",
+        "When would you use prompt tuning?"
+      ],
+      "mistakes": [
+        "Using PEFT and LoRA as the same word.",
+        "Listing methods without saying which you would use."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2106.09685",
+        "https://arxiv.org/abs/1902.00751",
+        "https://arxiv.org/abs/2104.08691",
+        "https://arxiv.org/abs/2101.00190",
+        "https://arxiv.org/abs/2402.09353",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/lora-qlora"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Sarvam AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "merge-and-serve",
+      "tier": "often",
+      "question": "You trained an adapter. Do you merge it or keep it separate? What can go wrong?",
+      "tests": "Serving with one or many adapters.",
+      "answer": "| | Merge | Keep separate |\n|---|---|---|\n| Speed | Like the original | A little slower |\n| Several tasks | One full model for each | **One base model, many small adapters** |\n| Undo or replace | New file of many GB | Exchange a few MB |\n| Tools | Works everywhere | The server must support adapters |\n\n**My rule:** one adapter with high volume: merge. Many customers or tasks: keep separate. Modern servers can handle different adapters within one batch.\n\n**What can go wrong:**\n1. **Wrong base model.** An adapter fits exactly the version it was trained on. With another one, there may be no error message, only bad answers. I save the exact version with the adapter.\n2. **Merging into 4-bit weights.** The result is rounded again, and small changes can get lost. Better: load in 16 bits, merge, test, then compress.\n3. **Forgotten scale.** Without alpha / r, the addition has the wrong strength.\n4. **Merged twice,** or merged and also loaded.\n5. **Different chat template** in training and in use.\n\n**How I check it:** the same 50 inputs before and after merging. The scores should be almost the same. In a small test of mine in 32 bits, the largest difference was 0.00005. Then the full test set on the final version, exactly as it will run.",
+      "followUps": [
+        "How would you serve 500 adapters?",
+        "Can you add two adapters together?",
+        "How do you go back to an older version?"
+      ],
+      "mistakes": [
+        "Testing the separate version and launching the merged one.",
+        "Not noting the version of the base model."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2106.09685",
+        "https://arxiv.org/abs/2305.14314",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/lora-qlora"
+      ],
+      "reported": []
+    },
+    {
+      "id": "design-finetuning-platform",
+      "tier": "senior",
+      "question": "Design a fine-tuning service where many customers upload data and get their own model.",
+      "tests": "LoRA as the basis of the architecture, plus isolation.",
+      "answer": "**Central decision: LoRA adapters on a few shared base models.** Each customer then needs megabytes, not a copy of the model, and many can share the same GPUs.\n\n**1. Questions first:** how many customers, how much data, which base models, how fast must a job start, which rules apply to the data?\n\n**2. The path of a job:**\n\n```\nupload -> check -> queue -> training -> test -> register -> serve\n```\n\n- **Check:** format, length, duplicates, personal data, forbidden content. Show the price before starting.\n- **Queue:** fair between customers, with limits. Small jobs do not wait behind large ones.\n- **Training:** workers in their own sandbox. Save the state regularly, so that cheaper interruptible machines can be used.\n- **Test:** the customer's held-back examples, plus a general safety test. Fine-tuning can weaken a model's safe behaviour even with harmless data.\n- **Register:** adapter, version of base model, data and settings.\n\n**3. Serving:**\n- Base model stays on the GPU. Adapters are loaded on demand and kept while they are used.\n- Requests with different adapters go into one batch.\n- Customers with high volume get a merged model on their own machines.\n\n**4. Isolation, the most important point:** separate keys and storage per customer, a check that a request may use this adapter, no data of one customer in another's training, and deletion that includes adapters.\n\n**On AWS, for example:** S3 with customer keys, a queue, SageMaker or Kubernetes for the training, a registry, GPU servers with automatic scaling.\n\n**5. What I measure:** waiting time and failure rate of jobs, cost per job, time to load a cold adapter, response time, quality before and after.\n\n**What happens when the base model is replaced?** All adapters must be trained again. So keep the data and settings, run old and new side by side, and announce an end date.",
+      "followUps": [
+        "How do you keep cold starts short?",
+        "A customer uploads harmful data. What happens?",
+        "How do you set the price?"
+      ],
+      "mistakes": [
+        "A full model for each customer.",
+        "Forgetting the move to a new base model."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2106.09685",
+        "https://arxiv.org/abs/2305.14314",
+        "https://arxiv.org/abs/2310.03693",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/lora-qlora"
+      ],
+      "reported": [
+        {
+          "company": "Together AI",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-an-aws-fine-tuning-platform-for-llms"
+        }
+      ]
+    },
+    {
+      "id": "lora-underperforms",
+      "tier": "senior",
+      "question": "Your LoRA model is much worse than expected. How do you find the cause?",
+      "tests": "A systematic search from cheap to expensive.",
+      "answer": "**I go from the frequent and cheap causes to the rare and expensive ones.**\n\n**1. Does it learn at all? (minutes)**\n- Overfit on 10 examples. The loss must go close to zero. If not, there is a bug.\n- Is the number of trained weights right? Are there gradients in A and B?\n- Is the adapter really active when I test?\n\n**2. Does it see the right thing? (minutes)**\n- Print one finished example with all special tokens.\n- Is the loss calculated only on the answer? Is there an end token?\n- Is the same chat template used in training and in the test?\n\n**3. Is the training set up well? (hours)**\n- Learning rate: try three values. A value suited to full fine-tuning is often too low.\n- alpha / r: is it very small by accident?\n- Only q and v? Then add all linear layers.\n\n**4. Is it the data? (hours)**\n- Read 50 examples. Contradictions? Mistakes? Too similar?\n- Train with 25%, 50% and 100%. If quality still rises, more data will help.\n\n**5. Is LoRA the limit? (days)**\n- Rank 8, 32, 128. If quality keeps rising, the task needs more room.\n- One full fine-tuning on a smaller model of the same family, as a comparison.\n\n**6. Is it the wrong tool?** If facts are missing, no rank will help.\n\n**I judge by the test for the task,** not by the loss. And I compare with the base model *with a good prompt*. Sometimes the adapter is fine, and only the expectation was wrong.\n\n**Change one thing at a time** and write it down.",
+      "followUps": [
+        "Training loss is low, but the answers are bad. What now?",
+        "What if it works only with short inputs?",
+        "When would you stop and choose a larger base model?"
+      ],
+      "mistakes": [
+        "Raising the rank first.",
+        "Changing five settings at once."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2106.09685",
+        "https://arxiv.org/abs/2405.09673",
+        "https://arxiv.org/abs/2312.03732",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/lora-qlora"
+      ],
+      "reported": [
+        {
+          "company": "Siemens",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/choose-lora-for-fine-tuning-and-explain-its-limitations"
+        }
+      ]
+    },
+    {
+      "id": "why-low-rank",
+      "tier": "senior",
+      "question": "Why should a low-rank change be enough? What does the evidence say, and where does the argument break?",
+      "tests": "Theory with its limits.",
+      "answer": "**The claim is not that the weights have a low rank.** They usually don't. The claim is about the *change* for a new task.\n\n**Reasons to believe it:**\n- **The model already has the skills.** Fine-tuning mostly makes existing ones stronger or weaker. That needs few directions.\n- **Measurements before LoRA** showed that many tasks can be learned in a random subspace with only a few hundred to a few thousand dimensions. Larger models needed *fewer*.\n- **The LoRA paper** compared the learned change with the weights: it strengthens directions that exist in W but were not emphasised.\n- **In practice:** even rank 1 gets surprisingly far. In a small test it brought a classifier from 3% to 86%.\n\n**Where it breaks:**\n- **Much new content.** Learning a new language or a large amount of facts needs more directions. On code and maths, LoRA stayed behind full fine-tuning in a 2024 study.\n- **Long training with varied data.** The more different the examples, the higher the rank that is needed.\n- **Small models** have fewer finished skills to select from.\n\n**A precise addition:** the limit holds for each *single* matrix. Over all layers together, the function can still change a lot.\n\n**How I would test it for my task:** run one full fine-tuning, take the difference of the weights, and calculate its singular values. If a few directions hold most of the size, a small rank can fit. But size is not the same as importance: directions with small values can matter for the task. So the final word has the comparison of ranks on the test set.\n\n**Another view:** LoRA is also a form of regularisation. It *cannot* change everything, and this protects the old skills.",
+      "followUps": [
+        "What is the intrinsic dimension of a task?",
+        "How do ranks relate to singular values?",
+        "Could different layers need different ranks?"
+      ],
+      "mistakes": [
+        "Claiming that weight matrices have a low rank.",
+        "Presenting the idea as proven for every task."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2106.09685",
+        "https://arxiv.org/abs/2405.09673",
+        "https://arxiv.org/abs/2012.13255",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/lora-qlora"
+      ],
+      "reported": []
+    }
+  ]
+}

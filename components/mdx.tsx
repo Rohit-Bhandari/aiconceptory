@@ -65,6 +65,9 @@ import { ScoreGap } from '@/components/lesson/ScoreGap';
 import { ChatLoss } from '@/components/lesson/ChatLoss';
 import { DpoSteps } from '@/components/lesson/DpoSteps';
 import { GrpoGroup } from '@/components/lesson/GrpoGroup';
+import { ToolChooser } from '@/components/lesson/ToolChooser';
+import { LoraCalculator } from '@/components/lesson/LoraCalculator';
+import { SoftLabels } from '@/components/lesson/SoftLabels';
 import { NerScorer } from '@/components/lesson/NerScorer';
 import type { MDXComponents } from 'mdx/types';
 
@@ -137,6 +140,9 @@ export function getMDXComponents(components?: MDXComponents) {
     ChatLoss,
     DpoSteps,
     GrpoGroup,
+    ToolChooser,
+    LoraCalculator,
+    SoftLabels,
     NerScorer,
     ...components,
   } satisfies MDXComponents;

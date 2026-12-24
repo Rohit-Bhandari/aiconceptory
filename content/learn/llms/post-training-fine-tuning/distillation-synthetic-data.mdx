@@ -3,10 +3,169 @@ title: "Distillation and synthetic data"
 description: "Use a bigger model to teach a smaller one, and generate training data safely."
 id: "9-distillation-synthetic-data"
 number: "9.6"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 10
+minutes: 24
 difficulty: intermediate
 topics: ["Knowledge distillation","Synthetic data generation","Quality filtering","Risks like model collapse"]
 ---
+
+A large model solves your task well, but it is slow and expensive. A small one is fast, but does not know the task. So let the large one teach the small one. Yahoo asks candidates to defend such a project, with two levels of teachers. ByteDance asks for the loss, Waymo for the pitfalls. The same idea has a dark side: models that learn from models can slowly lose touch with reality. By the end of this lesson you will be able to:
+
+- explain what a teacher passes on, beyond the right answer,
+- create training data with a model, and check it,
+- say when learning from machine-made data goes wrong, and how to prevent it.
+
+## Knowledge distillation
+
+**Distillation** trains a small **student** on the outputs of a large **teacher**. There are two kinds, depending on what you can see:
+
+| | You have | The student learns |
+|---|---|---|
+| **From answers** | Only the teacher's text or labels, for example through an API | To give the same answers |
+| **From probabilities** | The teacher's scores for all options | To have the same *doubts* |
+
+### Start with the simple kind
+
+In the notebook, a language model labels 1,000 news texts by topic. No person labels anything. Then a tiny student, which only counts words, learns from these labels:
+
+| Student trained on | Right |
+|---|---|
+| 40 labels from people | 49% |
+| **1,000 labels from the teacher** | **81%** |
+| 1,000 labels from people | 83% |
+| *The teacher itself* | *83%* |
+
+The student is almost as good as its teacher, and about 3,500 times faster: 0.04 instead of 151 milliseconds per text. For a clear task with many requests, this is often the best deal in this whole module.
+
+**The student inherits the mistakes too.** If the teacher confuses business with technology, so will the student.
+
+### What the doubts are good for
+
+A label says "this is an 8". A teacher says "an 8, but it looks a little like a 3". This second part is called **dark knowledge**.
+
+There is a problem. A good teacher is so sure that its doubts almost vanish: 99.9% for the 8 and nearly nothing for the rest. So we divide its scores by a **temperature** $T$ before the softmax. This keeps the order, but makes the small values visible.
+
+**Now an experiment with a twist.** We remove *all* pictures of a 3 from the student's training. It learns only from the other digits, and from the teacher's doubts about them:
+
+<SoftLabels />
+
+At temperature 1 the student is no better than with plain labels. At temperature 6 it recognises **86%** of the 3s, although it has never seen one. It learned what a 3 looks like from pictures of 8s, 9s and 5s that the teacher found "a bit like a 3".
+
+<VideoEmbed id="Pwo1bLDB-jA" title="Why distillation needs a temperature" credit="DataMListic" start={119} end={201} />
+
+**The usual loss** mixes both sources:
+
+$$
+\begin{aligned}
+\text{loss} =\ & \lambda\, T^2 \cdot \text{CE}(p_T,\, q_T) \\
+&+ (1 - \lambda) \cdot \text{CE}(\text{label},\, q)
+\end{aligned}
+$$
+
+Here $p_T$ and $q_T$ are the softened outputs of teacher and student, and CE is the cross-entropy. The factor $T^2$ keeps the two parts balanced, because softening also makes the gradients smaller.
+
+**Soft is not always better.** For the news texts, probabilities gave 80% and plain labels 81%. Doubts help most when the classes resemble each other, and when the teacher's probabilities are meaningful. Test both.
+
+### Distilling language models
+
+For a language model, every next token is such a choice, so the same ideas apply. In practice:
+
+- **Train on the teacher's texts.** This is SFT (lesson 9.1) with answers from a larger model. DeepSeek made its small reasoning models this way.
+- **Match the probabilities** at every token. Both models need the same vocabulary.
+- **On-policy:** the student writes, and the teacher corrects *the student's* text. This helps, because the student learns from its own mistakes.
+
+A classic result: DistilBERT is 40% smaller than BERT and 60% faster, and keeps 97% of its language skills.
+
+**Check the licence.** Some providers forbid using their model's outputs to train a competing model.
+
+## Synthetic data generation
+
+The teacher can also write the *questions*. **Synthetic data** is training data that a model has made. Typical recipes:
+
+| Recipe | How | Example |
+|---|---|---|
+| **Grow from seeds** | A few human examples; ask for more of the same kind | Self-Instruct started with 175 tasks |
+| **Start from real text** | "Write a question that this paragraph answers" | Questions for testing a search system |
+| **Rewrite** | Same content, another form | Formal to simple language |
+| **Vary on purpose** | Set topic, person, length and difficulty by a plan | "An angry customer, two sentences, about a late refund" |
+| **Solve and check** | Many attempts, keep those a program accepts | Maths and code |
+
+**The main problem is variety.** Ask a model 1,000 times for "a customer complaint", and you get the same ten stories again and again. So do not ask the same thing twice. Draw the topic, the type of customer and the style from lists, and put real examples into the prompt.
+
+**The second problem is reality.** Machine-made texts are tidy. Real customers write "card??? still nothing!!". Take the lists from real messages wherever you can.
+
+## Quality filtering
+
+Plan to throw away a good part. A usual order, from cheap to expensive:
+
+1. **Form:** right format, right language, not cut off.
+2. **Duplicates:** remove near-copies, also of your *test* set.
+3. **Checks by code:** does the program run, is the sum right?
+4. **A judge model** scores the rest. First compare it with people on 100 examples.
+5. **People** read a random sample. Always.
+
+**Filtering can also hurt.** In the notebook we keep only the labels of which the teacher is most sure:
+
+| Kept | Labels that are right | Student |
+|---|---|---|
+| 100% | 83% | **81%** |
+| 80% | 90% | 79% |
+| 60% | 93% | 73% |
+
+The labels get cleaner, and the student gets *worse*. Two things happened. There is less data. And the filter removed the hard cases: the topic "World" lost more than half of its texts, "Sports" only 13%. **A filter for confidence is a filter against difficult examples.** So check after filtering what is still there, and measure the student, not only the labels.
+
+## Risks like model collapse
+
+What if the next teacher learned from the last student? The web fills with machine-made text, and future models will read it.
+
+In the notebook, a simple model learns which word follows which from 3,000 news texts. It writes 3,000 new texts, and the next model learns only from those:
+
+| Generation | Learning only from the last model | Keeping the real texts too |
+|---|---|---|
+| Real texts | 10,483 different words | 10,483 |
+| 1 | 7,390 | 7,390 |
+| 4 | 4,072 | 6,713 |
+| 16 | **1,500** | **6,134** |
+
+This is **model collapse**. Rare words disappear first. Once a word is gone, no later model can bring it back. Each text still looks fairly normal, so you do not notice it by reading a few.
+
+<VideoEmbed id="i_TdCegqN1o" title="Why rare words vanish, and what saves them" credit="DataMListic" start={155} end={262} />
+
+**The remedy is simple: keep the real data.** A 2024 study found that collapse is avoided when machine-made data is *added* to real data instead of replacing it. Checking helps as well: a program that rejects wrong solutions brings in information from outside the model.
+
+**Rules for your own projects:**
+
+- Mark every row: who or what made it, with which model and prompt?
+- Never replace real data. Add to it.
+- **Test on real data only.** A model-made test shows how well you copy the teacher.
+- Watch the variety: different words, topics, lengths, openings.
+- Do not let a model judge its own texts.
+- Remember that a model can repeat private data from its own training or from your prompt.
+
+## Notebook
+
+It takes about 5 minutes on a CPU and downloads a model of 1 GB:
+
+- A language model labels news, and a tiny student learns from it.
+- What filtering does to labels and to the student.
+- Teacher and student compared in speed.
+- The student that never saw a 3.
+- Sixteen generations of a model that learns from itself.
+
+<OpenInColab notebook="notebooks/post-training-fine-tuning/distillation-synthetic-data.ipynb" />
+
+### Common mistakes
+
+- Distilling a teacher that is not good enough at the task.
+- Forgetting the temperature, or using it for the student at answer time.
+- Judging the student only by how often it agrees with the teacher.
+- Generating thousands of examples from one prompt.
+- Filtering by confidence and losing the hard cases.
+- Testing on synthetic data.
+- Ignoring the licence of the teacher.
+
+## Interview questions
+
+<InterviewQA lesson="9-distillation-synthetic-data" />

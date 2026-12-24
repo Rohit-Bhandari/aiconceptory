@@ -1,0 +1,342 @@
+{
+  "lesson": "9-distillation-synthetic-data",
+  "researched": "2026-12-24",
+  "questions": [
+    {
+      "id": "what-is-distillation",
+      "tier": "must",
+      "question": "What is knowledge distillation, and why can a small model learn more from a teacher than from the labels?",
+      "tests": "Soft labels and their information.",
+      "answer": "**A small student model is trained to imitate a large teacher.** The aim is almost the same quality at a fraction of the price and waiting time.\n\n**Why the teacher teaches more than a label:**\n\n| Source | Says about a picture |\n|---|---|\n| Label | \"8\" |\n| Teacher, softened | \"8: 77%, 3: 7%, 9: 3%, ...\" |\n\nThe second line also says *what the 8 looks like*. These small probabilities describe similarities between classes. They are called **dark knowledge**.\n\n**A striking experiment:** a student never sees a picture of a 3. It learns only from the teacher's softened answers about other digits. After a correction for how common the 3 is, it recognised 86% of all 3s in my test. With plain labels it was 41%.\n\n**Two forms:**\n- **With probabilities:** you need access to the teacher's scores.\n- **With answers only:** the teacher writes texts or labels, and the student trains on them. This works through an API too, and is the usual way for language models.\n\n**More advantages:** the teacher can label unlimited unlabelled data, and its soft answers reduce the harm of single wrong labels.\n\n**Limits:**\n- The student also takes over the teacher's mistakes and prejudices.\n- If the student is far too small, it cannot copy the teacher.\n- If the teacher is always 99.9% sure, soft labels add little without a temperature.\n\n**A known result:** DistilBERT is 40% smaller and 60% faster than BERT, and keeps 97% of its language understanding.",
+      "followUps": [
+        "What is the role of the temperature?",
+        "Can the student become better than the teacher?",
+        "How is this different from quantisation?"
+      ],
+      "mistakes": [
+        "Saying only \"a small model copies a big one\".",
+        "Forgetting that mistakes are copied too."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1503.02531",
+        "https://arxiv.org/abs/1910.01108",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/distillation-synthetic-data"
+      ],
+      "reported": [
+        {
+          "company": "Alibaba",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/llm-fundamentals-causes-of-hallucination-how-lora-works-and-the-distillation-loss"
+        }
+      ]
+    },
+    {
+      "id": "distillation-loss",
+      "tier": "must",
+      "question": "Write down the distillation loss and implement it. Why the temperature, and why the factor T²?",
+      "tests": "Formula, code and the gradient argument.",
+      "answer": "**The loss has two parts:**\n\n`loss = w · T² · KL(teacher_T || student_T) + (1 − w) · cross-entropy(label, student)`\n\n`_T` means: scores divided by T before the softmax.\n\n```python\nimport numpy as np\n\ndef log_softmax(z):\n    z = z - z.max(-1, keepdims=True)\n    return z - np.log(np.exp(z).sum(-1, keepdims=True))\n\ndef distillation_loss(student, teacher, labels, T=4.0, weight=0.7):\n    p, log_q = np.exp(log_softmax(teacher / T)), log_softmax(student / T)\n    soft = (p * (np.log(p) - log_q)).sum(-1).mean() * T**2            # KL divergence of the softened outputs\n    hard = -log_softmax(student)[np.arange(len(labels)), labels].mean()  # the usual cross-entropy, without T\n    return weight * soft + (1 - weight) * hard\n\nteacher = np.array([[8.0, 4.0, 1.0], [1.0, 6.0, 5.0]])\nlabels = np.array([0, 1])\nprint(np.exp(log_softmax(teacher)).round(3).tolist())           # [[0.981, 0.018, 0.001], [0.005, 0.727, 0.268]]\nprint(np.exp(log_softmax(teacher / 4)).round(3).tolist())       # [[0.649, 0.239, 0.113], [0.139, 0.484, 0.377]]\nprint(round(distillation_loss(teacher, teacher, labels, weight=1), 6))    # 0.0\nprint(round(distillation_loss(np.zeros((2, 3)), teacher, labels), 3))     # 2.209\n```\n\n**Why the temperature?** A good teacher is very sure: 98% for one class. The interesting differences among the rest are then almost invisible, and so is their effect on the loss. With T = 4, 0.981 becomes 0.649, and the others become visible. The order stays the same.\n\n**Why T²?** The gradient of the soft part contains a factor 1/T, and the softened probabilities also differ by only about 1/T as much. Together that is 1/T². Without the correction, the soft part would lose its influence as soon as you raise T, and you would have to choose a new weight each time.\n\n**Details that are often wrong:**\n- **Both** models use the same T in the soft part.\n- The part with the label uses T = 1.\n- When the student is used later, T = 1.\n- The teacher gets no gradient.\n- KL and cross-entropy with soft labels differ only by a constant, so the gradients are the same.\n\n**Usual values:** T from 2 to 6, w from 0.5 to 0.9. Test both.",
+      "followUps": [
+        "What happens at very high T?",
+        "KL in the other direction: what changes?",
+        "How would you do this for a language model?"
+      ],
+      "mistakes": [
+        "Using the temperature only for the teacher.",
+        "Forgetting T² and wondering about the weak effect."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1503.02531",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/distillation-synthetic-data"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/llm-fundamentals-causes-of-hallucination-how-lora-works-and-the-distillation-loss"
+        }
+      ]
+    },
+    {
+      "id": "synthetic-data-generation",
+      "tier": "must",
+      "question": "You have almost no labelled data. How would you create training data with an LLM, and how do you make sure it is good?",
+      "tests": "Recipe plus quality control.",
+      "answer": "**First I check cheaper sources:** existing logs, tickets, corrections by employees. And I label 200 to 500 real cases by hand. They become the **test set** and are never used for training.\n\n**Then two ways, the first one if possible:**\n1. **Real inputs, labels from the LLM.** The inputs are real, only the labels are artificial.\n2. **Artificial inputs too,** if there are no real ones or rare cases are missing.\n\n**Example for 1:** a language model labelled 1,000 news texts. A tiny student trained on them reached 81%. With 1,000 human labels it reached 83%, with 40 human labels 49%.\n\n**For 2, variety is the main problem.** I do not ask the same prompt a thousand times. I draw a plan first:\n- topic × type of customer × length × mood × difficulty,\n- real examples in the prompt, different ones each time,\n- unclear and unanswerable cases too.\n\n**Quality control, from cheap to expensive:**\n1. Format and language.\n2. Near-duplicates, also compared with the test set.\n3. Checks by code where possible.\n4. A judge model, compared with people on 100 examples first.\n5. A random sample read by people.\n\n**What decides in the end:** the result on *real* test data. I train with 25%, 50% and 100% of the synthetic data, and with and without the filter. A cleaner data set is not always the better one.\n\n**Also check:** the licence of the teacher and personal data.",
+      "followUps": [
+        "How do you notice missing variety?",
+        "How do you mix real and synthetic data?",
+        "What if the LLM is itself only 80% right?"
+      ],
+      "mistakes": [
+        "Testing on synthetic data.",
+        "One prompt, repeated 10,000 times."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2212.10560",
+        "https://arxiv.org/abs/2406.20094",
+        "https://arxiv.org/abs/2305.02301",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/distillation-synthetic-data"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-llm-training-data-is-sourced-labeled-and-quality-checked-at-each-training-stage"
+        }
+      ]
+    },
+    {
+      "id": "model-collapse",
+      "tier": "must",
+      "question": "What is model collapse? How do you train on a lot of synthetic data without it?",
+      "tests": "Mechanism and remedy.",
+      "answer": "**Model collapse:** models that learn from the output of earlier models lose variety from generation to generation. In the end they produce the same average things.\n\n**Why it happens:**\n1. A model has seen only a sample. Rare things are missing by chance.\n2. When it writes, rare things are drawn even less often.\n3. The next model learns from this. What is gone cannot come back.\n4. Mistakes of each model are added on top.\n\n**So the rare cases disappear first,** and that is dangerous: averages still look good for a long time.\n\n**An experiment with a simple word model:**\n\n| Generation | Only from the last model | Real data kept |\n|---|---|---|\n| Real texts | 10,483 different words | 10,483 |\n| 1 | 7,390 | 7,390 |\n| 16 | 1,500 | 6,134 |\n\n**What helps:**\n- **Add, never replace.** A 2024 study showed that errors stay limited if synthetic data is added to the real data. If it replaces the data, they grow with each generation.\n- **Bring in outside information:** programs that check results, people who correct, sources that are searched.\n- **Mark the origin** of every row, and limit the share per source.\n- **Force variety** with a plan, and remove near-duplicates.\n- **Watch the edges:** number of different words and topics, quality for rare groups, not only the average.\n\n**In fairness:** synthetic data is not bad in itself. Many strong models use a lot of it, but filtered, checked and together with real data. The danger is a closed circle.",
+      "followUps": [
+        "How would you detect collapse early?",
+        "Does filtering prevent it?",
+        "Is the web already affected?"
+      ],
+      "mistakes": [
+        "Saying that synthetic data always harms.",
+        "Looking only at average quality."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2305.17493",
+        "https://arxiv.org/abs/2404.01413",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/distillation-synthetic-data"
+      ],
+      "reported": [
+        {
+          "company": "DeepSeek",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "compression-methods",
+      "tier": "often",
+      "question": "Compare distillation, quantisation and pruning. How would you make a model smaller for a device with little memory?",
+      "tests": "Overview and a sensible order.",
+      "answer": "| | What happens | Typical gain | Effort |\n|---|---|---|---|\n| **Quantisation** | Fewer bits per weight | 2 to 4 times smaller | Low; often without training |\n| **Pruning** | Remove unimportant weights or whole parts | Varies | Medium; usually with more training |\n| **Distillation** | Train a new, smaller model | As much as you want | High; needs data and training |\n\n**Important about pruning:** removing *single* weights makes the file smaller, but the calculation gets faster only with special hardware or software. Removing whole channels, heads or layers helps everywhere, but costs more quality.\n\n**My order:**\n1. **Measure first:** where do time and memory go? Sometimes it is the preprocessing.\n2. **8-bit quantisation.** Quick, and the loss is often small.\n3. **Distillation** into a smaller structure that suits the device, if that is not enough.\n4. **Quantise the student too,** if needed with training that already simulates the rounding.\n5. Pruning of whole parts as an addition.\n\n**They combine well:** the original can be the teacher that repairs the losses of pruning and quantisation.\n\n**What I check:**\n- quality for *rare* and safety-relevant cases, not only the average. For a car: children, night, rain.\n- time per picture at the 99th percentile, on the *real* device,\n- memory peak and power.",
+      "followUps": [
+        "Why can pruning give no speed gain?",
+        "What is training with simulated quantisation?",
+        "Which cases suffer most from compression?"
+      ],
+      "mistakes": [
+        "Counting removed weights as speed.",
+        "Measuring on a server instead of the device."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1503.02531",
+        "https://arxiv.org/abs/1910.01108",
+        "https://arxiv.org/abs/1510.00149",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/distillation-synthetic-data"
+      ],
+      "reported": [
+        {
+          "company": "Waymo",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-model-compression-techniques"
+        }
+      ]
+    },
+    {
+      "id": "distill-llm-classifier",
+      "tier": "often",
+      "question": "You replaced an LLM classifier with a small distilled model, with two levels of teachers. Walk me through it and defend the numbers.",
+      "tests": "Project story with clean measurement.",
+      "answer": "**The situation:** an LLM sorts texts well, but costs too much time and money at millions of texts per day.\n\n**Two levels:**\n\n```\nlarge LLM  ->  medium model  ->  small, fast model\n10,000 labels    labels millions     runs in production\n```\n\n- **Level 1:** the large LLM labels some thousand texts. A medium model is fine-tuned on them.\n- **Level 2:** the medium model labels millions of unlabelled texts, with probabilities. The small model learns from them.\n\n**Why not directly?** The large LLM would be too expensive for millions of texts. The medium one is cheap enough, and gives real probabilities. If the budget allows, I would test the direct way too. Each level adds mistakes.\n\n**The numbers I would show:**\n\n| Question | How |\n|---|---|\n| How good is each level? | All on the *same* test set, labelled by *people* |\n| Where is quality lost? | Difference per level and per class |\n| Is it good enough? | Precision and recall for rare classes, not only accuracy |\n| Is the difference real? | Confidence intervals |\n| Was it worth it? | Price per million, time at the 95th percentile |\n\n**Agreement with the teacher is not quality.** If the teacher is 90% right, a student with 100% agreement is also only 90% right.\n\n**In production:** send unsure cases to the medium model. Label a random sample by hand each week. If the topics change, new texts go back to the teacher.\n\n**What I would admit openly:** which mistakes come from the teacher, and what I would do differently today.",
+      "followUps": [
+        "Why two levels and not one?",
+        "How did you choose texts for labelling?",
+        "What if a new class is added?"
+      ],
+      "mistakes": [
+        "Reporting only agreement with the teacher.",
+        "A test set labelled by the teacher."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1503.02531",
+        "https://arxiv.org/abs/2305.02301",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/distillation-synthetic-data"
+      ],
+      "reported": [
+        {
+          "company": "Yahoo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/deep-dive-llm-text-classifier-distilled-through-two-levels-of-teachers-with-metrics"
+        }
+      ]
+    },
+    {
+      "id": "distilling-llms",
+      "tier": "often",
+      "question": "How do you distil a large language model into a small one? What is on-policy distillation?",
+      "tests": "From answers, from probabilities, and the student's own mistakes.",
+      "answer": "**1. Train on the teacher's answers.** The teacher answers many prompts, and the student does SFT on them. Simple, and it works through an API. DeepSeek trained its small R1 models on about 800,000 such examples.\n\n**2. Match the probabilities.** At each token, the student should have the same distribution over the vocabulary. This gives more information per token, but needs the teacher's scores and the same vocabulary.\n\n**3. On-policy distillation.** In 1 and 2, the student trains on *the teacher's* text. When used, it continues *its own* text, including its own mistakes, and has never learned to handle them. So here:\n- the **student** writes an answer,\n- the **teacher** says for each token what it would have considered likely,\n- the student moves in this direction.\n\nThis is more expensive, because the student must write and the teacher must run during the training. But it teaches exactly where the student is weak.\n\n**The direction of the KL divergence:**\n\n| | Effect |\n|---|---|\n| Forward: KL(teacher ‖ student) | The student tries to cover *everything* the teacher might say. If it is too small, it also gives weight to nonsense in between |\n| Reverse: KL(student ‖ teacher) | The student concentrates on what the teacher finds likely. Safer text, less variety |\n\n**Strong to weak in one family:** Qwen3, for example, first used the teacher's answers, and then on-policy distillation for its smaller models.\n\n**What makes the most difference in practice:** varied prompts and checked answers. For maths and code, I keep only answers that a program confirms.",
+      "followUps": [
+        "What if the vocabularies differ?",
+        "Why is reverse KL popular for text?",
+        "How does this compare with RL?"
+      ],
+      "mistakes": [
+        "Knowing only the classic version for classifiers.",
+        "Not seeing the difference between the teacher's and the student's text."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2306.08543",
+        "https://arxiv.org/abs/2306.13649",
+        "https://arxiv.org/abs/2501.12948",
+        "https://arxiv.org/abs/2505.09388",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/distillation-synthetic-data"
+      ],
+      "reported": [
+        {
+          "company": "Alibaba",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "pseudo-labels",
+      "tier": "often",
+      "question": "You have 1,000 labelled and 1 million unlabelled examples. How would you use the unlabelled ones? What can go wrong with pseudo-labels?",
+      "tests": "Self-training and its feedback loop.",
+      "answer": "**Pseudo-labels:** train a model on the 1,000 examples, let it label the million, and train again on both.\n\n**A careful procedure:**\n1. Keep 200 of the 1,000 as a test set.\n2. Use a *pre-trained* model as a base. This often helps more than the pseudo-labels.\n3. Label a part of the million.\n4. Keep the sure ones, **with a limit per class**.\n5. Train with a smaller weight for pseudo-labels.\n6. Compare on the test set. Repeat only while it improves.\n\n**What can go wrong:**\n- **The model confirms itself.** Sure mistakes become training data, and it gets surer still.\n- **Rare classes vanish,** because the model is less sure about them.\n- **Only easy cases stay.** A small experiment: with the surest 60% of the labels, their correctness rose from 83% to 93%, but the student fell from 81% to 73%.\n- **\"Sure\" can be wrong,** if the probabilities are not calibrated.\n- **The million differs** from the 1,000, for example another country.\n\n**Often better: a stronger model as labeller.** An LLM brings knowledge from outside, and the circle is broken.\n\n**And people?** Spend their time where it pays off: on examples on which two models disagree (active learning), and on a random sample to check quality.",
+      "followUps": [
+        "How do you choose the threshold?",
+        "Which examples would you give to people?",
+        "How do you notice that the circle goes wrong?"
+      ],
+      "mistakes": [
+        "Using a fixed threshold without looking at the classes.",
+        "Including the test set in the circle."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1503.02531",
+        "https://arxiv.org/abs/2305.02301",
+        "https://arxiv.org/abs/1911.04252",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/distillation-synthetic-data"
+      ],
+      "reported": []
+    },
+    {
+      "id": "quality-pipeline",
+      "tier": "often",
+      "question": "How is training data for an LLM sourced, labelled and quality-checked at each stage of training?",
+      "tests": "Different needs for each stage.",
+      "answer": "| Stage | Data | Who labels? | Main check |\n|---|---|---|---|\n| **Pre-training** | Trillions of tokens: web, books, code | Nobody | Filters, duplicates, mix of sources |\n| **SFT** | Thousands to millions of dialogues | People and stronger models | Correctness, variety, format |\n| **Preferences** | Pairs of answers | People or a judge model | Agreement, length bias |\n| **RL** | Problems with a checker | A program | Is the checker right? Is it hard to trick? |\n| **Test** | Small and clean | Specialists | Never seen in training |\n\n**The amount falls from stage to stage, and the effort per example rises.**\n\n**Checks that belong everywhere:**\n- **Origin and licence** of every row.\n- **Duplicates,** also against all test sets.\n- **Personal data** removed.\n- **A sample read by people** in every delivery.\n\n**With human labels:** clear instructions with difficult examples, two or three people per case for a part of the data, agreement measured, and hidden control questions.\n\n**With labels from models:** compare the judge with people first. Change the order of the two answers, because judges prefer positions and long texts. Mark the rows as synthetic.\n\n**How do I know that a data set is good?** I train a small model with and without it. That is the only test that counts. Everything else is a clue.",
+      "followUps": [
+        "How do you find test questions in the training data?",
+        "What do you do if two people disagree?",
+        "How much synthetic data would you allow?"
+      ],
+      "mistakes": [
+        "Describing only pre-training.",
+        "No word about origin and licences."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2212.10560",
+        "https://arxiv.org/abs/2306.11644",
+        "https://arxiv.org/abs/2501.12948",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/distillation-synthetic-data"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-llm-training-data-is-sourced-labeled-and-quality-checked-at-each-training-stage"
+        }
+      ]
+    },
+    {
+      "id": "design-distillation-pipeline",
+      "tier": "senior",
+      "question": "Design a system that keeps distilling an expensive LLM feature into a cheap model while it is in production.",
+      "tests": "A closed loop without closing the circle.",
+      "answer": "**Goal:** the same quality for users, at a clearly lower price. Example: 5 million short texts per day.\n\n**The running system:**\n\n```\nrequest -> small model -> sure?   yes -> answer\n                          no  -> large model -> answer + stored example\n```\n\n**The learning part, for example weekly:**\n1. **Collect** cases from the large model, plus a random sample of the cases in which the small model was *sure*. Without it, I never see its confident mistakes.\n2. **Check:** format, duplicates, a judge model, and a few hundred cases by people.\n3. **Mix** with all earlier data and the human examples. Never replace.\n4. **Train** a new small model.\n5. **Test** on a set labelled by people, with the hard and rare groups shown separately.\n6. **Launch** in the background first, then 1%, 10%, 100%, with an automatic way back.\n\n**The threshold for \"sure\" is the most important control.** I choose it on calibrated probabilities, so that quality stays above the required limit. Then I read the share of requests that go to the large model, and this gives the price:\n\n`price = small + share × large`\n\nWith large = 100 × small and a share of 10%, that is 11 instead of 100.\n\n**What can go wrong:**\n- **The teacher changes** through a provider's update. Fix the version and test again.\n- **The world changes:** the share of unsure cases rises. That is my alarm.\n- **Only hard cases in training:** the random sample prevents that.\n- **The licence** forbids training on the outputs.\n- **Personal data** in the stored examples: remove it, and limit how long it is kept.\n\n**When I would not do it:** low volume, a task that changes weekly, or quality that is not yet good with the large model.",
+      "followUps": [
+        "How do you choose the threshold?",
+        "How do you save money on labelling by people?",
+        "What if the large model is wrong too?"
+      ],
+      "mistakes": [
+        "Learning only from the unsure cases.",
+        "Testing with labels of the teacher."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1503.02531",
+        "https://arxiv.org/abs/2306.13649",
+        "https://arxiv.org/abs/2404.01413",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/distillation-synthetic-data"
+      ],
+      "reported": []
+    },
+    {
+      "id": "student-worse-than-expected",
+      "tier": "senior",
+      "question": "Your student reaches 95% agreement with the teacher on your distillation set, but fails in production. Why, and what do you do?",
+      "tests": "Separating data, teacher and student problems.",
+      "answer": "**95% agreement was measured on the wrong thing.** It says that the student copies the teacher *on this data*. It says nothing about truth or about other data.\n\n**Possible causes and a quick test for each:**\n\n| Cause | Test |\n|---|---|\n| Production texts look different | Can a simple classifier tell the two sets apart? |\n| The teacher is wrong too | Teacher and student on 300 real cases, labelled by people |\n| The remaining 5% are the important cases | Results per class and per customer group |\n| The student learned a shortcut, such as length | Change only that in the input |\n| Synthetic texts are too tidy | Test with spelling mistakes and slang |\n| Technical difference | The same input through training code and production code |\n\n**I start with the last one.** It is quick, and the reason surprisingly often: another tokeniser version, cut-off texts, a missing instruction.\n\n**Then I compare teacher and student on real cases:**\n- *Both bad:* the teacher or its prompt must improve. More distillation is useless.\n- *Only the student bad:* the data does not match, or the student is too small.\n\n**What I do:**\n1. For now, send unsure and new kinds of inputs to the teacher.\n2. Let the teacher label **real production texts** and add them.\n3. Give rare classes a minimum share.\n4. If the training error stays high too: a larger student.\n5. A new test set from production, labelled by people and refreshed each month.\n\n**The lesson:** measure against the truth on real data, not against the teacher on your own data.",
+      "followUps": [
+        "How would you measure whether two data sets differ?",
+        "When is the student simply too small?",
+        "What if no human labels are available?"
+      ],
+      "mistakes": [
+        "Starting with a new temperature.",
+        "Trusting agreement as a measure of quality."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1503.02531",
+        "https://arxiv.org/abs/2305.02301",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/distillation-synthetic-data"
+      ],
+      "reported": [
+        {
+          "company": "Yahoo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/deep-dive-llm-text-classifier-distilled-through-two-levels-of-teachers-with-metrics"
+        }
+      ]
+    },
+    {
+      "id": "merge-experts",
+      "tier": "senior",
+      "question": "You have three expert models, for code, maths and chat. How do you turn them into one model?",
+      "tests": "Distillation from several teachers, against alternatives.",
+      "answer": "**My first choice: distillation from several teachers.**\n1. Collect prompts for each area, plus mixed ones (\"explain this proof to a child\").\n2. Send each prompt to the expert for its area. For mixed ones, ask several and let a judge or a program choose.\n3. Check the answers: tests for code, results for maths, a judge for chat.\n4. Train one student on all of them, in a planned mix.\n5. Afterwards, on-policy distillation or RL to fix what is still weak.\n\nSome published models were built in a similar way: experts are trained separately with RL, and their knowledge is then brought together in one model.\n\n**The alternatives:**\n\n| Way | For | Against |\n|---|---|---|\n| **A router** in front of three models | Quick, each stays strong | Three models to run; mixed questions |\n| **Averaging the weights** | Costs almost nothing | Only with the same origin; unpredictable |\n| **Three LoRA adapters** | Small, easy to switch | Only one skill at a time |\n| **One training on all original data** | Clean | Needs the data, and the skills may disturb each other |\n\n**The difficult points:**\n- **The mix.** Too much code, and chat becomes dry. I tune the shares on the test results.\n- **Different styles.** The student must know when to think at length. A clear signal in the prompt helps.\n- **Conflicts:** experts may contradict each other on mixed questions.\n\n**How I measure:** one test per area, each against its expert, plus a mixed test. I report the *worst* area, not only the average. A loss of more than two points against the expert would be a reason to change the mix.\n\n**When I would keep the router:** if one area changes often, or if time is short.",
+      "followUps": [
+        "How do you choose the shares of the mix?",
+        "Why does averaging weights need the same origin?",
+        "Can the student beat an expert?"
+      ],
+      "mistakes": [
+        "Averaging the weights without a test.",
+        "Reporting only the average over the areas."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1503.02531",
+        "https://arxiv.org/abs/2306.13649",
+        "https://arxiv.org/abs/2203.05482",
+        "https://aiconceptory.vercel.app/learn/llms/post-training-fine-tuning/distillation-synthetic-data"
+      ],
+      "reported": [
+        {
+          "company": "Zhipu AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    }
+  ]
+}
