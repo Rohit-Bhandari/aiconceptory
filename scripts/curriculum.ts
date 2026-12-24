@@ -186,7 +186,7 @@ export const curriculum: Tab[] = [
     icon: 'Sparkles',
     modules: [
       mod(8, 'how-llms-are-built', 'How LLMs are built', false, 'intermediate', [
-        ['pretraining-data', 'Pretraining data pipelines', '', 'Describe how web-scale text becomes a clean pretraining dataset.', ['Collecting and filtering text', 'Deduplication', 'Data mixtures and quality', 'Why data matters more than tricks']],
+        ['pretraining-data', 'Pretraining data pipelines', '', 'Describe how web-scale text becomes a clean pretraining dataset.', ['Collecting and filtering text', 'Deduplication', 'Data mixtures and quality', 'Why data matters more than tricks'], 20],
         ['scaling-laws', 'Scaling laws and compute budgets', '', 'Use scaling laws to reason about model size, data and compute.', ['What scaling laws say', 'The Chinchilla result', 'Estimating training compute', 'Where scaling laws break down']],
         ['modern-architecture', 'Modern architecture: GQA, RoPE, long context, MoE', 'ha', 'Explain the architecture choices that separate modern LLMs from the original Transformer.', ['Grouped-query and multi-query attention', 'RoPE and scaling it for long context', 'Mixture-of-Experts', 'Trade-offs of each choice']],
         ['multimodal-llms', 'Multimodal LLMs', '', 'Explain at a high level how language models take in images and other inputs.', ['Vision encoders plus a language model', 'Connecting modalities', 'What these models can and cannot do', 'Cost of image tokens']],

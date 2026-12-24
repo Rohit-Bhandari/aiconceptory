@@ -3,10 +3,122 @@ title: "Pretraining data pipelines"
 description: "Describe how web-scale text becomes a clean pretraining dataset."
 id: "8-pretraining-data"
 number: "8.1"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 20
 difficulty: intermediate
 topics: ["Collecting and filtering text","Deduplication","Data mixtures and quality","Why data matters more than tricks"]
 ---
+
+A language model learns from the text it reads, and most of that text comes from the web. The raw web is full of menus, spam, copies and broken pages, so a lot of work happens before training starts. NVIDIA asks candidates to walk from raw text to a finished training set, OpenAI asks how to find good maths pages in a crawl, and Microsoft asks what to do about email addresses in the data. By the end of this lesson you will be able to:
+
+- describe each step from a web crawl to a training set,
+- explain why copies are removed, and why removing too many can hurt,
+- say how teams choose a data mixture, and how they test whether a step really helped.
+
+## Collecting and filtering text
+
+Most open datasets start from **Common Crawl**, a non-profit that has saved copies of public web pages since 2007. Teams add other sources: code, books, scientific papers, Wikipedia and licensed text.
+
+Here is how one well-documented open dataset, **FineWeb** (2024), goes from crawl to training text:
+
+<Mermaid chart={`flowchart TB
+  A["Raw web pages"] --> B["Block bad sites"]
+  B --> C["Extract the main text"]
+  C --> D["Keep the wanted languages"]
+  D --> E["Apply quality rules"]
+  E --> F["Remove near-copies"]
+  F --> G["Final filters, mask personal data"]
+  G --> H["Tokenise and shuffle"]`} />
+
+Andrej Karpathy walks through the same steps on real pages:
+
+<VideoEmbed id="7xTGNNLPyMI" title="From Common Crawl to FineWeb, step by step" credit="Andrej Karpathy" start={71} end={368} />
+
+Now go through the steps yourself:
+
+<DataPipeline />
+
+Two kinds of filter do the quality work:
+
+- **Rules.** They are cheap and easy to explain. Example: drop pages with very few words, or where most lines repeat.
+- **Classifiers.** A small model scores each page. FineWeb-Edu asked a large model to score 460,000 pages for educational value, then trained a small classifier on those scores and ran it over all 15 trillion tokens.
+
+**Every filter also throws away good text.** Rules made for English news can drop poems, code and dialects. So read a sample of what was *removed*, not only what was kept.
+
+## Deduplication
+
+The web repeats itself: mirrors, templates, press releases and reposts. A 2021 study found one 61-word sentence more than 60,000 times in the C4 dataset.
+
+Removing copies helps in three ways:
+
+1. **Less memorising.** In that study, models trained on deduplicated text copied training text about **ten times less often**.
+2. **No wasted compute.** Training steps are not spent on the same page again and again.
+3. **Fairer tests.** Copies can leak from the training set into the test set. More than 4% of C4's validation examples had a near-copy in its training set.
+
+**Exact copies** are easy to find: two identical texts give the same hash. **Near-copies** differ by a date or a name, so their hashes differ. For those, teams compare how much wording two pages share. This clip shows the idea with two short sentences:
+
+<VideoEmbed id="LmUPUDJ_NLU" title="Finding near-duplicate text: overlap, MinHash and LSH" credit="LIT Tech" start={0} end={220} />
+
+**More deduplication is not always better.** The FineWeb team first removed copies across *all* its crawls together. That left 4 trillion tokens, and the models barely improved. In older crawls, the 10% that survived was *worse* than the 90% removed: more ads and keyword lists. Good pages stay online and appear in many crawls, so they were deleted as copies. Removing copies inside each crawl separately left 20 trillion tokens and gave better models.
+
+## Data mixtures and quality
+
+A training set is a **mixture** of sources, and the shares are a choice. Two published examples:
+
+| Llama 3 (2024) | Share | | Chinchilla (2022) | Share |
+|---|---|---|---|---|
+| General knowledge | 50% | | Filtered web pages | 45% |
+| Maths and reasoning | 25% | | Books | 30% |
+| Code | 17% | | C4 web text and news | 20% |
+| Other languages | 8% | | Code and Wikipedia | 5% |
+
+Small, valuable sources are often **repeated**. Chinchilla read Wikipedia 3.4 times, but only 21% of its news data.
+
+How do teams choose? They train small models on several mixtures, keep the promising ones, and check them with a larger model.
+
+Three findings to know, from a 2023 study that trained 28 models:
+
+- **Quality filters helped on nearly all tasks,** although they left less text.
+- **Filtering out toxic text is a trade-off.** The model writes less toxic text, but it also gets worse at recognising it.
+- **Old data ages.** If the training text is older than the test text, scores drop, and fine-tuning later does not fully repair it.
+
+**A newer problem is AI-written text.** A 2026 study labelled 27.5% of the filtered June 2026 web text as AI-generated, and 31.1% by August. In its experiments, repeating human text was better than adding this text when the goal was to model human writing.
+
+That is not the same as **synthetic data** made on purpose, such as rewritten pages or textbook exercises. That can help when it is checked and mixed with real text. Lesson 9.6 covers it.
+
+## Why data matters more than tricks
+
+Most modern models use similar architectures. Much of the difference between them comes from the data.
+
+FineWeb's own test shows it. Models with the same size and design reached 33.6% on the MMLU knowledge test after 38 billion tokens of FineWeb-Edu. The next-best open dataset needed 300 billion tokens for a similar score. Better text did the work of eight times more text.
+
+**So judge a data step by the model it produces, not by how clean the text looks:**
+
+1. Change **one** step.
+2. Train two small models that differ only in the data.
+3. Give both the same number of tokens.
+4. Repeat with another random seed, because small differences can be luck.
+5. Compare on several tests, not one.
+
+**Keep the tests out of the training data.** Search for overlaps between your benchmarks and the training set, and remove or report them. Lesson 8.5 returns to this.
+
+**Personal data and permission matter too.** FineWeb masks email and public IP addresses. Llama 3 also drops sites that contain a lot of personal data. Record where every page came from, so that you can honour a removal request later.
+
+## Notebook
+
+The notebook for this lesson is **coming later**. Until then, look at real examples: the [FineWeb dataset page](https://huggingface.co/datasets/HuggingFaceFW/fineweb) shows rows of the final text in your browser. Read ten and ask what you would still remove. It is web text with only automatic filtering, so some pages may be unpleasant.
+
+### Common mistakes
+
+- Judging a filter only by how nice the remaining text looks.
+- Looking at what was kept, and never at what was thrown away.
+- Removing copies as aggressively as possible.
+- Forgetting to check for test questions in the training data.
+- Changing several steps at once, so that nobody knows which one helped.
+- Treating personal data and licences as a job for later.
+
+## Interview questions
+
+<InterviewQA lesson="8-pretraining-data" />
