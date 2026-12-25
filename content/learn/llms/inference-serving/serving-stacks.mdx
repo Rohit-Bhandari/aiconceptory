@@ -3,10 +3,142 @@ title: "Serving stacks"
 description: "Compare vLLM, SGLang, TensorRT-LLM, TGI and llama.cpp/Ollama."
 id: "10-serving-stacks"
 number: "10.6"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 10
+minutes: 20
 difficulty: intermediate
 topics: ["What a serving stack does","Strengths of each option","Local vs data-centre serving","Picking one"]
 ---
+
+You have a model file. How does it become a service that a hundred people can use at the same time? You could write the server yourself, with everything from the last five lessons: a KV cache, continuous batching, paging, fewer bits, reused prompts. Or you take a **serving engine** that has it all built in. NVIDIA and Together AI ask when you would choose which one, Snapchat asks whether you need one at all. By the end of this lesson you will be able to:
+
+- say what a serving stack does, layer by layer,
+- compare the most important engines by their strengths,
+- run a real one on your own computer, without a GPU,
+- choose one for a project, and give reasons.
+
+## What a serving stack does
+
+A program that calls a model in a loop is not a service. Between the user and the model there are several layers:
+
+| Layer | Its job | From lesson |
+|---|---|---|
+| **Interface** | Takes questions, sends tokens back one by one | this one |
+| **Scheduler** | Decides who may write in the next step | 10.3 |
+| **Cache manager** | Shares out memory, reuses known beginnings | 10.2, 10.5 |
+| **Model runner** | Calculates fast, with few bits | 10.4, 10.5 |
+| **Token chooser** | Temperature, valid JSON | 10.1 |
+
+For several machines, one more layer is needed on top. It sends each request to the right server and starts new ones.
+
+**Is it worth it?** In the notebook, you run the engine llama.cpp on a normal processor. Twelve people ask at the same moment:
+
+| Places in the engine | Tokens per second, all together | Average wait |
+|---|---|---|
+| 1 | 84 | 4.6 s |
+| 4 | 263 | 1.8 s |
+| 12 | **350** | 2.0 s |
+
+You change *one number* when starting it. Look at the last line, too: more places give more tokens in total, but the average wait no longer falls.
+
+**One interface for nearly all.** Most engines speak the language that OpenAI introduced, with the address `/v1/chat/completions`. So your program needs only two things: an address and the name of a model.
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="not-needed")
+answer = client.chat.completions.create(model="my-model", messages=[{"role": "user", "content": "Hello!"}])
+```
+
+If you change the engine, you change the address. Your code stays the same. But test it again: chat templates, tool calls and the settings beyond the standard differ.
+
+## Strengths of each option
+
+As of December 2026. These projects move fast, so check their pages.
+
+| Engine | Strength | Think twice if |
+|---|---|---|
+| **vLLM** | Many models, much hardware, the largest community | You want the last 10% of speed on one fixed setup |
+| **SGLang** | Reuses shared beginnings very well; agents, long instructions | Your prompts have nothing in common |
+| **TensorRT-LLM** | Made by NVIDIA for its own cards | You use other hardware or change models often |
+| **llama.cpp** | Runs almost anywhere, also without a GPU; one file per model | Hundreds of people use it at once |
+| **Ollama** | The easiest start | You need full control or high load |
+
+<VideoEmbed id="0ujh7hfutq0" title="What vLLM is made for" credit="IBM Technology" start={319} end={421} />
+
+**What about TGI?** You will still find Text Generation Inference by Hugging Face in many lists. It is no longer developed: the project went into maintenance and was archived in March 2026. Its own page now recommends vLLM, SGLang or llama.cpp. For a new project, do not choose it. *This is a good example of why you should look at the project page and not only at old comparisons.*
+
+**Which one is the fastest?** Be careful with such tables. Published tests contradict each other, many come from companies that sell one of the solutions, and the results depend on the model, the hardware, the length of the prompts and the version. And the engines learn from each other: a lead often lasts only a few months. The only number that counts is the one from *your* test (lesson 10.7).
+
+**For several machines,** there are tools that sit *above* the engines, such as NVIDIA Dynamo or llm-d for Kubernetes. They send requests to the server that already knows the beginning of a prompt, or separate reading from writing. With one machine, you do not need them.
+
+## Local vs data-centre serving
+
+These are two different worlds, with two different goals:
+
+| | Local | Data centre |
+|---|---|---|
+| Users | One to a few | Hundreds and more |
+| Goal | It *fits* and feels quick | Many tokens per euro |
+| Hardware | Laptop, phone, one card | GPUs with fast memory |
+| Usual format | GGUF, about 4 bits | FP8 or 4 bits, safetensors |
+| Tools | llama.cpp, Ollama, MLX on Macs | vLLM, SGLang, TensorRT-LLM |
+
+**Why run a model locally?** Private data stays on the device, it works without the internet, and there is no bill per question. The price: smaller models, and you are the support team.
+
+**GGUF** is the file format of llama.cpp and Ollama. Everything is in *one* file: weights, vocabulary, chat template and settings. In the notebook, you open one and read it.
+
+<VideoEmbed id="0ujh7hfutq0" title="One file for everything, and what grew out of it" credit="IBM Technology" start={224} end={293} />
+
+**A name like `Q4_K_M`** tells you the number format: about 4 bits, in groups with their own scales (lesson 10.4), medium variant. For a start, Q4_K_M is a good choice, and Q8_0 if the memory allows it.
+
+## Picking one
+
+Answer five questions:
+
+<StackPicker />
+
+**The order in which I would decide:**
+
+1. **Do you need your own engine at all?** With little traffic and data that may leave the house, a provider is cheaper and better. A rented GPU costs money at night too.
+2. **What is excluded?** Hardware, licence, place of the data, and whether the engine supports *your* model.
+3. **Start with the usual choice:** vLLM on a GPU server, Ollama or llama.cpp locally.
+4. **Test two engines** with your own prompts and your own load. Half a day is enough for a first impression.
+5. **Think about the years after:** updates, monitoring, and who gets up at night when it stops.
+
+**Switch only for a clear gain.** 10% more speed is rarely worth a new engine. A factor of two is.
+
+**Three points that are often forgotten:**
+
+- **Protect the door.** These servers often start without a password. Never open their port to the internet. Put a gateway with login and limits in front.
+- **Fix the version** of engine *and* model. An update can change answers.
+- **Watch the start.** Loading a large model takes minutes. This matters when you want to add servers quickly.
+
+## Notebook
+
+It takes about 2 minutes on a CPU. It downloads the engine from its official page (28 MB) and a small model (386 MB):
+
+- Look inside a GGUF file.
+- Start a real engine and talk to it over the web interface.
+- 1, 4 and 12 places for twelve users.
+- A long prompt, asked twice: 922 tokens read, then only 11.
+- Guaranteed JSON with a schema.
+- Change the engine without changing the program.
+
+<OpenInColab notebook="notebooks/inference-serving/serving-stacks.ipynb" />
+
+### Common mistakes
+
+- Choosing an engine from a two-year-old comparison.
+- Testing with one user and one short prompt, then serving hundreds.
+- Believing that "OpenAI-compatible" means identical.
+- Trusting valid JSON. In the notebook, a leaking kettle gets the topic "service": perfect form, wrong content.
+- Using Ollama with its default settings for a large service and blaming the model for the waiting time.
+- Opening the port of the engine to the internet.
+- Building your own server before trying a finished one.
+- Forgetting the wrong or missing chat template when the answers are strange.
+
+## Interview questions
+
+<InterviewQA lesson="10-serving-stacks" />

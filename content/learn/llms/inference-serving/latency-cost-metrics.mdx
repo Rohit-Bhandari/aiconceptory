@@ -3,10 +3,181 @@ title: "Latency and cost metrics"
 description: "Measure LLM serving with time to first token, throughput and cost per request."
 id: "10-latency-cost-metrics"
 number: "10.7"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 24
 difficulty: intermediate
 topics: ["Time to first token and time per output token","Throughput and concurrency","Cost per request","Setting latency targets"]
 ---
+
+"Our model answers in 34 milliseconds per token." Sounds good? The same server just froze for 2.6 seconds in the middle of a sentence. Both numbers are true. Whoever reports only the first one will wonder why users leave. Microsoft and Perplexity ask where the time goes, Google asks why the bill exploded, and Together AI wants you to calculate the price of a million tokens. By the end of this lesson you will be able to:
+
+- measure what users really feel,
+- find the load a server can take,
+- calculate the price of a request, and find what drives it,
+- set targets that mean something.
+
+## Time to first token and time per output token
+
+With an LLM, *one* waiting time is not enough. A user waits twice: for the start, and then for the flow.
+
+| Name | Meaning | What drives it |
+|---|---|---|
+| **TTFT** | Time to first token | Queue + reading the prompt |
+| **TPOT** | Average time per further token | Writing, size of the group |
+| **ITL** | Each single gap between two tokens | Disturbance by others |
+| **E2E** | Time until the last token | All together |
+
+$$
+\text{E2E} \approx \text{TTFT} + \text{TPOT} \times (\text{tokens} - 1)
+$$
+
+From the notebook, on a normal processor:
+
+| | First token | Per token |
+|---|---|---|
+| Short question | 37 ms | 12 ms |
+| Long question (about 900 tokens) | **1,125 ms** | 14 ms |
+
+The flow is the same. The long prompt only delays the start.
+
+**What is fast enough?** People read about 4 to 6 words per second, so 10 tokens per second already keep up. For chat, a first token within about half a second feels immediate. If *no human* reads along, only the total time counts.
+
+### Averages lie
+
+One user is receiving a text. In the middle, another one sends a long question. The first user's numbers:
+
+> average per token: 34 ms, longest pause: 2,580 ms
+
+<VideoEmbed id="lEVGHBcop7c" title="Why the average hides a pause" credit="The Agentic Enterprise" start={118} end={175} />
+
+So look at **percentiles**. p95 = 2 s means: 95% of the requests were at most this slow, and 5% were slower. p50 is the usual case, p95 and p99 are the bad ones. With a million requests per day, 1% is ten thousand unhappy people.
+
+<VideoEmbed id="3JdQOExKtUY" title="How a percentile is calculated" credit="Hussein Nasser" start={128} end={187} />
+
+**Two traps with percentiles:**
+
+- **You cannot average them.** Server A has a p95 of 0.38 s, server B 3.39 s. The average, 1.89 s, means nothing. The true value for all users in our example is 0.43 s, because B has few users. Collect the single values, or histograms.
+- **They add up in chains.** If a page needs 20 calls, and each is slow in 1% of the cases, 18% of the pages are slow.
+
+## Throughput and concurrency
+
+**Throughput** is what the whole server achieves: tokens or requests per second. **Concurrency** is how many requests are in work at the same time. The notebook adds more and more users to a server with 8 places:
+
+| Users | Tokens per second | First token, median | Per token |
+|---|---|---|---|
+| 1 | 80 | 44 ms | 12 ms |
+| 4 | 260 | 71 ms | 14 ms |
+| 8 | 367 | 126 ms | 19 ms |
+| 16 | 374 | **978 ms** | 19 ms |
+
+From 8 to 16 users, the server gains nothing. The additional users only wait in the queue. **This bend is the capacity of your server.**
+
+**A law that always holds** (Little's law):
+
+> requests in work = requests per second × time per request
+
+With 8 users, the server handled 9.2 requests per second, each taking 0.87 s: 9.2 × 0.87 = 8. You need it all the time. "50 requests per second, each takes 4 seconds" means 200 at the same time. Does your memory have room for them?
+
+**Be careful with your test.** If each test user waits for the answer before asking again, the load falls when the server gets slow. Real users do not do this. They keep coming. So let requests arrive by chance at a fixed rate:
+
+| Requests per second | First token, p95 | Promise kept | Good requests per second |
+|---|---|---|---|
+| 4 | 65 ms | 100% | 3.1 |
+| 6 | 500 ms | 92% | **5.0** |
+| 10 | 1,124 ms | 48% | 3.8 |
+
+The promise was: first token within 0.5 s, then at most 80 ms per token. The last column counts only requests that kept it. It is called **goodput**. At 10 requests per second, the server works harder and makes *fewer* people happy.
+
+## Cost per request
+
+Providers charge for tokens, and writing costs more than reading, often about five times as much:
+
+> price = read × price(read) + written × price(written)
+
+Tokens from the cache are much cheaper (lesson 10.5). With example prices of 1 dollar per million tokens read and 5 per million written:
+
+| Request | Price |
+|---|---|
+| Short chat (300 read, 200 written) | 0.13 cents |
+| Answer from documents (8,000 / 300) | 0.95 cents |
+| The same, 75% from the cache | 0.41 cents |
+| Agent with 20 steps (300,000 / 4,000) | **32 cents** |
+| The same agent, 90% cached | 7.7 cents |
+
+**Agents are expensive because they read everything again at each step.** That is why the cache matters so much there.
+
+**With your own GPU,** you pay by the hour, busy or not:
+
+> price per million tokens = price per hour ÷ (tokens per second × 3,600 × share of time busy) × 1,000,000
+
+A GPU for 4 dollars per hour that writes 1,000 tokens per second costs 1.11 dollars per million when it is always busy, and 11.11 when it is busy 10% of the time. **An idle GPU is the most expensive one.**
+
+<CostCalculator />
+
+**Do not forget** what is not in this sum: people who run it, reserve machines, tests, and a possibly weaker model. Compare the price *per solved task*. A cheap model that needs three attempts is not cheap.
+
+**If the bill explodes,** split it into factors and see which one moved:
+
+> cost = users × requests per user × tokens per request × price per token
+
+Often it is the tokens: a longer system prompt, a growing conversation, repeated attempts, or thinking tokens that nobody sees but everybody pays for.
+
+## Setting latency targets
+
+A good target names five things: **what, for whom, how fast, for how many, and over which time.**
+
+> For chat requests with up to 4,000 tokens, the first token arrives within 800 ms for 95% of the requests, measured per day.
+
+**How to get there:**
+
+1. **Start with the user.** What do they do while they wait? Chat, autocomplete and a nightly report are three different worlds.
+2. **Divide the time** among the parts. For a first token within 800 ms, for example: network 50, checks 50, search 150, queue 100, reading the prompt 350, reserve 100.
+3. **Measure under real load,** with real prompt lengths.
+4. **Set the capacity** clearly below the bend, for example at 70%.
+5. **Decide what happens above it:** shorter answers, a smaller model, or a friendly "please wait".
+
+**Typical targets:**
+
+| Use | First token | Then |
+|---|---|---|
+| Voice | Very short, a few hundred ms | Faster than speech |
+| Chat | Below about 1 s | Faster than reading |
+| Code completion | Whole answer in a few hundred ms | |
+| Nightly job | Does not matter | Price per task |
+
+**When a number gets worse,** ask first: is it the queue, the reading, or the writing? Each has its own cause and its own cure.
+
+| What grew? | Look at |
+|---|---|
+| Queue | More traffic, fewer servers, longer answers |
+| Reading | Longer prompts, lost cache |
+| Writing | Larger groups, longer texts, disturbance by long prompts |
+
+## Notebook
+
+It takes about 2 minutes on a CPU. It downloads an engine (28 MB) and a small model (386 MB):
+
+- When does each token arrive?
+- A pause of more than two seconds that the average hides.
+- More and more users, and Little's law.
+- Requests by chance, and goodput.
+- Why percentiles cannot be averaged.
+- From speed to price, and when your own GPU pays off.
+
+<OpenInColab notebook="notebooks/inference-serving/latency-cost-metrics.ipynb" />
+
+### Common mistakes
+
+- Reporting only averages.
+- Averaging the percentiles of several servers.
+- Testing with an idle server and publishing the result as "our speed".
+- Measuring with users who politely wait for each other.
+- Comparing prices per token of models that need different numbers of tokens for the same task.
+- Planning a GPU for the average and forgetting the peak.
+- Setting a target without saying for which requests and for how many.
+
+## Interview questions
+
+<InterviewQA lesson="10-latency-cost-metrics" />

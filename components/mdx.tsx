@@ -73,6 +73,8 @@ import { CacheCalculator } from '@/components/lesson/CacheCalculator';
 import { BatchGrid } from '@/components/lesson/BatchGrid';
 import { QuantLab } from '@/components/lesson/QuantLab';
 import { SpecReplay } from '@/components/lesson/SpecReplay';
+import { StackPicker } from '@/components/lesson/StackPicker';
+import { CostCalculator } from '@/components/lesson/CostCalculator';
 import { NerScorer } from '@/components/lesson/NerScorer';
 import type { MDXComponents } from 'mdx/types';
 
@@ -153,6 +155,8 @@ export function getMDXComponents(components?: MDXComponents) {
     BatchGrid,
     QuantLab,
     SpecReplay,
+    StackPicker,
+    CostCalculator,
     NerScorer,
     ...components,
   } satisfies MDXComponents;

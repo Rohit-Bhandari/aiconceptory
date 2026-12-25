@@ -1,0 +1,374 @@
+{
+  "lesson": "10-latency-cost-metrics",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "ttft-tpot-itl",
+      "tier": "must",
+      "question": "Explain TTFT, TPOT, ITL and throughput. Which one matters for which product?",
+      "tests": "Clear definitions and a link to the user.",
+      "answer": "**Three of them describe the waiting of one user, the last one the work of the whole server.**\n\n| Name | Meaning | Made up of |\n|---|---|---|\n| **TTFT**, time to first token | From sending to the first token | Network + queue + reading the prompt |\n| **TPOT**, time per output token | (Last token − first token) / (tokens − 1) | *Average* for one request |\n| **ITL**, inter-token latency | Each single gap | A *distribution*, shows pauses |\n| **Throughput** | Tokens or requests per second for all | Whole server |\n\nThe total time is about TTFT + TPOT × (tokens − 1). With 400 ms, 25 ms and 300 tokens: 0.4 + 0.025 × 299 = 7.9 seconds.\n\n**Which one matters?**\n- **Chat:** TTFT, and an even flow. Faster than reading brings little.\n- **Voice:** TTFT above all. Then the flow must never run dry.\n- **Code completion:** the total time of a short answer.\n- **Agents:** the total time over all steps. No human reads the steps in between.\n- **Nightly jobs:** only throughput and price.\n\n**They work against each other:** larger groups raise the throughput, and also the time per token. A long prompt that is read in one go stops the flow of all others.\n\n**Careful with names:** tools do not all count the same way. Some include the first token in the average, some measure chunks and not tokens. I check the definition before comparing two numbers.",
+      "followUps": [
+        "Why is the average time per token not enough?",
+        "How do you measure TTFT for a model that thinks first?",
+        "Which of them changes when the prompt gets longer?"
+      ],
+      "mistakes": [
+        "Using TPOT and ITL as the same thing.",
+        "Reporting throughput as if it were the speed for one user."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2407.07000",
+        "https://docs.vllm.ai/en/latest/usage/metrics.html",
+        "https://arxiv.org/abs/2401.09670",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/latency-cost-metrics"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Perplexity",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "percentiles-why",
+      "tier": "must",
+      "question": "Why do we report p95 and p99 instead of the average? And why may you not average the p95 of ten servers?",
+      "tests": "Distribution, tail, combining correctly.",
+      "answer": "**The average hides the few very slow requests. A percentile shows them. But a percentile is a place in a sorted list, and such places cannot be averaged.**\n\n**p95 = 2 s** means: 95% of the requests took at most 2 seconds.\n\n**Example:** 98 requests with 100 ms and 2 with 10 seconds. The average is 298 ms, a value that *nobody* experienced. p50 = 100 ms, p95 = 100 ms, p99 = 10 s. So only p99 shows the problem.\n\n**Why does the tail matter?**\n- One percent of a million requests is ten thousand.\n- Users make many requests. With 20 calls per page, 1 − 0.99²⁰ = 18% of the pages meet at least one slow call.\n- The slow ones are often the important ones: large customers with long prompts.\n\n**Combining servers.** Server A: 9,000 requests, p95 0.38 s. Server B: 1,000 requests, p95 3.39 s. The average is 1.89 s. The true p95 of all is 0.43 s (numbers from my own simulation). Weighting by the number of requests does not repair it either.\n\n**What works instead:**\n- collect all single values, if there are not too many,\n- or **histograms** with the same boundaries: add the counts, then read the percentile,\n- or special summaries that can be merged, such as t-digest.\n\n**Three more points:** p99 from 50 requests is just the largest value. Always state the period. And look at the largest value from time to time.",
+      "followUps": [
+        "How do you choose the boundaries of a histogram?",
+        "p50 falls and p99 rises after a change. What may have happened?",
+        "How many requests do you need for a stable p99?"
+      ],
+      "mistakes": [
+        "Averaging percentiles over servers or minutes.",
+        "Calling p99 'the average of the worst 1%'."
+      ],
+      "sources": [
+        "https://research.google/pubs/the-tail-at-scale/",
+        "https://sre.google/sre-book/service-level-objectives/",
+        "https://prometheus.io/docs/practices/histograms/",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/latency-cost-metrics"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-scalable-service-and-model-performance"
+        }
+      ]
+    },
+    {
+      "id": "endpoint-price",
+      "tier": "must",
+      "question": "Calculate the price of one million written tokens on your own endpoint for a 70B model.",
+      "tests": "The formula, load as the main factor, honest assumptions.",
+      "answer": "**Price per million = price per hour ÷ tokens per hour × 1,000,000. The result depends most on how busy the machine is.**\n\n**My assumptions (I would measure the second one):**\n- Two H100 for the model, 4 dollars per hour each: 8 dollars per hour.\n- 2,000 written tokens per second for all users together, while keeping the latency target.\n\n**Calculation:** 2,000 × 3,600 = 7.2 million tokens per hour. 8 / 7.2 = **1.11 dollars per million**, if it is busy all the time.\n\n| Busy | Price per million |\n|---|---|\n| 100% | 1.11 |\n| 40% | 2.78 |\n| 10% | 11.11 |\n\n**What the simple sum leaves out:**\n- **Reading costs too.** With 8,000 tokens read and 200 written, the GPU mainly reads. Then I calculate the GPU seconds per request: read / reading speed + written / writing speed.\n- **Peaks:** if noon has three times the average load, a third is the best I can reach without scaling.\n- **Reserve** for failures, and people.\n\n**What lowers the price, in this order:** more even load (batch jobs at night), prefix cache, fewer bits, larger groups within the latency target, a smaller model for simple tasks, cheaper contracts for the GPUs.\n\n**For customers,** I would offer two prices: per token for changing load, and per hour for a dedicated machine. From which load on is the second one cheaper? That is where the two lines cross.",
+      "followUps": [
+        "How do you charge for tokens from the cache?",
+        "The customer wants a p95 of 300 ms for the first token. What happens to the price?",
+        "How do you measure the 2,000 tokens per second?"
+      ],
+      "mistakes": [
+        "Calculating with 100% load.",
+        "Using the speed for a single user."
+      ],
+      "sources": [
+        "https://intuitionlabs.ai/articles/h100-rental-prices-cloud-comparison",
+        "https://docs.vllm.ai/en/latest/usage/metrics.html",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/latency-cost-metrics"
+      ],
+      "reported": [
+        {
+          "company": "Together AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "littles-law-capacity",
+      "tier": "must",
+      "question": "50 requests per second, each takes 4 seconds. How many run at the same time, and how do you plan the servers?",
+      "tests": "Little's law and the bend in the curve.",
+      "answer": "**200 at the same time: requests in work = rate × time (Little's law).** It holds for every stable system, no matter how the requests arrive.\n\n**From this to servers:**\n1. **How many fit on one server?** Two limits: memory for the KV cache, and the latency target. Suppose the test shows: up to 32 at once, the target holds.\n2. 200 / 32 = 6.25. So 7 servers for the average.\n3. **Peak:** if the busiest minute has twice the load, 400 / 32 = 12.5, so 13.\n4. **Distance to the limit:** plan for 70% load, so 400 / (32 × 0.7) = 17.9, so 18. Plus one or two that may fail.\n\n**Why not plan for 100%?** Requests arrive by chance. Near full load, the queue grows without a limit. In my own test on a small server, going from 8 to 16 users raised the throughput by 2%, but the time to the first token from 126 to 978 ms.\n\n**The trap:** the 4 seconds are not fixed. With more requests at once, each one gets slower, so more are in work, so each gets slower again. That is why the number 32 must come from a test under load.\n\n**The right test:** send requests at a fixed rate that do not wait for each other. If test users wait politely for the answer before asking again, the load falls just when the server gets into trouble, and the result looks too good.\n\n**If it is still too much:** refuse early with a clear message, shorten answers, or move jobs without hurry to the night. A queue that takes minutes helps nobody.",
+      "followUps": [
+        "The answers become twice as long. What happens?",
+        "How would you find the 32?",
+        "What does Little's law say about the queue alone?"
+      ],
+      "mistakes": [
+        "Multiplying the rate by the time per token.",
+        "Planning without peak and reserve."
+      ],
+      "sources": [
+        "https://en.wikipedia.org/wiki/Little%27s_law",
+        "https://sre.google/sre-book/service-level-objectives/",
+        "https://arxiv.org/abs/2403.02310",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/latency-cost-metrics"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-scalable-service-and-model-performance"
+        }
+      ]
+    },
+    {
+      "id": "rolling-window-tracker",
+      "tier": "often",
+      "question": "Write a class that collects latencies and gives count, average, minimum, maximum and a percentile for the last 60 seconds.",
+      "tests": "Clean handling of the window and the percentile.",
+      "answer": "**Two structures: a queue in order of time, for forgetting, and a sorted list, for minimum, maximum and percentile.**\n\n```python\nfrom bisect import bisect_left, insort\nfrom collections import deque\nfrom math import ceil\n\nclass LatencyWindow:\n    \"\"\"Numbers over all values of the last `seconds`. Times must not go backwards.\"\"\"\n\n    def __init__(self, seconds):\n        self.seconds, self.events, self.ordered, self.total = seconds, deque(), [], 0\n\n    def _forget(self, now):\n        while self.events and self.events[0][0] <= now - self.seconds:\n            _, value = self.events.popleft()\n            del self.ordered[bisect_left(self.ordered, value)]\n            self.total -= value\n\n    def add(self, now, value):\n        self._forget(now)\n        self.events.append((now, value))\n        insort(self.ordered, value)\n        self.total += value\n\n    def stats(self, now, p=95):\n        self._forget(now)\n        n = len(self.ordered)\n        if n == 0:\n            return None\n        rank = max(1, ceil(p * n / 100))                # smallest value that p% do not exceed\n        return n, self.total / n, self.ordered[0], self.ordered[-1], self.ordered[rank - 1]\n\nw = LatencyWindow(60)\nfor t, ms in ((0, 100), (10, 300), (20, 200), (65, 400)):\n    w.add(t, ms)\nprint(w.stats(65))        # (3, 300.0, 200, 400, 400)\nprint(w.stats(65, p=50))  # (3, 300.0, 200, 400, 300)\nprint(w.stats(200))       # None\n```\n\n**Decisions I would state aloud:**\n- **Border:** a value that is exactly 60 seconds old no longer counts.\n- **Percentile:** the *nearest rank*, always a value that really occurred. Other definitions interpolate.\n- **Empty window:** `None`, not 0. A zero would look like a very fast service.\n\n**Cost:** searching takes log n steps. Inserting and deleting in the list moves up to n entries, but that is a very fast memory operation. Up to some ten thousand values, this is fine. The query is immediate.\n\n**For very many values:** a ring of 60 buckets, one per second, each with count, sum, minimum, maximum and a histogram. Then memory is fixed, adding takes the same time always, and several servers can be combined. The price: the percentile is only as exact as the boundaries.\n\n**Tests:** same values several times, a jump over the whole window, a single value, p = 100, and a comparison with a slow, simple version on random data. I did the last one with 3,000 random steps.\n\n**With several threads,** it needs a lock. With decimal numbers, rounding errors can add up in the running sum. Whole microseconds avoid this.",
+      "followUps": [
+        "Events may arrive up to 5 seconds late. What do you change?",
+        "How do you combine 20 servers?",
+        "How large is the error with a histogram?"
+      ],
+      "mistakes": [
+        "Forgetting old values only when adding, not when asking.",
+        "Being off by one at the percentile."
+      ],
+      "sources": [
+        "https://docs.python.org/3/library/bisect.html",
+        "https://prometheus.io/docs/practices/histograms/",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/latency-cost-metrics"
+      ],
+      "reported": [
+        {
+          "company": "Plaid",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-rolling-window-event-tracker-for-latency-count-average-min-max-and-percentile"
+        }
+      ]
+    },
+    {
+      "id": "p99-token-latency-sql",
+      "tier": "often",
+      "question": "Write SQL for the daily p99 of the milliseconds per output token, per customer. Tables: requests(request_id, org_id, day) and stream_chunks(request_id, sent_ms, tokens).",
+      "tests": "One value per request first, then the percentile.",
+      "answer": "**First one value for each request, then sort within customer and day, then take the smallest value that at least 99% do not exceed.**\n\n```sql\nWITH chunks AS (              -- one row per finished request\n  SELECT request_id,\n         MIN(sent_ms) AS first_ms,\n         MAX(sent_ms) AS last_ms,\n         SUM(tokens)  AS all_tokens\n  FROM stream_chunks\n  GROUP BY request_id\n),\nfirst_chunk AS (              -- the tokens of the first chunk were written before the clock starts\n  SELECT c.request_id, MAX(s.tokens) AS first_tokens\n  FROM chunks c JOIN stream_chunks s ON s.request_id = c.request_id AND s.sent_ms = c.first_ms\n  GROUP BY c.request_id\n),\nper_request AS (\n  SELECT r.org_id, r.day,\n         1.0 * (c.last_ms - c.first_ms) / (c.all_tokens - f.first_tokens) AS ms_per_token\n  FROM requests r\n  JOIN chunks c      ON c.request_id = r.request_id\n  JOIN first_chunk f ON f.request_id = r.request_id\n  WHERE c.all_tokens > f.first_tokens          -- at least one token after the first chunk\n),\nranked AS (\n  SELECT org_id, day, ms_per_token,\n         ROW_NUMBER() OVER (PARTITION BY org_id, day ORDER BY ms_per_token) AS place,\n         COUNT(*)     OVER (PARTITION BY org_id, day)                       AS n\n  FROM per_request\n)\nSELECT org_id, day, MIN(ms_per_token) AS p99_ms_per_token, MAX(n) AS requests\nFROM ranked\nWHERE place * 100 >= 99 * n\nGROUP BY org_id, day\nORDER BY org_id, day;\n```\n\n**Decisions that I would ask about:**\n- **When does the clock start?** Here, at the first chunk. So the time in the queue and for reading does not count: it belongs to the time to first token.\n- **The tokens of the first chunk** are subtracted, because they were written before the clock started.\n- **Requests with only one chunk** have no gap and are left out. I would count them separately.\n- **Late chunks:** the request belongs to the day on which it *started*. So yesterday can still change. I recalculate the last two days each time.\n- **Cancelled requests:** they count here, if at least two chunks were sent.\n\n**Why not `PERCENTILE_CONT`?** It interpolates between two values. The nearest rank is a real value, and works the same way in every database. `place * 100 >= 99 * n` avoids decimal numbers.\n\n**Few requests:** with fewer than 100 per day, p99 is simply the slowest one. That is why the number of requests is in the result.\n\n**What this number does not show:** a pause of three seconds in a long answer disappears in the average per request. For that, I need a second query over single gaps with `LAG(sent_ms)`.",
+      "followUps": [
+        "Write the query for the single gaps.",
+        "How do you make it fast for a billion chunks?",
+        "How do you combine the days to a month?"
+      ],
+      "mistakes": [
+        "Calculating the percentile over chunks, so that long answers count more.",
+        "Averaging daily percentiles for the month."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/measure-daily-p99-generation-latency-per-output-token",
+        "https://www.sqlite.org/windowfunctions.html",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/latency-cost-metrics"
+      ],
+      "reported": []
+    },
+    {
+      "id": "latency-regression",
+      "tier": "often",
+      "question": "After a release, the p95 of the first token rises from 1.2 to 3 seconds. The model is the same. How do you find the cause?",
+      "tests": "Splitting the time, comparing before and after.",
+      "answer": "**First stop the damage, then split the time: queue, reading, or something before the model?**\n\n**0. Is the number real?** Same measuring point, same definition, same kind of requests? Then: can we go back to the old version? If users suffer, go back first and search afterwards.\n\n**1. Split the time to the first token** for the slow requests:\n\n| Part grew | Typical causes |\n|---|---|\n| **Before the model** (search, tools, login) | New call, one after the other instead of side by side, cold connections |\n| **Queue** | Longer answers block places, fewer servers, more traffic, repeated attempts |\n| **Reading** | Longer prompt, **lost prefix cache** |\n| **After it** | A filter waits for a whole sentence, a proxy collects the stream |\n\n**2. Compare before and after:** tokens read, tokens from the cache, tokens written, requests at once, version of the engine, settings.\n\n**My first suspicion** when \"nothing has changed in the model\": someone put a changing value at the *beginning* of the prompt, for example the time or a user name. The cache no longer fits, and each request reads everything again. It is a tiny change and a large effect. The share of tokens from the cache shows it at once.\n\n**3. Who is affected?** All, or only one region, one customer, long prompts? If the median is unchanged and only p95 rises, a *group* of requests has a problem.\n\n**4. Prove it:** play the same recorded requests against the old and the new version, change one thing at a time.\n\n**5. So that it does not happen again:** a load test before each release with a limit for p95, an alarm on the share of the cache, a gradual release, and all parts of the time in every trace.",
+      "followUps": [
+        "The queue has grown, but the traffic is the same. How?",
+        "Only p99 has doubled, p50 is unchanged. Where do you look?",
+        "Which alarm would have warned you first?"
+      ],
+      "mistakes": [
+        "Adding servers before knowing the cause.",
+        "Looking only at the average."
+      ],
+      "sources": [
+        "https://docs.vllm.ai/en/latest/usage/metrics.html",
+        "https://arxiv.org/abs/2403.02310",
+        "https://research.google/pubs/the-tail-at-scale/",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/latency-cost-metrics"
+      ],
+      "reported": [
+        {
+          "company": "Perplexity",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Adobe",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/analyze-end-to-end-request-latency-2"
+        }
+      ]
+    },
+    {
+      "id": "runaway-spend",
+      "tier": "often",
+      "question": "The bill for a new LLM feature is four times as high as planned. What do you do?",
+      "tests": "Splitting into factors, quick brakes, lasting repair.",
+      "answer": "**I split the cost into factors and look for the one that moved:**\n\ncost = users × requests per user × tokens per request × price per token\n\n**1. Within the first hour: a brake.** Limits per user and day, a maximum length for answers, a maximum number of steps for agents. Not simply switching off, if the feature brings value.\n\n**2. Find the factor.** For this, each call needs labels: feature, customer, version of the prompt, model, tokens (read, cached, written, thinking).\n\n| Factor | Typical cause |\n|---|---|\n| Users | Success: then it is good news. Or automated misuse |\n| Requests | Repeated attempts, loops in agents, a call at each keystroke |\n| Tokens read | The whole conversation each time, too many documents, long tool results |\n| Tokens written | No limit, long thinking |\n| Price | Wrong model, no cache, no discount for batch jobs |\n\nUsually few users or few requests cause a large part. So I look at the most expensive 1% first.\n\n**3. Repair, cheapest first:**\n- keep the beginning of the prompt constant, so that the cache works,\n- shorten tool results and documents,\n- a small model for simple cases, the large one only when needed,\n- jobs without hurry in batch mode,\n- less thinking for simple tasks.\n\nAfter each step, check the quality: **price per solved task**, not per request.\n\n**An example:** 8,000 tokens read and 300 written cost 0.95 cents at 1 and 5 dollars per million. If 75% come from the cache at a tenth of the price, it is 0.41 cents. That is less than half, without any change for the user.\n\n**4. For the future:** a budget with alarms at 50, 80 and 100%, an estimate before each release, and an alarm on *cost per request*, because the total only shows it late.",
+      "followUps": [
+        "A single customer causes 60% of the cost. What now?",
+        "How do you estimate the cost before the start?",
+        "When is a more expensive model cheaper?"
+      ],
+      "mistakes": [
+        "Switching to the cheapest model without a test.",
+        "Looking only at the total."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+        "https://docs.vllm.ai/en/latest/usage/metrics.html",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/latency-cost-metrics"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/diagnosing-and-reining-in-runaway-llm-serving-spend-for-a-newly-shipped-feature"
+        },
+        {
+          "company": "Qualified Health",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/control-llm-workflow-quotas-and-recovery-costs"
+        }
+      ]
+    },
+    {
+      "id": "prefill-spike-qps",
+      "tier": "often",
+      "question": "Up to 23 requests per second, everything is fine. At 24, the time to the first token explodes. Why so suddenly, and what do you do?",
+      "tests": "Queues near full load.",
+      "answer": "**The server has reached its capacity. Below it, requests wait briefly. Above it, more arrive than leave, and the queue grows without end.**\n\n**Why so suddenly?** In the simplest model of a queue, the average waiting time grows with load / (1 − load):\n\n| Load | Factor |\n|---|---|\n| 50% | 1 |\n| 80% | 4 |\n| 90% | 9 |\n| 95% | 19 |\n\nSo the last percent do the most damage. For LLMs, more is added: when the memory for the KV cache is full, the engine throws out running texts and calculates them again later. This creates *additional* work, just when there is too much of it. And impatient users or programs try again.\n\n**How do I find the limit?** At 24 requests per second, I look at:\n- **Waiting requests:** do they rise steadily? Then it is capacity.\n- **Cache memory at 100%, and thrown-out texts?** Then memory is the limit.\n- **Tokens read per second at a fixed ceiling?** Then reading is the limit: 24 × 4,000 tokens are 96,000 tokens per second.\n- **The processor at 100%?** Tokenizer or network code can be the limit too, while the GPU is waiting.\n\n**What helps, depending on the cause:**\n- *Reading:* prefix cache, shorter prompts, more servers, separate servers for reading.\n- *Memory:* fewer bits for the weights, a shorter permitted length, fewer places.\n- *Flow of the others:* read long prompts in pieces.\n\n**In any case:** refuse new requests early, before the queue is long. Try again with growing pauses. Scale by the queue, from about 70% of the limit, because a new server needs minutes to start.\n\n**The limit is not a fixed number.** With prompts twice as long, it lies at about 12 requests per second. So I set limits in tokens, not in requests.",
+      "followUps": [
+        "The GPU shows 100% at 5 requests per second already. Is that bad?",
+        "What changes with a mix of short and long prompts?",
+        "How do you test the refusal?"
+      ],
+      "mistakes": [
+        "Looking for a bug, although it is full load.",
+        "Making the queue longer."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2403.02310",
+        "https://arxiv.org/abs/2401.09670",
+        "https://arxiv.org/abs/2309.06180",
+        "https://docs.vllm.ai/en/latest/usage/metrics.html",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/latency-cost-metrics"
+      ],
+      "reported": [
+        {
+          "company": "Crusoe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-an-llm-inference-bottleneck-and-a-prefill-latency-spike-at-23-to-24-qps"
+        }
+      ]
+    },
+    {
+      "id": "voice-latency-budget",
+      "tier": "senior",
+      "question": "A voice agent should answer within 800 milliseconds after the user stops speaking. Divide the time, and say what you do if it is not enough.",
+      "tests": "A budget per part, and tricks that overlap the parts.",
+      "answer": "**The clock starts when the user stops speaking, and ends with the first sound. The language model is only one part.**\n\n| Part | Budget |\n|---|---|\n| Recognising the end of speech | 250 ms |\n| Rest of the speech recognition | 100 ms |\n| Network, both ways | 80 ms |\n| Language model: first tokens, until something can be spoken | 220 ms |\n| Speech output: first sound | 120 ms |\n| Reserve | 30 ms |\n| **Total** | **800 ms** |\n\nThese are planning values, not measurements. The largest part is often one that nobody thinks of: *waiting to see whether the user is really finished*.\n\n**The most important principle: overlap instead of one after the other.**\n- Recognise speech *while* the user is speaking.\n- Let the model start on a probable end, and throw the answer away if the user goes on speaking. This costs tokens and saves up to 200 ms.\n- Give the first half-sentence to the speech output at once.\n- Keep the system prompt in the cache, connections open, and everything in one region.\n\n**The model:** a small, fast one for the conversation. If something takes longer, say \"One moment, I'll check\" and work in the background. A short filler is better than silence, but not every time.\n\n**Targets as percentiles:** the budgets of the parts do not simply add up at p95, because not all parts are slow at the same time. So I measure the *whole* and set the target there: for example, p50 below 600 ms and p95 below 1,000 ms.\n\n**Afterwards, the flow:** speech needs only a few tokens per second. Almost every model manages that. But a pause in the middle is very audible, so I keep a small stock of finished sound.\n\n**If the user interrupts:** stop the sound at once, end the generation, and note in the history what was really *heard*, not what was generated.",
+      "followUps": [
+        "The user pauses in the middle of a sentence. How do you avoid interrupting?",
+        "How do you measure the time from outside?",
+        "Would you use one model that goes directly from speech to speech?"
+      ],
+      "mistakes": [
+        "Planning only the time of the language model.",
+        "Doing all steps one after the other."
+      ],
+      "sources": [
+        "https://research.google/pubs/the-tail-at-scale/",
+        "https://sre.google/sre-book/service-level-objectives/",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/latency-cost-metrics"
+      ],
+      "reported": [
+        {
+          "company": "Sarvam AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "ElevenLabs",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "goodput-and-slo",
+      "tier": "senior",
+      "question": "Your server has record throughput, but users complain. Which number should you optimise instead, and how do you set the target?",
+      "tests": "Goodput, a good definition, an error budget.",
+      "answer": "**Goodput: the number of requests per second that keep all latency targets.** Throughput also counts the answers that came too late.\n\n**From my own small test** (target: first token within 0.5 s, then at most 80 ms per token):\n\n| Arriving per second | Targets kept | Goodput |\n|---|---|---|\n| 4 | 100% | 3.1 |\n| 6 | 92% | **5.0** |\n| 10 | 48% | 3.8 |\n\nAt 10 per second, the server writes the most tokens and makes *fewer* people happy than at 6. (The goodput lies a little below the arrival rate, since the test includes the time until the last answer is finished.)\n\n**How throughput harms users:** larger groups, more places, long queues, reading long prompts in one go. All of these keep the GPU busy, and each lets someone wait.\n\n**A good target** names what, for whom, how fast, for how many, and over which time:\n\n\"Chat requests with up to 4,000 tokens: first token within 800 ms *and* no gap above 300 ms, for 95% of the requests, over 28 days.\"\n\n- **Classes of requests:** a prompt with 100,000 tokens cannot have the same target. So by length, or as a formula.\n- **Where does it come from?** From the behaviour of users: from which waiting time on do they leave? Not from what the server can do today.\n- **Error budget:** 95% means that 5% may miss it. If this is used up, reliability has priority over new features.\n\n**What I would change on the server:** a limit for the group size by time per token, reading in pieces, priority for people over batch jobs, refusing early, and perhaps separate servers for reading and writing.\n\n**The business number:** cost per *good* request. It joins both sides: idle servers make it worse, and so do overloaded ones.",
+      "followUps": [
+        "Two classes of customers share the GPUs. How do you keep both targets?",
+        "Why is 100% a bad target?",
+        "How would you find the best operating point automatically?"
+      ],
+      "mistakes": [
+        "Presenting throughput without a latency limit.",
+        "Setting one target for all lengths."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2401.09670",
+        "https://arxiv.org/abs/2407.07000",
+        "https://sre.google/sre-book/service-level-objectives/",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/latency-cost-metrics"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/improve-an-ml-inference-service"
+        }
+      ]
+    },
+    {
+      "id": "dependent-services-budget",
+      "tier": "senior",
+      "question": "A request passes through five services, one after the other. The target: finished within 10 seconds and 99% success. What does each service have to deliver?",
+      "tests": "Multiplying availability, dividing time, using retries carefully.",
+      "answer": "**Success multiplies along the chain. So each of the five needs about 99.8%, not 99%.**\n\n```python\ndef chain(availability, services, attempts=1):\n    \"\"\"Share of requests that succeed, if all services are needed one after the other.\"\"\"\n    each = 1 - (1 - availability) ** attempts           # independent failures: a strong assumption\n    return each ** services\n\nprint(round(0.99 ** (1 / 5), 4))              # 0.998\nprint(round(chain(0.995, 5), 4))              # 0.9752\nprint(round(chain(0.995, 5, attempts=2), 4))  # 0.9999\n```\n\nWith 99.5% each, only 97.5% remain. One more attempt per service lifts this in theory to 99.99%. *In theory*, because it only holds if failures are independent. If a service is overloaded, the second attempt fails too and makes things worse.\n\n**\"Success\" includes the time:** an answer after 11 seconds is a failure. So late answers count against the 99% as well.\n\n**Dividing the time:**\n\n| Part | p99 budget |\n|---|---|\n| Login, limits | 0.2 s |\n| Search | 0.8 s |\n| Reordering | 0.5 s |\n| Language model | 6.0 s |\n| Final check | 0.5 s |\n| Reserve for one second attempt | 2.0 s |\n\nThe sum of the p99 values is a cautious estimate, since rarely are all slow at once.\n\n**Rules for the whole chain:**\n1. **Pass on the deadline.** Each service learns how much time is left, and does not start what can no longer finish.\n2. **Second attempts only in one place,** not on each level. Three attempts on three levels are 27 calls. Plus a budget: at most 10% additional requests.\n3. **Only repeat what may be done twice.** Booking or paying needs a unique number for the request.\n4. **A circuit breaker:** if a service fails often, do not ask it for a while.\n\n**The better way: make the chain shorter.**\n- Which services are *necessary*? If reordering fails, continue without it. Then it no longer counts in the product.\n- What can run side by side?\n- For the language model: a second provider, or a smaller model when time is short. And limit the length of the answer, because it determines the time.\n\n**Test it:** switch off or slow down each service on purpose, and check that the 10 seconds hold.",
+      "followUps": [
+        "All five use the same database. What does this change?",
+        "How do you handle an answer that is half finished after 10 seconds?",
+        "When do you send the same request to two servers at once?"
+      ],
+      "mistakes": [
+        "Demanding 99% of each service.",
+        "Allowing second attempts on every level."
+      ],
+      "sources": [
+        "https://research.google/pubs/the-tail-at-scale/",
+        "https://sre.google/sre-book/addressing-cascading-failures/",
+        "https://sre.google/sre-book/service-level-objectives/",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/latency-cost-metrics"
+      ],
+      "reported": [
+        {
+          "company": "General Motors",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/meet-a-10-second-latency-and-99percent-availability-target-across-3-5-dependent-services"
+        }
+      ]
+    }
+  ]
+}

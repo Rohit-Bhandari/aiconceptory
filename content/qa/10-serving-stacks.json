@@ -1,0 +1,355 @@
+{
+  "lesson": "10-serving-stacks",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "serving-engine-job",
+      "tier": "must",
+      "question": "You can call a model with a few lines of Python. Why do you need a serving engine such as vLLM?",
+      "tests": "Knowing the layers between user and model.",
+      "answer": "**A simple loop serves one request after the other. A serving engine keeps the GPU full while many requests of different lengths come and go.**\n\n| Task | Simple loop | Serving engine |\n|---|---|---|\n| Many users | A queue, or fixed groups | Continuous batching: new texts join at each step |\n| Memory of the KV cache | Reserved for the longest case | Small pages, given out when needed |\n| Same beginnings | Calculated again | Reused |\n| Output | At the end | Token by token |\n| Large models | One GPU | Split over several GPUs |\n| Operation | Nothing | Metrics, limits, cancelling |\n\n**What it brings:** a GPU can write for many texts in one pass, and for one text it mostly waits for its memory. In my own small test with llama.cpp on a processor, 12 requests at once ran at 84 tokens per second with one place and at 350 with twelve places. On GPUs, the gain is often larger.\n\n**What it does not do:** login, limits per customer, billing, distributing requests among many servers, checking contents. A gateway and an orchestration layer take care of this.\n\n**When is a simple loop enough?** For experiments, or for one offline job. Even there, the offline mode of an engine is usually much faster.",
+      "followUps": [
+        "What happens if a user closes the page in the middle of an answer?",
+        "Which of these parts matters most for long prompts?",
+        "Where would you put rate limits?"
+      ],
+      "mistakes": [
+        "Naming only 'it is faster', without the reason.",
+        "Expecting login and billing from the engine."
+      ],
+      "sources": [
+        "https://github.com/vllm-project/vllm",
+        "https://arxiv.org/abs/2309.06180",
+        "https://github.com/ggml-org/llama.cpp",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/serving-stacks"
+      ],
+      "reported": []
+    },
+    {
+      "id": "vllm-sglang-tensorrt",
+      "tier": "must",
+      "question": "Compare vLLM, SGLang and TensorRT-LLM. Which one do you take, and when would you build your own?",
+      "tests": "Strengths, honest uncertainty, a plan for a test.",
+      "answer": "**My default is vLLM. I take SGLang if many requests share long beginnings, and TensorRT-LLM for a fixed model on NVIDIA cards with high load. I decide with my own test.**\n\n| | vLLM | SGLang | TensorRT-LLM |\n|---|---|---|---|\n| Strength | Many models, much hardware, large community | Reuse of shared beginnings, structured output, agents | Tuned by NVIDIA for its own cards |\n| Hardware | NVIDIA, AMD, Intel, TPU and more | NVIDIA, AMD, TPU and more | NVIDIA only |\n| Effort | Low | Low | Higher, depending on the setup |\n| Licence | Apache 2.0 | Apache 2.0 | Open source, check the parts it includes |\n\n**What they have in common today:** continuous batching, paged KV cache, prefix caching, quantization, speculative decoding, an interface like that of OpenAI. The differences have become smaller. Published speed tests contradict each other and age within months.\n\n**How I decide:**\n1. Does the engine support *our* model, *our* hardware and the features we need?\n2. Test two of them with a recording of our real requests: goodput at our latency target, and quality.\n3. Then look at the operation: starting time, updates, error messages, who knows it in the team.\n\n**Building my own?** Almost never as a whole. It makes sense for companies with a very unusual model or enormous scale, where a few percent pay for a whole team. Before that: write an extension for an existing engine.",
+      "followUps": [
+        "Your test shows SGLang 12% ahead. Do you switch?",
+        "How do you test prefix caching fairly?",
+        "What is a risk of depending on one engine?"
+      ],
+      "mistakes": [
+        "Reciting a ranking from a blog post as a fact.",
+        "Forgetting model support and operation."
+      ],
+      "sources": [
+        "https://github.com/vllm-project/vllm",
+        "https://github.com/sgl-project/sglang",
+        "https://github.com/NVIDIA/TensorRT-LLM",
+        "https://arxiv.org/abs/2312.07104",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/serving-stacks"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Together AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "self-host-or-buy",
+      "tier": "must",
+      "question": "When do you run an open model yourself, and when do you pay for an API?",
+      "tests": "Reasons, total cost, a way back.",
+      "answer": "**Start with an API. Run it yourself only for a clear reason: data that must not leave, a high and steady load, a special model, or independence.**\n\n| | API | Own servers |\n|---|---|---|\n| Start | Hours | Weeks |\n| Cost | Per token, zero at night | Per hour, also when idle |\n| Quality | The strongest models | Good open models, own fine-tuning |\n| Data | Goes to a provider, contract needed | Stays with you |\n| Operation | Provider | You, also at night |\n| Changes | Provider may retire models | You decide |\n\n**An example for the money.** 2,000 tokens read and 300 written per request, prices of 1 and 5 dollars per million: 0.35 cents per request. Own servers: two GPUs at 4 dollars per hour are 5,760 a month, plus 3,000 for part of a person, so 8,760. The two are equal at about 83,000 requests per day. *This only works if two GPUs can carry the peak, and if the open model solves the task just as well.*\n\n**Order of the decision:**\n1. Do the rules allow a provider at all? If not, the question is answered.\n2. Test the quality of both on *our* tasks.\n3. Compare the price per solved task, with people and reserve.\n4. Keep the way open: one internal interface, own test set, no dependence on special features.\n\n**A mix is often best:** steady, simple load on own servers; hard cases and peaks at a provider.",
+      "followUps": [
+        "Traffic is ten times higher at noon than at night. What changes?",
+        "What do you tell a boss who only sees the price per token?",
+        "How do you prepare for a price increase?"
+      ],
+      "mistakes": [
+        "Comparing the GPU at 100% load with the API price.",
+        "Leaving out people, reserve and quality."
+      ],
+      "sources": [
+        "https://github.com/vllm-project/vllm",
+        "https://intuitionlabs.ai/articles/h100-rental-prices-cloud-comparison",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/serving-stacks"
+      ],
+      "reported": [
+        {
+          "company": "Snapchat",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/self-hosted-open-weight-llm-vs-paid-model-api-making-the-build-or-buy-call"
+        }
+      ]
+    },
+    {
+      "id": "local-or-datacentre",
+      "tier": "must",
+      "question": "An assistant has to run on a device without a GPU. Which engine and which format do you use, and what is different from a data centre?",
+      "tests": "llama.cpp, GGUF, memory speed as the limit.",
+      "answer": "**I would take llama.cpp with a small model in GGUF format with about 4 bits. The limit is the speed of the memory, not the number of users.**\n\n**Why llama.cpp:** it is written in C and C++, needs no Python, runs on processors from Intel, AMD and ARM, and also on graphics cards of many makers. Ollama builds on it and is easier to start, but for a product I want direct control.\n\n**How large may the model be?**\n1. *Memory:* weights plus KV cache plus the rest of the system. 3 billion parameters with 4 bits are about 1.5 to 2 GB.\n2. *Speed:* for each token, all weights are read once. With 50 GB/s of memory speed and 2 GB of weights, 25 tokens per second is the ceiling.\n\n**What is different from a data centre:**\n\n| | Device | Data centre |\n|---|---|---|\n| Goal | Fits, quick, saves the battery | Many tokens per euro |\n| Batching | Hardly matters | Decides everything |\n| Bits | About 4 | 8 or 4 |\n| Reading long prompts | Slow: keep them short | Fast |\n| Updates | Gigabytes to each device | One server |\n\n**What helps the user:** a short system prompt that stays in the cache, streaming, a small model for a narrow task (fine-tuned if needed), and a rule for when to ask a server, if that is allowed.\n\n**Test on the real device,** also after ten minutes: many devices slow down when they get warm.",
+      "followUps": [
+        "The first token takes 5 seconds. What do you do?",
+        "When is a graphics unit in the phone worth it?",
+        "How do you deliver a new model to a million devices?"
+      ],
+      "mistakes": [
+        "Suggesting vLLM for a phone.",
+        "Looking only at the size and not at the memory speed."
+      ],
+      "sources": [
+        "https://github.com/ggml-org/llama.cpp",
+        "https://github.com/ggml-org/ggml/blob/master/docs/gguf.md",
+        "https://github.com/ollama/ollama",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/serving-stacks"
+      ],
+      "reported": [
+        {
+          "company": "Sarvam AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "tensorrt-llm-when",
+      "tier": "often",
+      "question": "What does TensorRT-LLM do to make a model fast, and when does it not help?",
+      "tests": "Kernels, fusion, limits.",
+      "answer": "**It brings the calculation close to what an NVIDIA card can do: special programs for the most frequent operations, merged steps, low precision, and good scheduling.**\n\n**Its tools:**\n- **Own kernels** for attention, matrix products and expert layers, tuned for each generation of cards.\n- **Fusion:** several small operations become one. Results do not travel back to the main memory in between.\n- **Low precision:** FP8 and 4-bit formats that the card supports directly.\n- **Scheduling:** in-flight batching (another name for continuous batching), a paged KV cache with reuse, chunked reading.\n- **Several GPUs:** splitting the model, and separate servers for reading and writing.\n\nOlder versions required you to compile the model for a certain card first. Current ones are built on PyTorch and offer a Python interface, so the start has become easier.\n\n**When it does not help much:**\n- The card is not from NVIDIA. Then it does not run at all.\n- The time is lost elsewhere: queue, network, search, a slow tokenizer, too little load.\n- The model is new or unusual, and there is no tuned version yet.\n- You change the model every week. Setup and tests cost more than you gain.\n- The others already use the same kernels. vLLM, for example, can use attention kernels from TensorRT-LLM.\n\n**So first measure where the time goes.** If the GPU calculates only 40% of the time, faster kernels bring little.",
+      "followUps": [
+        "What is the limit when one single text is written?",
+        "What does fusion save?",
+        "How would you prove the gain?"
+      ],
+      "mistakes": [
+        "Saying 'it compiles the model, so it is faster', without naming what changes.",
+        "Forgetting that it only runs on NVIDIA cards."
+      ],
+      "sources": [
+        "https://github.com/NVIDIA/TensorRT-LLM",
+        "https://github.com/vllm-project/vllm",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/serving-stacks"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "openai-compatible-switch",
+      "tier": "often",
+      "question": "Your app speaks to an \"OpenAI-compatible\" server. You change the engine behind it. What can still break?",
+      "tests": "The same address does not mean the same behaviour.",
+      "answer": "**The form of the messages is the same. The behaviour behind it is not.**\n\n| Part | What may differ |\n|---|---|\n| **Chat template** | Other special characters, system prompt placed differently: answers get worse without an error |\n| **Default settings** | Temperature, longest answer, length of the context |\n| **Tool calls** | Each model needs its own parser; arguments may arrive in other pieces |\n| **JSON schema** | Not all keywords are supported; some engines ignore unknown fields silently |\n| **Streaming** | Size of the pieces, when the usage numbers come |\n| **Thinking tokens** | Own field, or in the text |\n| **Limits** | Error codes, waiting or refusing when full |\n| **Tokens** | `seed` and probabilities are not comparable |\n\n**How I switch:**\n1. Set all settings myself, and rely on no default.\n2. **Compare the token ids** of the finished prompt on both sides. This finds template errors at once.\n3. Run a fixed set of tests: normal chat, tools, schema, very long input, cancelling, overload.\n4. Compare quality on our own test set, then speed under real load.\n5. Send 1% of the traffic to the new engine, then more. Keep the old one ready.\n\n**In the code:** a thin layer of our own between app and engine. Everything that differs lives there and nowhere else.",
+      "followUps": [
+        "How do you find out that a field was silently ignored?",
+        "The answers are the same, but the first token is later. Why?",
+        "Which test would you run every night?"
+      ],
+      "mistakes": [
+        "Testing only 'Hello' and calling it compatible.",
+        "Blaming the model when the template is wrong."
+      ],
+      "sources": [
+        "https://github.com/vllm-project/vllm",
+        "https://github.com/ggml-org/llama.cpp",
+        "https://docs.ollama.com/faq",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/serving-stacks"
+      ],
+      "reported": []
+    },
+    {
+      "id": "70b-one-gpu",
+      "tier": "often",
+      "question": "Does a 70B model fit on one GPU with 80 GB? How many tokens per second can you expect for one user?",
+      "tests": "A rough calculation from memory size and memory speed.",
+      "answer": "**With 16 bits no, with 8 bits barely, with 4 bits comfortably. For one user, the ceiling is about 48 tokens per second with 8 bits and about 84 with 4 bits.**\n\n**1. Does it fit?**\n\n| Format | Weights | Left of 80 GB |\n|---|---|---|\n| 16 bits | 140 GB | Does not fit |\n| 8 bits | 70 GB | 10 GB, minus several GB for the engine |\n| 4 bits (with scales) | about 40 GB | about 40 GB |\n\n**2. The KV cache needs room too.** For Llama 3 70B: 80 layers, 8 heads for keys and values, 128 numbers each, 2 bytes.\n\n2 × 80 × 8 × 128 × 2 bytes = 327,680 bytes, so about **0.33 MB per token**.\n\nWith 8 bits, perhaps 5 GB are left: about 15,000 tokens for all users *together*. That is two or three long chats. With 4 bits and 35 GB: about 107,000 tokens.\n\n**3. The speed for one text.** For each token, all weights are read once. An H100 (SXM) reads 3,350 GB per second:\n- 8 bits: 3,350 / 70 = **48** tokens per second\n- 4 bits: 3,350 / 40 = **84** tokens per second\n\nThis is the *ceiling*. In practice, expect perhaps 60 to 80% of it. Speculative decoding can go beyond it, because it writes several tokens per pass.\n\n**4. For many users,** the total is far higher, because one reading of the weights serves all texts in the group.\n\n**My advice:** 4 bits on one GPU for tests or few users, 8 bits on two GPUs for a service. Then check the quality of the 4-bit version on our own tasks.",
+      "followUps": [
+        "Which number changes for a mixture of experts?",
+        "What does a second GPU bring for one user?",
+        "The prompt has 8,000 tokens. How long until the first token?"
+      ],
+      "mistakes": [
+        "Forgetting the KV cache.",
+        "Using the calculating speed instead of the memory speed for one user."
+      ],
+      "sources": [
+        "https://www.nvidia.com/en-us/data-center/h100/",
+        "https://arxiv.org/abs/2407.21783",
+        "https://arxiv.org/abs/2309.06180",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/serving-stacks"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "compare-engines-fairly",
+      "tier": "often",
+      "question": "Two engines, one decision. How do you test them fairly?",
+      "tests": "Same conditions, real load, the right number at the end.",
+      "answer": "**Same model, same precision, same card, same requests, same quality. Then I compare how many requests per second keep our latency target.**\n\n**What has to be equal:**\n- Weights and number format (FP8 here and 4 bits there is not a comparison).\n- Chat template and settings, checked by comparing token ids.\n- Length of the answers. If one engine stops earlier, it looks faster. For the speed test, I fix the lengths.\n- Memory for the KV cache, and the longest permitted context.\n\n**The load:**\n- Real requests (made anonymous) with their true lengths. Not 1,000 times the same prompt: then the prefix cache wins, not the engine.\n- Requests arrive by chance at a fixed rate, and do not wait for each other.\n- Increase the rate until the target breaks.\n- First warm up, then measure for several minutes, three runs.\n\n**The result:**\n\n| Rate | p95 first token | p95 per token | Goodput |\n|---|---|---|---|\n| ... | ... | ... | the decisive column |\n\n**Both get a fair chance:** an hour of tuning each, with the recommendations of the makers. Many published tests compare a tuned engine with the default settings of the other.\n\n**And finally the quality:** the same test set on both. A wrong template or a too rough format shows up here, not in the speed.\n\nI note version, command and card. In half a year, the result may be different.",
+      "followUps": [
+        "How would you test the prefix cache on purpose?",
+        "Engine A has more throughput, B the better p99. Which one?",
+        "How long does such a test need to run?"
+      ],
+      "mistakes": [
+        "Comparing the largest throughput without a latency target.",
+        "Using identical prompts for all requests."
+      ],
+      "sources": [
+        "https://github.com/vllm-project/vllm",
+        "https://github.com/sgl-project/sglang",
+        "https://arxiv.org/abs/2407.07000",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/serving-stacks"
+      ],
+      "reported": []
+    },
+    {
+      "id": "on-premise-bank",
+      "tier": "often",
+      "question": "A European bank wants an assistant with an open model in its own data centre, without a connection to the internet. Describe the stack.",
+      "tests": "Everything must be brought along: weights, programs, updates, proof.",
+      "answer": "**The model part is the easy one. The hard part is that nothing may be loaded from outside, and that everything must be provable.**\n\n**The layers, from bottom to top:**\n1. **Hardware:** the bank's own GPU servers, at least two, so that one may fail.\n2. **Engine:** vLLM or a similar one, in a fixed version, as a container from the bank's own registry.\n3. **Model:** weights with a suitable licence, with checksum and signature, in the bank's own storage.\n4. **Gateway:** login with the bank's system, roles, limits, logs.\n5. **Knowledge:** search index and embedding model, also inside. Search respects the rights of the *user*.\n6. **Protection:** filter for personal data, tests against hidden instructions in documents.\n7. **Monitoring:** all inside, no data sent to the makers. Many tools do this by default: switch it off *and* block it in the network.\n\n**Updates without internet:**\n- A package with model, engine, configuration and test results arrives by a controlled way.\n- Check signature and weak points, test on a separate system with the bank's own test set.\n- Send a small share of the traffic to the new version, compare, then switch. The old version stays ready.\n\n**For the auditors:** which version answered when, with which documents? Who may see what, and how long are logs kept? Depending on the use, there are further duties from the European AI Act and the rules for IT in banks (DORA). I would clarify this with the legal department early.\n\n**Size it honestly:** no peak can escape into the cloud. So plan for the peak, with a queue and a smaller model as a reserve.",
+      "followUps": [
+        "How do you notice that the quality falls when no data may leave?",
+        "Who may read the logs?",
+        "How do you compare two models inside the bank?"
+      ],
+      "mistakes": [
+        "Forgetting that containers, models and packages normally load things from the internet.",
+        "Speaking only about the GPU."
+      ],
+      "sources": [
+        "https://github.com/vllm-project/vllm",
+        "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md",
+        "https://eur-lex.europa.eu/eli/reg/2022/2554/oj",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/serving-stacks"
+      ],
+      "reported": [
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Cohere",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "platform-many-servers",
+      "tier": "senior",
+      "question": "Design an inference platform for many customers, several models and changing load. What sits above the engines?",
+      "tests": "Gateway, routing, scaling, isolation.",
+      "answer": "**The engine makes one server fast. The platform decides which server, which customer first, and how many servers.**\n\n**The path of a request:**\n1. **Gateway:** login, limits in *tokens* per minute (not only requests), billing.\n2. **Router:** chooses the model and then a server.\n3. **Engine:** vLLM, SGLang or similar.\n4. **Meter:** tokens read, from the cache, written; times; per customer.\n\n**Routing:** round robin is not good enough, because requests differ by a factor of a thousand in size. I look at the waiting tokens and free cache of each server, and prefer the one that already knows the beginning of the prompt, unless it is overloaded.\n\n**Scaling:** the load of the GPU is a poor signal, since it is near 100% even with a few texts. Better: length of the queue, share of the cache in use, distance to the latency target. Loading a large model takes minutes, so:\n- keep a reserve running for important models,\n- keep weights on local disks,\n- plan ahead for known daily patterns,\n- give rarely used models a shared pool, and accept a slow start.\n\n**Isolation:** fair queues per customer, prefix caches separated by customer, own GPUs for those who pay for them.\n\n**If something fails:** the router takes the server out after failed checks. Requests without a first token are repeated elsewhere. After the first token, that is only possible if we continue the text that has already been sent.\n\n**Large models:** separate reading and writing servers when long prompts disturb the flow of others.\n\n**Build or take?** Tools such as NVIDIA Dynamo or llm-d on Kubernetes already offer routing by cache and separation of reading and writing. I would start with one of them, and write only what is special for us: billing, limits and contracts.\n\n**What I watch:** goodput per model, cost per million tokens, share of busy GPUs, p95 per customer.",
+      "followUps": [
+        "One customer sends ten times the usual amount. What happens?",
+        "How do you update a model without interruption?",
+        "When is separating reading and writing worth it?"
+      ],
+      "mistakes": [
+        "Scaling by GPU load.",
+        "Counting requests instead of tokens."
+      ],
+      "sources": [
+        "https://github.com/ai-dynamo/dynamo",
+        "https://github.com/llm-d/llm-d",
+        "https://github.com/vllm-project/vllm",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/serving-stacks"
+      ],
+      "reported": [
+        {
+          "company": "Lambda",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-cloud-ai-inference-platform"
+        },
+        {
+          "company": "Crusoe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-autoscaling-llm-inference-serving-system"
+        },
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-model-inference-api-and-optimize-its-gpu-usage"
+        }
+      ]
+    },
+    {
+      "id": "engine-update-quality",
+      "tier": "senior",
+      "question": "You update the engine or change the number format. How do you make sure that the answers have not become worse?",
+      "tests": "Differences are normal; you need to tell noise from damage.",
+      "answer": "**Identical answers are the wrong goal. Even with temperature 0, a new kernel or another group size can change single tokens. I test whether the quality is the same within a limit fixed beforehand.**\n\n**Four steps, from cheap to expensive:**\n\n1. **Technical checks (minutes).** Same token ids for the prompt? Same tokens at the end of the text? Tools, schema, long inputs, cancelling.\n2. **Compare probabilities (minutes).** Give both versions the *same* finished texts, and compare the probability of each token. This is much more sensitive than comparing free answers: one different token at the start changes everything after it. Large jumps at certain lengths or positions indicate an error, for example in the cache or the position numbers.\n3. **Tasks with a clear result (an hour).** Mathematics, code with tests, extraction, and our own test set. The same questions for both, compared in pairs. I fix the limit beforehand, for example \"at most 1 point worse, with 95% certainty\". This decides the number of questions.\n4. **Real traffic.** First in the background without showing answers. Then 1%, 10%, 100%, with an automatic way back. I watch repeated questions, cancelled answers, answer length, errors in JSON, and complaints.\n\n**Look at groups separately:** languages, very long texts, code, rare tools. An average hides that one language has broken. That is typical for a rough number format.\n\n**One change at a time.** Not engine, format and prompt together, or nobody will find the cause.\n\n**Afterwards:** a small set of tests runs every day against the live system. It also finds a broken GPU.",
+      "followUps": [
+        "Two answers differ from the fifth token on. Is this an error?",
+        "How many questions do you need for a limit of 1 point?",
+        "What would you let run automatically before each release?"
+      ],
+      "mistakes": [
+        "Demanding identical text.",
+        "Checking only a general benchmark."
+      ],
+      "sources": [
+        "https://github.com/vllm-project/vllm",
+        "https://arxiv.org/abs/2407.09141",
+        "https://github.com/ggml-org/llama.cpp",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/serving-stacks"
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-an-llm-quality-validation-system"
+        }
+      ]
+    },
+    {
+      "id": "route-device-server-provider",
+      "tier": "senior",
+      "question": "Requests can be answered on the device, on your own server or by an outside provider. How do you decide? Write the core of it.",
+      "tests": "Hard rules before soft goals.",
+      "answer": "**First the rules that must never be broken (data, connection, ability, time). Then, among the places that are left, the cheapest.**\n\n```python\ndef choose(request, places):\n    \"\"\"Best allowed place for one request, or None. Hard rules first, then the price.\"\"\"\n    allowed = [p for p in places\n               if (p[\"private\"] or not request[\"secret\"])\n               and (request[\"online\"] or p[\"offline\"])\n               and p[\"quality\"] >= request[\"difficulty\"]\n               and p[\"seconds\"] <= request[\"limit\"]]\n    return min(allowed, key=lambda p: (p[\"price\"], p[\"seconds\"]), default={\"name\": None})[\"name\"]\n\nplaces = [\n    {\"name\": \"device\", \"private\": True, \"offline\": True, \"quality\": 1, \"seconds\": 1.0, \"price\": 0},\n    {\"name\": \"own server\", \"private\": True, \"offline\": False, \"quality\": 2, \"seconds\": 2.0, \"price\": 1},\n    {\"name\": \"provider\", \"private\": False, \"offline\": False, \"quality\": 3, \"seconds\": 3.0, \"price\": 5},\n]\neasy = {\"secret\": True, \"online\": False, \"difficulty\": 1, \"limit\": 2}\nprint(choose(easy, places))                                                   # device\nprint(choose({**easy, \"online\": True, \"difficulty\": 2}, places))              # own server\nprint(choose({\"secret\": False, \"online\": True, \"difficulty\": 3, \"limit\": 5}, places))   # provider\nprint(choose({\"secret\": True, \"online\": True, \"difficulty\": 3, \"limit\": 5}, places))    # None\n```\n\n**Why in this order?** If everything becomes one score, a very low price can outweigh the protection of data. A rule must not be up for negotiation.\n\n**The last case is important:** secret *and* too hard for our server. The function returns nothing, and the app must have an answer ready: say so openly, ask for permission to send it out, or offer a simpler task. It must never quietly choose the provider.\n\n**Where do the values come from?**\n- *Secret:* from the source of the data (messages, health, calendar), not only from a model's guess. If in doubt, secret.\n- *Difficulty:* a small classifier or simple rules, trained on cases where the small model failed.\n- *Seconds:* measured all the time, per place.\n\n**A second chance:** start on the device, and go up if the answer fails a check (invalid JSON, low certainty). This costs time, so only if enough requests succeed at the first attempt.\n\n**How I measure it:** share of requests per place, quality per place, share of wrong decisions (random samples are answered by *all* permitted places), and that **no** secret request ever left. I test the last point automatically, with artificial requests.\n\n**Tell the user** where an answer is calculated, and offer a switch.",
+      "followUps": [
+        "The own server is down. What happens to secret requests?",
+        "How do you train the estimate of difficulty?",
+        "When does the second chance cost more than it brings?"
+      ],
+      "mistakes": [
+        "Mixing data protection and price in one score.",
+        "Having no plan for the case that no place fits."
+      ],
+      "sources": [
+        "https://github.com/ggml-org/llama.cpp",
+        "https://github.com/vllm-project/vllm",
+        "https://machinelearning.apple.com/research/introducing-apple-foundation-models",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/serving-stacks"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    }
+  ]
+}
