@@ -77,6 +77,7 @@ import { StackPicker } from '@/components/lesson/StackPicker';
 import { CostCalculator } from '@/components/lesson/CostCalculator';
 import { PromptParts } from '@/components/lesson/PromptParts';
 import { VoteReplay } from '@/components/lesson/VoteReplay';
+import { ToolReplay } from '@/components/lesson/ToolReplay';
 import { NerScorer } from '@/components/lesson/NerScorer';
 import type { MDXComponents } from 'mdx/types';
 
@@ -161,6 +162,7 @@ export function getMDXComponents(components?: MDXComponents) {
     CostCalculator,
     PromptParts,
     VoteReplay,
+    ToolReplay,
     NerScorer,
     ...components,
   } satisfies MDXComponents;

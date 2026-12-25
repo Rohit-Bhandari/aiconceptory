@@ -212,7 +212,7 @@ export const curriculum: Tab[] = [
       mod(11, 'prompting-context', 'Prompting, structured outputs & context engineering', true, 'intermediate', [
         ['prompt-design', 'Prompt design for production', '', 'Write prompts that stay reliable when used by real systems.', ['Roles, instructions and constraints', 'Using examples well', 'Testing prompts', 'Common prompt mistakes'], 22],
         ['few-shot-cot', 'Few-shot, chain-of-thought, self-consistency', '', 'Use few-shot examples, chain-of-thought and self-consistency to improve answers.', ['Few-shot prompting', 'Chain-of-thought', 'Self-consistency voting', 'When these help and when they do not'], 22],
-        ['structured-outputs-tools', 'Structured outputs and tool calling', 'h', 'Get reliable JSON and call tools from a model.', ['JSON Schema and constrained output', 'Function and tool calling flow', 'Handling invalid output', 'Design tips for schemas']],
+        ['structured-outputs-tools', 'Structured outputs and tool calling', 'h', 'Get reliable JSON and call tools from a model.', ['JSON Schema and constrained output', 'Function and tool calling flow', 'Handling invalid output', 'Design tips for schemas'], 26],
         ['context-engineering', 'Context engineering', 'h', 'Decide what goes into the context window, in what order, and what to leave out.', ['What belongs in context', 'Ordering and structure', 'Leaving things out on purpose', 'Context for agents vs single calls']],
         ['long-context-caching', 'Long context, prompt caching, prompt versioning', '', 'Handle long prompts, use prompt caching and keep prompts under version control.', ['Lost in the middle', 'Prompt caching savings', 'Versioning prompts like code', 'Measuring changes']],
       ]),

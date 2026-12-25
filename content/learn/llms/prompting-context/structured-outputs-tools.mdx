@@ -3,10 +3,208 @@ title: "Structured outputs and tool calling"
 description: "Get reliable JSON and call tools from a model."
 id: "11-structured-outputs-tools"
 number: "11.3"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 13
+minutes: 26
 difficulty: intermediate
 topics: ["JSON Schema and constrained output","Function and tool calling flow","Handling invalid output","Design tips for schemas"]
 ---
+
+A customer asks: "Do you ship to Norway?" The assistant answers: "Yes, we do ship to Norway." The shop does not. It even had a tool to look this up, but the tool was described so badly that the model did not use it. This happened in our notebook, with a real model. With a better description, the same model answers: "Sorry, but we don't currently ship to Norway."
+
+This is one of the most frequent interview topics for AI engineers. UiPath asks how to keep tool calls valid and stop endless loops, Stripe lets you write the retry logic, and Cresta lets you build an agent that books flights. By the end of this lesson you will be able to:
+
+- get data from a model in a form that your program can always read,
+- explain exactly what happens in a tool call, and who does what,
+- deal with wrong calls, lost replies and endless loops,
+- design forms and tools with which even a small model does well.
+
+## JSON Schema and constrained output
+
+A restaurant gets bookings as messages, and a program needs them as data. A **JSON Schema** describes the form: which fields, which types, which permitted values.
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "guests": { "type": "integer" },
+    "seat": {
+      "anyOf": [
+        { "type": "string", "enum": ["inside", "outside"] },
+        { "type": "null" }
+      ]
+    }
+  },
+  "required": ["guests", "seat"],
+  "additionalProperties": false
+}
+```
+
+**Three ways to get JSON:**
+
+| Way | What you get |
+|---|---|
+| Ask in the prompt | Usually JSON, often with text around it |
+| "JSON mode" | Always JSON, but any fields |
+| **Structured output** | JSON that follows your schema |
+
+In the notebook, asking politely gave 0 of 60 answers that a program could read directly. All 60 were wrapped in a code block. With structured output, the engine forbids every token that breaks the form (lesson 10.1), so the form is always right.
+
+**Always right, except in three cases.** Check them *before* you read the JSON:
+
+- The answer was **cut off** at the token limit.
+- The model **refused** to answer.
+- A rule is in your schema, but the provider **does not enforce it.**
+
+The last one surprises many people. As of December 2026:
+
+| Rule in the schema | OpenAI | Anthropic | Google |
+|---|---|---|---|
+| Permitted values (`enum`) | Yes | Yes | Yes |
+| Length of a text | Yes | Accepted, *not* enforced | Ignored |
+| Smallest and largest number | Yes | Error | Yes |
+| Fields may be left out | No, use `null` | Yes | Yes |
+
+So check everything again in your own code, for example with Pydantic. It costs a millisecond.
+
+### Valid is not the same as true
+
+Now the most important experiment of this lesson. In 46 of our 60 messages, the guest leaves something out: the day, the time or the seat. We force the form in all four rows, so every answer is valid. Only the *design* changes:
+
+| Design | Completely right | Something invented |
+|---|---|---|
+| 1. Strict form, every field needs a value | 14 of 60 | **46** |
+| 2. `null` is allowed | 20 | 40 |
+| 3. Each field says *when* to write `null` | 34 | 26 |
+| 4. `null` and two examples | **59** | 0 |
+
+**Design 1 forces the model to lie.** The guest does not mention a seat, but the form demands "inside" or "outside". So the model writes "inside", every program accepts it, and nobody notices.
+
+Give every field a way out, say when to use it, and show it in an example.
+
+## Function and tool calling flow
+
+A model cannot look into your database. It can only write text. **Tool calling** means: it writes *which function it wants, with which values*, and your program does the rest.
+
+1. You send the question and a list of tools: name, description and a schema for the values.
+2. The model answers with text, or with one or more **calls**.
+3. **Your program** checks each call and runs it.
+4. You send the results back.
+5. The model answers, or asks for the next tool.
+
+<VideoEmbed id="h8gMhXYAv1k" title="Who does what in a tool call" credit="IBM Technology" start={12} end={85} />
+
+**Step through five real conversations.** Try number 2 and then 3, and read number 4 carefully:
+
+<ToolReplay />
+
+**Structured output or tool call?** Technically they are close relatives: both follow a schema. The difference is the purpose.
+
+- **Structured output:** the answer itself is data. This is the end.
+- **Tool call:** the model needs something, or wants to do something. The conversation goes on.
+
+**You can steer the choice.** Most interfaces have a setting `tool_choice`: the model decides, it must use some tool, it must use a certain one, or it may use none.
+
+**Tools cost tokens.** Their descriptions are part of the input in *every* request. In our notebook, three small tools turn 34 tokens into 405. The results stay in the conversation, too.
+
+<VideoEmbed id="byR5YVesMeg" title="Tool calls fill the context" credit="Grok Build" start={218} end={249} />
+
+## Handling invalid output
+
+**Four things can go wrong, and each needs another answer:**
+
+| Problem | What to do |
+|---|---|
+| The provider does not answer | Wait 1, 2, 4 seconds, try again |
+| The form is wrong | Tell the model what is wrong, once or twice |
+| The tool fails | Send the error to the model as a result |
+| Valid, but wrong | Check against your own data, or ask the user |
+
+**Use separate budgets.** If the network fails twice, this should not use up the attempts for a wrong form. And put a limit on everything: number of steps, time and money.
+
+**A good error message** says what is wrong and what is right. "failed" helps nobody. But look at what happened in the notebook, where the tool wanted a time as HH:MM:
+
+> Error. after: '2' is wrong. Write HH:MM in 24 hours, for example 17:30.
+
+The traveller had said "2 pm". The model answered with 17:30. *It copied the example.* The form was now right, so the check accepted it:
+
+| Error message | Accepted | Really right, of 30 |
+|---|---|---|
+| "failed" | 0 | 0 |
+| Exact, with an example value | 14 | **0** |
+| Exact, without a value to copy | 7 | 1 |
+
+A large model repairs its calls much better than our small one. But the trap is the same for all: **a repaired form is not a repaired meaning.** Name the *rule*, and point back to what the user said.
+
+**When the reply gets lost.** You order a lamp, the order is made, but the answer does not arrive. Your program tries again, and again. In the notebook, one customer now has three lamps. The cure is an **idempotency key**: a fixed name for this one action, sent with every attempt. The shop sees that it knows the name, and does not order again. *You need this for everything that pays, sends, books or deletes.*
+
+**When the loop does not end.** Some models make the same failing call again and again. Three brakes:
+
+- a maximum number of steps,
+- stop when the same call comes a third time,
+- an honest ending: "I could not finish this. A person will take over."
+
+**Never trust the values.** They come from a model that has read text from strangers. Check whether *this* user may see *this* order, as you would with any input from the internet. The model must not decide about rights.
+
+## Design tips for schemas
+
+A better tool often helps more than a better model. The same small model, the same 30 requests for trains, no repair, only the first attempt:
+
+| Design of the tool | Right, of 30 |
+|---|---|
+| "Day of travel", "Earliest departure" | 0 |
+| Form named, list of stations, today's date in the prompt | 19 |
+| The model only copies, the code calculates | **25** |
+
+In the last design, the model no longer has to turn "9 pm" into 21:00. It passes on 9 and "pm", and our code does the sum. **Everything that code can calculate, code should calculate.**
+
+**For the description of a tool,** write what you would tell a new colleague:
+
+- What does it do, and *when* should you use it? When not?
+- What do the values look like? Give one example.
+- What does it return, and what not?
+
+In the notebook, this alone raised the right choice from 25 to 39 of 48 questions.
+
+**For the values:**
+
+- **A list of permitted values** (`enum`) instead of free text, wherever possible.
+- **A way out:** `null`, "other" or "unclear".
+- **Make impossible things impossible.** `light(on: true, off: true)` should not exist. One field `state` with "on" or "off" is better.
+- **Do not ask for what you already know.** The customer number comes from the login, not from the model.
+- **Reason before result,** if you want a reason at all (lesson 11.2).
+- **Flat instead of nested,** and few fields. For 40 fields, use two calls.
+
+**For many tools:** OpenAI advises fewer than 20 at the start of a turn, as a rough guide. Combine tools that always follow each other. If there are hundreds, let the model *search* for tools first.
+
+**For the results:** send back only what the model needs next. A page of raw data costs tokens and distracts.
+
+## Notebook
+
+With a free GPU in Colab, it takes about 3 minutes, plus the download of a model (3 GB):
+
+- JSON by asking, and JSON by force.
+- Four designs of the same form, and how much is invented.
+- One tool call, step by step, by hand.
+- 48 questions: does it choose the right tool?
+- Three designs of a train search.
+- Error messages that help, and one that sets a trap.
+- An order that is made three times.
+
+<OpenInColab notebook="notebooks/prompting-context/structured-outputs-tools.ipynb" />
+
+### Common mistakes
+
+- Believing that valid JSON is right.
+- Making every field required, without a way out.
+- Letting a crash in a tool end the whole conversation.
+- Repeating a payment or an email because no reply came.
+- Answering only one of several calls. Each call needs its result.
+- Writing "Gets data." as a description.
+- Letting the model decide whose data it may see.
+- Cleaning up broken JSON with ever longer patterns, instead of using structured output.
+
+## Interview questions
+
+<InterviewQA lesson="11-structured-outputs-tools" />
