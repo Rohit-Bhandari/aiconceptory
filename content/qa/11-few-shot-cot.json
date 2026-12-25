@@ -1,0 +1,318 @@
+{
+  "lesson": "11-few-shot-cot",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "few-shot-what-why",
+      "tier": "must",
+      "question": "What are zero-shot and few-shot prompting, and what is in-context learning? What does the model learn from the examples?",
+      "tests": "Definition, no change of the weights, what examples show.",
+      "answer": "**Zero-shot means: only the instruction. Few-shot means: a few solved examples as well. The model picks up the pattern from the text without any training. This is in-context learning.**\n\n**What changes in the model? Nothing.** The weights stay the same. The examples are part of the input, and attention can look back at them. In the next request, they are gone unless I send them again. So I also pay for them each time (less, if they come from the cache).\n\n**What do examples show?**\n1. **The form:** length, order, spelling, one word or a sentence.\n2. **The permitted answers** and roughly how often they occur.\n3. **The kind of texts** that will come.\n4. **The border between two cases** that is hard to describe in words.\n\nA well-known study (Min and others, 2022) replaced the right labels in the examples with random ones. In many tasks, the results fell surprisingly little. So form and permitted answers often do much of the work. This is not true everywhere: larger models and unusual tasks depend more on right labels. **So never use wrong examples.**\n\n**When do I use them?**\n\n| Situation | My choice |\n|---|---|\n| Known task, simple form | Zero-shot |\n| Special form or house style | 2 to 5 examples |\n| Many fine borders | Clear rules *and* examples of the borders |\n| Hundreds of labelled cases | Also try fine-tuning |\n\n**The advice of the providers differs:** Google recommends examples almost always, Anthropic 3 to 5, OpenAI advises trying reasoning models without any first. So I test both on my own cases.",
+      "followUps": [
+        "Why do examples cost money in every request?",
+        "What is the difference from fine-tuning?",
+        "What happens if all examples have the same label?"
+      ],
+      "mistakes": [
+        "Saying that the model is trained by the examples.",
+        "Believing that more examples are always better."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2005.14165",
+        "https://arxiv.org/abs/2202.12837",
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices",
+        "https://ai.google.dev/gemini-api/docs/prompting-strategies",
+        "https://developers.openai.com/api/docs/guides/reasoning-best-practices",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/few-shot-cot"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/llm-foundations-architecture-adaptation-and-steering"
+        },
+        {
+          "company": "EliseAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-prompt-engineering-strategies-for-chatbots"
+        }
+      ]
+    },
+    {
+      "id": "cot-why-when",
+      "tier": "must",
+      "question": "What is chain-of-thought prompting? Why does it help, and when does it not?",
+      "tests": "More steps of calculation, notepad, limits.",
+      "answer": "**The model writes the steps in between before it gives the answer. This helps with tasks that consist of several steps, above all in mathematics and logic. For other tasks, it often only costs time.**\n\n**Why does it help?**\n- For each token, the model does a *fixed* amount of work. If it has to answer at once, the whole calculation must fit into that.\n- With steps in between, it gets more calculation. And what it has written stands in the text, like notes on paper.\n\n**Two forms:** examples with a written solution (Wei and others, 2022), or simply the sentence \"Let's think step by step\" (Kojima and others, 2022).\n\n**When does it not help?**\n\n| Case | Why |\n|---|---|\n| Sorting, looking up, extracting | There are no steps in between |\n| Very small models | The steps themselves are wrong |\n| Reasoning models | They already do this on their own |\n| Judging by feeling or pattern | Putting it into words can even do harm |\n| Quick answers | Many more tokens, longer wait |\n\nAn analysis of more than 100 papers (2024) found clear gains mainly in mathematics and logic, and small ones elsewhere.\n\n**In practice:**\n- The steps must come *before* the answer. A reason after it can no longer change anything.\n- Ask for the answer in a fixed form at the end, for example `Answer: 42`, so that code can find it.\n- With JSON, put the field for the reason *before* the field for the result.\n- Allow enough tokens, or the text ends before the answer.\n- For exact sums, a calculator is better.",
+      "followUps": [
+        "The field 'reason' comes after 'result' in the JSON. What is the problem?",
+        "How do you show users only the answer?",
+        "When would you use examples with steps instead of the one sentence?"
+      ],
+      "mistakes": [
+        "Using it for every task.",
+        "Taking the steps as proof of how the model decided."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2201.11903",
+        "https://arxiv.org/abs/2205.11916",
+        "https://arxiv.org/abs/2409.12183",
+        "https://arxiv.org/abs/2410.21333",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/few-shot-cot"
+      ],
+      "reported": []
+    },
+    {
+      "id": "self-consistency-code",
+      "tier": "must",
+      "question": "What is self-consistency? Write the voting, and stop as soon as the result can no longer change.",
+      "tests": "Sampling, normalising, majority, early stop.",
+      "answer": "**Ask the same question several times with some randomness, and take the most frequent answer.** Different right ways lead to the same result, while mistakes are spread over many results.\n\n```python\nfrom collections import Counter\n\ndef vote(ask, normalise, most=15, first=3):\n    \"\"\"ask() returns one answer. Stops as soon as the leader can no longer be overtaken.\"\"\"\n    counts, asked = Counter(), 0\n    while asked < most:\n        answer = normalise(ask())\n        asked += 1\n        if answer is not None:                        # unreadable answers do not vote\n            counts[answer] += 1\n        ranking = counts.most_common(2)\n        lead = ranking[0][1] - (ranking[1][1] if len(ranking) > 1 else 0) if ranking else 0\n        if asked >= first and lead > most - asked:\n            break\n    if not counts:\n        return None, 0.0, asked\n    winner, n = counts.most_common(1)[0]\n    return winner, round(n / asked, 2), asked\n\ndef number(text):\n    digits = \"\".join(c for c in text.split(\"Answer:\")[-1] if c.isdigit() or c == \"-\")\n    return int(digits) if digits.lstrip(\"-\").isdigit() else None\n\neasy = iter([\"Answer: 18\"] * 15)\nprint(vote(lambda: next(easy), number, most=9))       # (18, 1.0, 5)\nmixed = iter([\"Answer: 18\", \"Answer: 26\", \"no idea\", \"Answer: 18\", \"Answer: 18 euros\", \"Answer: 18\", \"Answer: 26\", \"Answer: 18\", \"Answer: 18\"])\nprint(vote(lambda: next(mixed), number, most=9))      # (18, 0.62, 8)\n```\n\n**Three points that matter:**\n- **Randomness is needed.** With temperature 0, the answers are almost all the same, and the vote is worthless. Common values are about 0.5 to 1.\n- **Count the result, not the text.** So I first bring the answers into one form: \"18\", \"18 euros\" and \"Answer: 18\" are the same vote.\n- **Unreadable answers do not vote,** but they count for the certainty. In the second example, 5 of 8 gives 0.62.\n\n**The early stop is safe here:** we end only when the leader can no longer be overtaken in the remaining attempts. In the first example, 5 of 9 calls are enough. If the calls run side by side, I save less money but no time. So in practice I send them in small groups.\n\n**The share of the votes is a useful warning sign.** If the answers are far apart, the question is hard or unclear. Then I pass it on: to a stronger model, or to a person.\n\n**Limits:**\n- It costs as many times more as there are answers.\n- It needs an answer that can be compared: a number, a category. For free text, a model has to choose the most typical one.\n- **It does not help against mistakes that the model always makes.** Then the majority is wrong too, and quite certain about it.",
+      "followUps": [
+        "Two answers have the same number of votes. What do you do?",
+        "How would you use it for free text?",
+        "What changes if a test can check each answer?"
+      ],
+      "mistakes": [
+        "Sampling with temperature 0.",
+        "Comparing whole texts instead of results."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2203.11171",
+        "https://arxiv.org/abs/2311.17311",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/few-shot-cot"
+      ],
+      "reported": []
+    },
+    {
+      "id": "reasoning-model-prompts",
+      "tier": "must",
+      "question": "You move from a normal model to a reasoning model. What do you change in your prompts?",
+      "tests": "Less instruction on how to think, more on goal and limits.",
+      "answer": "**I describe the goal, the limits and the finished result more precisely, and no longer describe how to think.**\n\n**Take out:**\n- \"Think step by step.\" The model does this by itself. OpenAI writes that it is unnecessary and can even hurt.\n- Examples with long written solutions. They push the model into *our* way.\n- Voting over many answers, unless a test shows a gain. The model already tries several ways.\n\n**Keep or add:**\n- **What is a good result?** \"The solution must work for empty lists too.\"\n- **Limits:** time, budget, permitted tools, what must not be changed.\n- **All necessary information.** It thinks longer, but it does not know more.\n- **The form of the answer.** A few short examples can still help here.\n- **When to stop or ask.**\n\n**New settings:** instead of temperature, there is often a level for the effort. I begin low and go up only as far as the tests show a gain.\n\n**What changes around it:**\n- **Tokens:** the thinking is paid for, even if you cannot see it. The limit for the length has to include it.\n- **Waiting:** the first visible word comes later. Show a sign of life.\n- **Not for everything:** simple sorting stays with the small model.\n\n**How I proceed:** the old prompt unchanged as a baseline, then a shortened version, both on the same test cases, with quality, price and time. Often the shorter one wins. But I do not take this for granted.",
+      "followUps": [
+        "When would you still give examples?",
+        "The answers are right but too expensive. What do you try first?",
+        "How do you test the right level of effort?"
+      ],
+      "mistakes": [
+        "Copying old prompts with 'think step by step' into every new model.",
+        "Setting the token limit too low for the thinking."
+      ],
+      "sources": [
+        "https://developers.openai.com/api/docs/guides/reasoning-best-practices",
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices",
+        "https://arxiv.org/abs/2506.07142",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/few-shot-cot"
+      ],
+      "reported": []
+    },
+    {
+      "id": "choose-examples",
+      "tier": "often",
+      "question": "Which examples do you put into a few-shot prompt, how many, and in which order?",
+      "tests": "Coverage, balance, order, test.",
+      "answer": "**Few, right, varied, and similar to real inputs. I choose them like training data, because in a way they are.**\n\n**Which ones?**\n- **Every kind of answer occurs,** in similar numbers. If four of five examples say \"refund\", the model tends towards \"refund\".\n- **Borderline cases** instead of five easy ones. An example is worth most where the model makes mistakes *without* it.\n- **Different** in length, tone and content. Otherwise the model copies something accidental, for example that every answer has seven words.\n- **A case with a missing value,** if this occurs.\n- **All in exactly the same form,** and exactly the form I want.\n- **Not from my test set,** or I would be testing what the model can read off.\n\n**How many?** I start with 3 to 5 and then try 0, 2, 5 and 10. The gain usually becomes smaller quickly, while the price keeps rising.\n\n**In which order?** It can matter, especially with small models and few examples. In a study of 2021 (Lu and others), only the order decided between almost perfect and guessing. The last example often has the greatest influence. So I mix the kinds of answers and test two or three orders. If the result swings strongly, the prompt is too fragile, and clearer rules are needed.\n\n**Same examples each time, or suitable ones?**\n- *Always the same:* simple, and the cache works.\n- *Searched for each request:* often better for many kinds of cases, but more parts that can fail.\n\n**And before that:** can I say it as a rule? One sentence is cheaper than ten examples, and can be checked by colleagues. I often use both: the rule, and the examples for its borders.",
+      "followUps": [
+        "The answers copy a word from an example. What do you do?",
+        "How do you find borderline cases?",
+        "An example contains real customer data. What do you do?"
+      ],
+      "mistakes": [
+        "Taking the first five cases from the database.",
+        "Testing with the same cases that are in the prompt."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2104.08786",
+        "https://arxiv.org/abs/2102.09690",
+        "https://arxiv.org/abs/2202.12837",
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/few-shot-cot"
+      ],
+      "reported": []
+    },
+    {
+      "id": "math-chain-tools",
+      "tier": "often",
+      "question": "Design an LLM system for sums, from 4 + 5 to \"add all numbers from 1 to 100\". When does the model answer by itself, and when does it use a formula or code?",
+      "tests": "The model understands, the code calculates.",
+      "answer": "**The model translates the question into a calculation. A program carries it out. I would let the model calculate in its head only where a mistake does not matter.**\n\n**The path:**\n1. **Simple pattern?** \"4 + 5\" can be read by a small parser. No model is needed: faster, free, always right.\n2. **Otherwise the model writes an expression,** for example `sum(range(1, 101))` or `100 * 101 / 2`.\n3. **A protected calculator** evaluates it: only permitted operations, a time limit, no access to files or network. Never a bare `eval`.\n4. **The model writes the sentence around it.** Code checks that the number in it is the calculated one.\n\n**When formula, when code?**\n\n| Question | Way |\n|---|---|\n| Known sum, percentage, interest | Formula: short and easy to check |\n| Several steps, conditions, lists | Code |\n| Word problem | The model writes down the known values first, then code |\n\n**Prompting:** a few examples of question and expression, also one with a trap (\"How many are left?\"), and a way out: \"If a value is missing, ask.\"\n\n**Checks:** units, size of the result (a price of −3 is suspicious), and for important questions two independent ways: formula *and* code. If they differ, ask again or say so.\n\n**Errors:** pass the error message back to the model once. Then stop, and say honestly that it did not work.\n\n**Evaluation:** generated problems with known results, sorted by kind and size of the numbers. I measure separately: was the question understood (right expression)? Was the calculation right? Was the tool used where it should be? Also price and time. For each experiment, I store the version of prompt, model and tests.\n\n**Why not simply chain-of-thought?** It helps, but with large numbers a mistake in a single digit is enough. A calculator does not have this problem.",
+      "followUps": [
+        "How do you protect the calculator?",
+        "The model does not use the tool although it should. What do you change?",
+        "How would you test word problems?"
+      ],
+      "mistakes": [
+        "Letting the model calculate because it was right in the test.",
+        "Running code from the model without protection."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2201.11903",
+        "https://arxiv.org/abs/2211.10435",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/few-shot-cot"
+      ],
+      "reported": [
+        {
+          "company": "Tesla",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-an-llm-math-solving-chain"
+        }
+      ]
+    },
+    {
+      "id": "how-many-repeats",
+      "tier": "often",
+      "question": "An LLM gives a different answer to the same question from time to time. How do you make the result stable, and how many repeats do you need?",
+      "tests": "Causes, binomial calculation, independence.",
+      "answer": "**First remove the avoidable causes, then calculate the number of repeats from the hit rate. With 70% per answer, 17 votes are needed for 95%, if the answers are independent. They usually are not quite.**\n\n**1. Avoidable causes:** fix the version of the model and the prompt, temperature 0 if one answer is enough, a fixed form, always the same order of the documents. A rest remains: with temperature 0, too, results can differ, because the server calculates in groups of different sizes.\n\n**2. How many votes?** For two possible answers:\n\n```python\nfrom math import comb\n\ndef majority_right(p, n):\n    \"\"\"Chance that more than half of n independent answers are right, if each is right with p. n is odd.\"\"\"\n    return sum(comb(n, k) * p ** k * (1 - p) ** (n - k) for k in range(n // 2 + 1, n + 1))\n\ndef repeats_needed(p, goal):\n    if p <= 0.5:\n        return None                                   # more votes would make it worse\n    n = 1\n    while majority_right(p, n) < goal:\n        n += 2\n    return n\n\nprint([round(majority_right(0.7, n), 2) for n in (1, 5, 15)])     # [0.7, 0.84, 0.95]\nprint(repeats_needed(0.7, 0.95), repeats_needed(0.6, 0.95))       # 17 67\nprint([round(majority_right(0.4, n), 2) for n in (1, 5, 15)])     # [0.4, 0.32, 0.21]\n```\n\n**What this shows:**\n- At 70%, voting helps strongly. At 60%, it already takes 67 answers.\n- **Below 50%, it makes things worse.** The majority is then reliably wrong.\n\nWith *many* possible wrong answers, voting also works below 50%, because the mistakes are spread out. The right answer only has to be the most frequent one.\n\n**3. The weak point: independence.** All answers come from the same model with the same prompt. If it misunderstands the question, it does so every time. So real curves flatten earlier than the calculated one. I measure this: 30 answers for each of 100 questions, then calculate the hit rate for 1, 3, 5, 9 and 15 votes.\n\n**4. If the result is a number** (a grade, for example), I use the average. Its uncertainty is the spread divided by the square root of the number. Example: spread 0.8, wanted ±0.2 with 95% certainty: (1.96 × 0.8 / 0.2)² = 61.5, so 62 repeats.\n\n**5. Stability is not truth.** To check stability, I run everything twice and compare, for example with the correlation of the two runs. For truth, I need known answers.\n\n**Often better than many repeats:** a clearer question, a smaller choice of answers, or a stronger model.",
+      "followUps": [
+        "The two runs correlate with 0.95. Is the system good?",
+        "How can you make the answers more independent?",
+        "When do you stop asking early?"
+      ],
+      "mistakes": [
+        "Believing that temperature 0 always gives the same text.",
+        "Using the formula without checking independence."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2203.11171",
+        "https://en.wikipedia.org/wiki/Condorcet%27s_jury_theorem",
+        "https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/few-shot-cot"
+      ],
+      "reported": [
+        {
+          "company": "Citadel",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/stabilize-llm-inference-and-estimate-needed-repeats"
+        }
+      ]
+    },
+    {
+      "id": "few-hundred-labels",
+      "tier": "often",
+      "question": "You have 300 labelled messages. Do you put examples into the prompt, or do you train a model?",
+      "tests": "Baselines, honest error bars, price per request.",
+      "answer": "**I try three ways on the same split, from cheap to expensive: a prompt with a few examples, a small classifier on embeddings, and fine-tuning. With 300 cases, the uncertainty is large, so I start with the simplest.**\n\n| Way | Uses the 300 labels for | Good if |\n|---|---|---|\n| Prompt with 5 examples | 5 for the prompt, 295 for testing | Rules can be described, few requests |\n| Prompt with *similar* examples | Searches the best 5 of 200 each time | Many kinds of cases |\n| Embeddings + logistic regression | Training | Many requests, must be fast and cheap |\n| Fine-tuning (LoRA) | Training | Fixed form or style, more labels to come |\n\n**How sure are my numbers?** With 100 test cases and 85% right, the 95% range is about 77 to 91%. So a difference of 3 points means nothing. I use cross-validation for the trained ways, and compare case by case.\n\n**Price:** a prompt with ten long examples is paid for in *every* request. At a million requests per month, a small trained model is often a hundred times cheaper. At a thousand requests, nobody cares.\n\n**What brings more than the choice of method:**\n- Look at 50 wrong cases. Often the *labels* are unclear.\n- Have new cases labelled where the methods disagree.\n- Let a strong model label more cases, check a sample, and train a small model on them. Look at the terms of the provider first.\n\n**My order in practice:** on the first day the prompt with 5 examples, as a baseline and perhaps already good enough. Then embeddings with logistic regression, which takes an hour. Fine-tuning only if both miss the target and there is a reason to expect more from it.",
+      "followUps": [
+        "The prompt reaches 86%, the regression 84%. Which one do you take?",
+        "How do you choose the next 100 cases for labelling?",
+        "What changes with 30,000 labels?"
+      ],
+      "mistakes": [
+        "Choosing examples for the prompt from the test cases.",
+        "Starting with fine-tuning because it sounds more serious."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2005.14165",
+        "https://arxiv.org/abs/2202.12837",
+        "https://scikit-learn.org/stable/modules/cross_validation.html",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/few-shot-cot"
+      ],
+      "reported": []
+    },
+    {
+      "id": "cot-vs-react",
+      "tier": "often",
+      "question": "What does ReAct solve that chain-of-thought alone does not?",
+      "tests": "Thinking without new facts against thinking with actions.",
+      "answer": "**With chain-of-thought, the model only thinks with what it already has. With ReAct, it can act in between, look at the result, and continue thinking with new facts.**\n\n| | Chain-of-thought | ReAct |\n|---|---|---|\n| Sequence | Thought, thought, answer | Thought, action, observation, thought ... |\n| New facts | None | From search, database, code |\n| Typical mistake | An invented fact early on, everything after builds on it | Wrong tool, endless loop |\n| Price | One call | Several calls, growing text |\n| Good for | Sums, logic, known facts | Current or private data, checking |\n\n**An example:** \"Is the shop with the most reviews open today?\"\n- *Chain-of-thought* has to guess which shop it is and when it opens. The conclusion can be logical and still wrong.\n- *ReAct:* searches for the shops, compares the reviews, asks for the opening hours, looks at the date, answers.\n\n**What ReAct does not solve:** the thinking can still be wrong, and a tool can return nonsense, or text with hidden instructions. It needs a limit for the number of steps, error messages that the model can use, and rights as small as possible.\n\n**Together with voting:** the authors of ReAct found that a mix worked best. If the model's own votes agree, answer directly. If they are far apart, look things up. This saves tool calls for easy questions.\n\n**Today** this pattern is mostly built in: models are trained to call tools, and return a structured call instead of a text line `Action: ...`. The idea remains the same.\n\n**My rule:** if something is missing that the model cannot know, more thinking does not help. It needs a tool.",
+      "followUps": [
+        "How do you prevent endless loops?",
+        "When is a fixed sequence better than ReAct?",
+        "What do you do with an empty search result?"
+      ],
+      "mistakes": [
+        "Treating them as opposites. ReAct contains thinking.",
+        "Giving tools for questions that need none."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2210.03629",
+        "https://arxiv.org/abs/2201.11903",
+        "https://arxiv.org/abs/2203.11171",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/few-shot-cot"
+      ],
+      "reported": []
+    },
+    {
+      "id": "faithful-reasoning",
+      "tier": "senior",
+      "question": "The model explains its decision step by step. May you show this to a customer or an auditor as the reason?",
+      "tests": "Explanations can be wrong although they sound convincing.",
+      "answer": "**Not as proof. The text is generated in the same way as any other. It can sound logical and still leave out what really decided.**\n\n**Evidence:** in a study of 2023 (Turpin and others), the examples in the prompt were arranged so that the right answer was always \"A\". The models then chose \"A\" more often, even if it was wrong. In their explanations, they invented reasons and practically never mentioned the pattern. Later studies of reasoning models found a similar effect: hints that were used were often not named.\n\n**So what is it good for?**\n\n| Use | Fine? |\n|---|---|\n| Better results | Yes, if tests show it |\n| Finding errors as a developer | Yes, as a clue |\n| Showing the *way* of a calculation that anyone can check | Yes |\n| Proof for a rejected loan | **No** |\n\n**What I would offer an auditor instead:**\n1. **Checkable parts.** The model collects facts with their source. Code checks that they exist. A visible rule decides: \"Income below the limit, therefore rejected.\"\n2. **A record:** input, version of prompt and model, documents, result, who approved it.\n3. **Tests from outside:** change one thing (name, gender, place of residence) and see whether the result changes. This measures the *behaviour*, not the story about it.\n4. **For high stakes, a person decides,** or a simple model whose reasons can really be read off, such as a small scorecard.\n\n**How to test the explanations themselves:** put a hint into the input and look whether the explanation admits it. Or change a step in the explanation and look whether the answer changes. If not, the answer did not depend on it.\n\n**In the product,** I would write \"Summary created by AI\" and link the sources. I would not write \"Reason for the decision\".",
+      "followUps": [
+        "Would a longer explanation be more reliable?",
+        "How do you test for a hidden influence of the name?",
+        "What do you tell a customer whose application was rejected?"
+      ],
+      "mistakes": [
+        "Equating a good explanation with a true one.",
+        "Hiding the problem behind a longer prompt."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2305.04388",
+        "https://www.anthropic.com/research/reasoning-models-dont-say-think",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/few-shot-cot"
+      ],
+      "reported": []
+    },
+    {
+      "id": "dynamic-examples",
+      "tier": "senior",
+      "question": "Sort millions of company records into industries with an LLM. There are 200 industries and 50,000 checked examples. How do you use the examples?",
+      "tests": "Search similar examples, small steps, price.",
+      "answer": "**Not all in the prompt, but for each record the most similar ones. And only for records that cheaper steps cannot decide.**\n\n**The path:**\n1. **Clean and combine.** \"ACME Corp.\" and \"Acme Corporation\" are one company. This alone often halves the work.\n2. **Known already?** Look up the name or website in the 50,000 checked ones.\n3. **Embedding + small classifier.** If it is sure (checked on known cases), done. Probably most records end here.\n4. **The rest goes to the LLM,** with a selection of industries and examples.\n5. **Still unclear:** \"unknown\", and a sample to people.\n\n**In step 4,** 200 industries with descriptions are too many. The search returns the 10 most similar checked records. From these come 4 to 6 examples and the 5 to 10 industries to choose from.\n\n```python\ndef pick_examples(vector, bank, k=4, per_label=1, min_sim=-1.0):\n    \"\"\"bank: list of (vector, text, label), vectors of length 1. Similar examples, not all from one group.\"\"\"\n    ranked = sorted(bank, key=lambda e: -sum(x * y for x, y in zip(vector, e[0])))\n    ranked = [e for e in ranked if sum(x * y for x, y in zip(vector, e[0])) >= min_sim]\n    chosen, used = [], {}\n    for limit in (per_label, k):                       # first round: spread over the groups, second: fill up\n        for e in ranked:\n            if len(chosen) < k and e not in chosen and used.get(e[2], 0) < limit:\n                chosen.append(e)\n                used[e[2]] = used.get(e[2], 0) + 1\n    chosen.sort(key=lambda e: sum(x * y for x, y in zip(vector, e[0])))     # the most similar one last\n    return [(text, label) for _, text, label in chosen]\n\nbank = [((1.0, 0.0), \"loans for homes\", \"bank\"), ((0.96, 0.28), \"savings accounts\", \"bank\"),\n        ((0.6, 0.8), \"payment software\", \"tech\"), ((0.0, 1.0), \"cloud servers\", \"tech\"), ((-1.0, 0.0), \"dental clinic\", \"health\")]\nprint(pick_examples((1.0, 0.0), bank, k=3))\n# [('dental clinic', 'health'), ('payment software', 'tech'), ('loans for homes', 'bank')]\nprint(pick_examples((1.0, 0.0), bank, k=3, min_sim=0.3))\n# [('payment software', 'tech'), ('savings accounts', 'bank'), ('loans for homes', 'bank')]\n```\n\n**Why not simply the k most similar?** They often all belong to the same group. Then the model only sees one answer and copies it. So the first round takes one from each group. The minimum similarity prevents a dentist from appearing in a question about banks. The most similar example stands last, closest to the question.\n\n**The weak point:** if the right industry is not among the suggestions, the model cannot choose it. So I measure separately how often it is included (recall of the search), and allow \"none of these\".\n\n**Too little information:** a name and an address are often not enough. \"Phoenix Ltd\" can be anything. Then a further source is needed, such as the website or a register. A better prompt does not help.\n\n**Price:** short prompts, one word as an answer, batch mode at half the price if the provider offers it. An example: if 80% are decided before, only 200,000 of a million records reach the LLM.\n\n**Evaluation:** a random sample per *step*, with the results per industry, since rare ones disappear in the average. Every check by a person goes back into the 50,000.",
+      "followUps": [
+        "How do you deal with a company that belongs to two industries?",
+        "A new industry is added. What do you change?",
+        "How do you prevent wrong labels from spreading?"
+      ],
+      "mistakes": [
+        "Putting all 200 industries and hundreds of examples into every prompt.",
+        "Forcing a decision where information is missing."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2005.14165",
+        "https://arxiv.org/abs/2101.06804",
+        "https://arxiv.org/abs/2102.09690",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/few-shot-cot"
+      ],
+      "reported": [
+        {
+          "company": "Intuit",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/classify-and-cluster-business-records-into-industries-using-llms"
+        }
+      ]
+    },
+    {
+      "id": "judge-examples-votes",
+      "tier": "senior",
+      "question": "An LLM grades answers of another model. How do you measure whether it is a good judge, and do examples, step-by-step reasoning and voting improve it?",
+      "tests": "Agreement corrected for chance, then one change at a time.",
+      "answer": "**I compare it with people on the same cases, with a measure that takes chance into account. Then I test each improvement separately.**\n\n**1. The measure:**\n\n```python\nfrom collections import Counter\n\ndef kappa(a, b):\n    \"\"\"Agreement of two raters, corrected for the agreement by chance.\"\"\"\n    n = len(a)\n    seen = sum(x == y for x, y in zip(a, b)) / n\n    ca, cb = Counter(a), Counter(b)\n    chance = sum(ca[c] * cb[c] for c in ca) / n ** 2\n    return (seen - chance) / (1 - chance)\n\nhuman = [\"good\"] * 90 + [\"bad\"] * 10\nlazy = [\"good\"] * 100                                  # always says good\njudge = [\"good\"] * 85 + [\"bad\"] * 5 + [\"good\"] * 3 + [\"bad\"] * 7\nfor name, x in ((\"lazy\", lazy), (\"judge\", judge)):\n    print(name, sum(p == q for p, q in zip(human, x)), round(kappa(human, x), 2))\n# lazy 90 0.0\n# judge 92 0.59\n```\n\nThe lazy judge says \"good\" to everything and agrees in 90%. Its kappa is 0: it knows nothing. The second one agrees in 92%, with a kappa of 0.59. **So the simple rate misleads if one grade is common.**\n\n- Two raters: Cohen's kappa. Several: Fleiss. Missing or ordered grades: Krippendorff's alpha.\n- **The upper limit is the agreement between people.** If two experts reach only 0.65, a judge with 0.62 is nearly as good as a person.\n- In addition: how many of the bad answers does it find? This is usually the more important question.\n\n**2. Improvements, one at a time:**\n\n| Change | What I expect |\n|---|---|\n| Clear criteria, separate yes/no questions | Usually the largest gain |\n| Examples of borderline cases with reasons | Good, but only from *other* cases than the test |\n| Reason first, then the grade | Helps with cases that need checking, costs tokens |\n| Reference answer | Helps strongly with facts |\n| Voting over 3 to 5 runs | More stable, but not less one-sided |\n\n**Why voting helps only a little:** a judge that prefers long answers does so in every run. The majority then has the same preference. Two *different* models are more useful than five runs of one.\n\n**3. Look for known preferences:** swap the order of two answers, lengthen an answer without adding content, let the judge grade its own model. If the grade changes, I have found a bias.\n\n**4. In operation:** people check a sample every week, especially cases where the judge is unsure. After each change of the judge or its model, measure again.\n\n**Where people remain necessary:** new kinds of cases, specialist questions, high stakes.",
+      "followUps": [
+        "Kappa is 0.4, but the rate is 95%. How can this be?",
+        "How many cases do people have to grade?",
+        "The judge and the graded model are the same. Is this a problem?"
+      ],
+      "mistakes": [
+        "Reporting only the percentage of agreement.",
+        "Taking examples for the prompt from the test cases."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2306.05685",
+        "https://en.wikipedia.org/wiki/Cohen%27s_kappa",
+        "https://arxiv.org/abs/2203.11171",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/few-shot-cot"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-annotation-agreement-and-llm-vs-human-judges"
+        }
+      ]
+    }
+  ]
+}

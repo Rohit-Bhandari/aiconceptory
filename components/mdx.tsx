@@ -75,6 +75,8 @@ import { QuantLab } from '@/components/lesson/QuantLab';
 import { SpecReplay } from '@/components/lesson/SpecReplay';
 import { StackPicker } from '@/components/lesson/StackPicker';
 import { CostCalculator } from '@/components/lesson/CostCalculator';
+import { PromptParts } from '@/components/lesson/PromptParts';
+import { VoteReplay } from '@/components/lesson/VoteReplay';
 import { NerScorer } from '@/components/lesson/NerScorer';
 import type { MDXComponents } from 'mdx/types';
 
@@ -157,6 +159,8 @@ export function getMDXComponents(components?: MDXComponents) {
     SpecReplay,
     StackPicker,
     CostCalculator,
+    PromptParts,
+    VoteReplay,
     NerScorer,
     ...components,
   } satisfies MDXComponents;
