@@ -1,0 +1,400 @@
+{
+  "lesson": "10-kv-cache-memory",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "what-is-kv-cache",
+      "tier": "must",
+      "question": "What is the KV cache? What is stored, why is it valid, and what does it save?",
+      "tests": "The full mechanism with costs.",
+      "answer": "**When a model writes token by token, the KV cache keeps the keys and values of all earlier tokens,** so that they are not calculated again.\n\n**What is stored?** For each layer, two tensors of the shape (texts, KV heads, tokens so far, size of a head). They lie in GPU memory next to the weights.\n\n**Why is this valid?** In a decoder, a token sees only earlier tokens. So its keys and values do not depend on what comes later. They never change.\n\n**Why not the queries?** A query is used exactly once: when its own token looks back. Nobody needs it afterwards.\n\n**What does it save?** For the next token after n tokens:\n\n| | Without cache | With cache |\n|---|---|---|\n| Tokens through the network | n | **1** |\n| Work in attention | about n² | about n |\n| Whole answer, attention | about n³ | about n² |\n\nIn a small test, one token after 1,024 others took 2,283 ms without and 77 ms with the cache.\n\n**What does it cost?** Memory: for Llama 3.1 8B 0.13 MB per token, so about 1 GB for 8,000 tokens, for each user.\n\n**What stays the same:** the result. The cache is not an approximation. Only tiny rounding differences occur.\n\n**What still grows:** the new token must look at all stored keys. So very long texts are still slower per token.\n\n**In training** it is not needed, because all tokens are calculated at once.",
+      "followUps": [
+        "Does it work for an encoder such as BERT?",
+        "Where exactly does the cache enter the calculation?",
+        "What happens when the text exceeds the context length?"
+      ],
+      "mistakes": [
+        "Saying that the cache stores finished answers.",
+        "Forgetting the memory it needs."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2211.05102",
+        "https://arxiv.org/abs/2309.06180",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/kv-cache-memory"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-kv-cache-in-transformer-inference"
+        },
+        {
+          "company": "Netflix",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/transformer-attention-computing-q-k-and-v-and-how-a-kv-cache-speeds-up-decoding"
+        },
+        {
+          "company": "eBay",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/ml-breadth-bias-variance-normalization-transformer-attention-and-the-kv-cache"
+        }
+      ]
+    },
+    {
+      "id": "cache-size-formula",
+      "tier": "must",
+      "question": "Derive the formula for the size of the KV cache and use it for a real model.",
+      "tests": "All factors, and the trap with KV heads.",
+      "answer": "**Built up step by step:**\n- one key vector per token, head and layer: `head size` numbers\n- keys **and** values: × 2\n- all stored heads: × KV heads\n- all layers: × layers\n- all tokens, prompt *and* answer: × tokens\n- all users: × texts\n- 16 bits per number: × 2 bytes\n\n\n```python\ndef cache_gb(layers, kv_heads, head_size, tokens, texts=1, bytes_per_number=2):\n    return 2 * layers * kv_heads * head_size * tokens * texts * bytes_per_number / 1e9\n\nprint(round(cache_gb(32, 8, 128, 1000), 3))              # 0.131\nprint(round(cache_gb(32, 8, 128, 8000, texts=20), 1))    # 21.0\nprint(round(cache_gb(80, 8, 128, 128_000), 1))           # 41.9\n```\n\n**Read as sentences:** Llama 3.1 8B (32 layers, 8 KV heads, head size 128) needs 0.13 GB for 1,000 tokens. Twenty users with 8,000 tokens each need 21 GB, more than the weights (16 GB). A 70B model (80 layers) with 128,000 tokens needs 42 GB for a *single* text.\n\n**The trap: KV heads, not heads.** Llama 3.1 8B has 32 query heads and 8 KV heads. If you use the width of the model (4,096), your result is four times too large. That formula is right only for older models without shared heads, such as Llama 2 7B.\n\n**A shortcut for the head:** remember *0.13 MB per token for an 8B model in 16 bits*, and scale from there.\n\n**What does not appear in the formula:** the size of the MLP layers and the vocabulary. So the cache grows more slowly than the weights: 70B has nine times the weights of 8B, but 2.5 times the cache.\n\n**For a server:** weights + cache + about 10% for working space.",
+      "followUps": [
+        "Where do you find these numbers for a model?",
+        "What changes with MLA?",
+        "What about a mixture of experts?"
+      ],
+      "mistakes": [
+        "Using the full width in spite of shared heads.",
+        "Counting only the prompt and not the answer."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2309.06180",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/kv-cache-memory"
+      ],
+      "reported": [
+        {
+          "company": "Tower",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-the-kv-cache-and-prefill-decode-disaggregation-in-llm-serving"
+        },
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "implement-kv-cache",
+      "tier": "must",
+      "question": "Add a KV cache to a multi-head attention layer. How do you prove that it is correct?",
+      "tests": "Concatenation, the mask, positions, a test against the full pass.",
+      "answer": "```python\nimport torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\nclass Attention(nn.Module):\n    def __init__(self, dim, heads):\n        super().__init__()\n        self.heads = heads\n        self.qkv, self.out = nn.Linear(dim, 3 * dim, bias=False), nn.Linear(dim, dim, bias=False)\n\n    def forward(self, x, cache=None):                                  # cache: (keys, values) of all earlier tokens\n        B, T, D = x.shape\n        q, k, v = (t.view(B, T, self.heads, -1).transpose(1, 2) for t in self.qkv(x).chunk(3, -1))\n        if cache is not None:\n            k, v = torch.cat([cache[0], k], 2), torch.cat([cache[1], v], 2)\n        S = k.shape[2]                                                 # earlier tokens + new tokens\n        mask = torch.ones(T, S, dtype=torch.bool, device=x.device).tril(S - T)\n        y = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)\n        return self.out(y.transpose(1, 2).reshape(B, T, D)), (k, v)\n\ntorch.manual_seed(0)\nlayer, x = Attention(64, 4).eval(), torch.randn(2, 10, 64)\nfull, _ = layer(x)\npart, cache = layer(x[:, :6])                                          # read the prompt\nsteps = [part]\nfor t in range(6, 10):                                                 # one token at a time\n    y, cache = layer(x[:, t:t + 1], cache)\n    steps.append(y)\nprint(torch.allclose(full, torch.cat(steps, 1), atol=1e-6))            # True\nprint(tuple(cache[0].shape))                                           # (2, 4, 10, 16)\n```\n\n**What I explain:**\n- **Prefill and decode use the same code.** First 6 tokens at once, then one each.\n- **The mask** has the shape (new tokens, all tokens). `tril(S - T)` lets each new token see all earlier ones and itself. With a single new token, everything is allowed.\n- **The test is the most important part:** all outputs must be the same as in the full pass.\n\n**What is missing for a whole model:**\n- one cache per layer,\n- **positions:** token 7 must get position 7, not 0. With rotary positions, keys and queries are rotated with the *true* position before the keys are stored,\n- no loss calculation, no dropout.\n\n**Better than `cat`:** joining copies the whole cache at every step. A real engine reserves the space in advance and writes into it.\n\n**More tests:**\n- split the prompt in different ways: 1 + 9, 5 + 5, all at once,\n- two texts of different length in one batch,\n- a second conversation must not see the first one's cache.\n\n**Typical bug:** the first token is right and the text then gets worse slowly. Then it is almost always the position or the mask.",
+      "followUps": [
+        "How do you handle different text lengths in a batch?",
+        "How would you avoid copying?",
+        "What changes for beam search?"
+      ],
+      "mistakes": [
+        "Always starting positions at 0.",
+        "Testing only by reading the text."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1911.02150",
+        "https://arxiv.org/abs/2305.13245",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/kv-cache-memory"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-a-transformer-implementation-and-implement-a-kv-cache-for-decoding"
+        },
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-multi-head-attention-with-a-kv-cache-and-cached-grouped-query-attention"
+        },
+        {
+          "company": "Applied Intuition",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-kv-cache-for-inference"
+        }
+      ]
+    },
+    {
+      "id": "prefill-vs-decode",
+      "tier": "must",
+      "question": "What is the difference between prefill and decode? What limits each of them?",
+      "tests": "Computing power against memory speed.",
+      "answer": "| | Prefill | Decode |\n|---|---|---|\n| Does | Reads the whole prompt | Writes one token per step |\n| Tokens at a time | Thousands | 1 per text |\n| Cache | Fills it | Reads all, adds one token |\n| **Limited by** | **Computing power** | **Memory speed** |\n| The user notices | Time to the first token | Time per further token |\n| Helps | Shorter prompt, reused beginnings | Larger batch, fewer bits, draft models |\n\n**Why is decode limited by memory speed?** For each step, *all weights* must travel from memory to the computing units, but only for one token. An example:\n\n- 8B model in 16 bits: 16 GB per step.\n- A card that reads 3,000 GB per second: at most about 190 steps per second, no matter how fast it calculates.\n\nThe computing units mostly wait. So **batching** is almost free: with 32 texts, the weights are read once and used 32 times.\n\n**In prefill,** thousands of tokens share one reading of the weights. There, the calculation itself is the limit.\n\n**Consequences:**\n- A long prompt from one user can make everyone else wait. Engines cut it into pieces and mix them with decode steps.\n- Large services even use different machines for the two phases.\n- The cache must be read in each step as well. When it gets as large as the weights, decoding is about half as fast for a single text.\n\n**My rule for problems:** first token slow: look at the prompt length and the queue. Further tokens slow: look at memory, batch and bits.",
+      "followUps": [
+        "Why does batching help decode more than prefill?",
+        "What is chunked prefill?",
+        "Why do fewer bits speed up decoding?"
+      ],
+      "mistakes": [
+        "Saying that both phases are limited by computing power.",
+        "Mixing up the two waiting times."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2211.05102",
+        "https://arxiv.org/abs/2401.09670",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/kv-cache-memory"
+      ],
+      "reported": [
+        {
+          "company": "Crusoe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/llm-inference-basics-prefill-vs-decode-and-an-engines-request-lifecycle"
+        },
+        {
+          "company": "Tower",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-the-kv-cache-and-prefill-decode-disaggregation-in-llm-serving"
+        }
+      ]
+    },
+    {
+      "id": "debug-kv-cache",
+      "tier": "often",
+      "question": "With the KV cache switched on, your model writes slightly different or worse text. How do you find the bug?",
+      "tests": "A comparison test and a list of typical causes.",
+      "answer": "**First step: compare numbers, not texts.** The same input, once with and once without the cache. I compare the *scores* at each position:\n- differences around 0.0001: rounding, normal,\n- large from the first new token: the mask or the shape,\n- growing slowly: the positions,\n- only in batches: the padding.\n\n**Then I narrow it down:** one layer, one head, five tokens, 32-bit numbers. At which layer does the difference begin?\n\n**The usual suspects:**\n\n| Bug | Sign |\n|---|---|\n| Position starts at 0 for each new token | Good first token, then worse and worse |\n| Position counted twice | The same |\n| Mask has the wrong size or hides the cache | The model ignores the prompt |\n| Mask missing when several tokens are added | It sees the future; suspiciously good loss |\n| Key and value joined along the wrong axis | Error, or silent nonsense if sizes fit |\n| Cache of one layer used for all | Bad from the start |\n| Cache not emptied between requests | Parts of another conversation. **A data leak!** |\n| Beam search without reordering | Bad with width above 1 only |\n| Prompt not padded on the left | Wrong for short texts in a batch |\n\n**From a real test:** old tokens were removed from a cache, and the loss got *better* than with the full cache. That cannot be. The reason was a wrong position setting, which let the model see the next words. A result that is too good is a warning too.\n\n**So that it stays correct:** an automatic test \"with cache = without cache\", for several splits and lengths, in the build.",
+      "followUps": [
+        "Why do small differences remain even in correct code?",
+        "How do you test the reordering in beam search?",
+        "How would you find a leak between users?"
+      ],
+      "mistakes": [
+        "Comparing only the finished texts.",
+        "Changing the sampling settings to hide the problem."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2211.05102",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/kv-cache-memory"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-a-small-pytorch-transformer-with-four-bugs-then-add-a-kv-cache"
+        }
+      ]
+    },
+    {
+      "id": "shrink-cache",
+      "tier": "often",
+      "question": "Your serving cost is dominated by the KV cache, not the weights. How do you make it ten times smaller, and what do you give up?",
+      "tests": "Go through the formula and multiply.",
+      "answer": "**The formula shows the levers:** 2 × layers × KV heads × head size × tokens × bits.\n\n**What I can do with a finished model:**\n\n| Step | Factor | Price |\n|---|---|---|\n| Cache in 8 bits | 2 | Hardly measurable |\n| Cache in 4 bits | 4 | Small; test it on your task |\n| Store shared beginnings once | 2 to 10 with long system prompts | None, but the order of the prompt matters |\n| Shorten old parts of the chat | 2 or more | Details are lost |\n| Move inactive conversations to normal memory | Frees the GPU | Short wait on return |\n\n**What needs a different model:**\n\n| | Factor | Price |\n|---|---|---|\n| Shared KV heads (GQA) | 4 to 8 | Small loss; training needed |\n| One compressed vector (MLA) | Often more than GQA | Complex, training needed |\n| Window for most layers | Large with long texts | Less exact memory of far parts |\n| Reuse the cache between layers | 2 or more | Training needed |\n\n**A plan for a factor of ten:** 4 bits (4×) and shared beginnings (2 to 3×) give about 8 to 12×, without a new model. If this is not enough, I choose a model with GQA or MLA.\n\n**What I measured in a small test:** at 4 bits, the loss rose from 2.27 to 2.28, at 2 bits to 3.32. Simple rounding has a clear limit. Published methods with separate treatment of keys and values reach 2 to 3 bits.\n\n**What I check:** not only an average score, but questions about details from the *beginning* of long texts. Errors in the cache show there first.\n\n**Before all that:** is the memory really used? Many systems reserve space for the maximum length. Allocation in small blocks fixes this without any loss (lesson 10.3).",
+      "followUps": [
+        "Why should keys and values be rounded differently?",
+        "Does a smaller cache also make decoding faster?",
+        "Which step would you try first, and why?"
+      ],
+      "mistakes": [
+        "Listing methods without factors.",
+        "Suggesting GQA for a finished model without mentioning training."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2405.04434",
+        "https://arxiv.org/abs/2402.02750",
+        "https://arxiv.org/abs/2401.18079",
+        "https://arxiv.org/abs/2405.12981",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/kv-cache-memory"
+      ],
+      "reported": [
+        {
+          "company": "Character.AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/transformer-complexity-inference-optimization-gqa-and-flashattention"
+        }
+      ]
+    },
+    {
+      "id": "long-context-problems",
+      "tier": "often",
+      "question": "Why do transformers struggle with very long inputs, and what are the common remedies?",
+      "tests": "Computation, memory and quality.",
+      "answer": "**Three different problems. I keep them apart, because each has its own remedy.**\n\n**1. Computation.** Each token looks at all earlier ones. Twice the length means four times the attention work when reading.\n*Remedies:* efficient implementations such as FlashAttention (same result, less memory traffic), windows or sparse attention (approximate), reuse of already read beginnings.\n\n**2. Memory.** The cache grows with each token and each user. Llama 3.1 8B needs 17 GB for 128,000 tokens, as much as its weights.\n*Remedies:* shared KV heads, fewer bits, compressed vectors, moving parts to normal memory.\n\n**3. Quality.** Even if it fits, the model does not use everything equally well:\n- Facts in the middle are found less often than at the beginning or the end.\n- More text means more distraction.\n- The model saw few very long texts in training, and positions beyond its trained length do not work without changes.\n\n*Remedies:* training on long texts, adapted position encoding, important things at the beginning or the end.\n\n**The most practical remedy is a different design:** search and send only the right passages, summarise in steps, or work on parts and combine the results.\n\n**When do I still use a long context?** When connections across the *whole* text matter, as in a contract or a code base, and when it is asked rarely.\n\n**How I would test it:** hide facts at different depths, ask questions that need two distant places, and draw quality over length. The maximum in the data sheet is not the length up to which it works well.",
+      "followUps": [
+        "Does FlashAttention remove the quadratic growth?",
+        "What is the difference between a needle test and real tasks?",
+        "How do you extend a model's context length?"
+      ],
+      "mistakes": [
+        "Naming only the quadratic computation.",
+        "Trusting the maximum length in the data sheet."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2307.03172",
+        "https://arxiv.org/abs/2205.14135",
+        "https://arxiv.org/abs/2305.13245",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/kv-cache-memory"
+      ],
+      "reported": [
+        {
+          "company": "Dandy",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/why-do-transformers-struggle-with-long-context"
+        }
+      ]
+    },
+    {
+      "id": "sliding-window-cache",
+      "tier": "often",
+      "question": "Implement a cache for sliding-window attention with constant memory. What do you have to watch?",
+      "tests": "A ring buffer with true positions.",
+      "answer": "**Idea:** each token sees only the last W tokens. So W slots are enough. A new token overwrites the oldest one.\n\n\n```python\nimport torch\n\nclass RollingCache:\n    \"\"\"Keeps the last `window` tokens. Memory stays constant.\"\"\"\n    def __init__(self, heads, window, size):\n        self.k, self.v = torch.zeros(heads, window, size), torch.zeros(heads, window, size)\n        self.position = torch.full((window,), -1)                      # true position of each slot, -1 = empty\n        self.window, self.seen = window, 0\n\n    def add(self, k, v):                                               # one token: (heads, size)\n        slot = self.seen % self.window\n        self.k[:, slot], self.v[:, slot], self.position[slot] = k, v, self.seen\n        self.seen += 1\n\n    def read(self):\n        filled = self.position >= 0\n        return self.k[:, filled], self.v[:, filled], self.position[filled]\n\ncache = RollingCache(heads=2, window=4, size=8)\nfor t in range(6):\n    cache.add(torch.full((2, 8), float(t)), torch.zeros(2, 8))\nprint(cache.read()[2].tolist())             # [4, 5, 2, 3]\nprint(cache.read()[0][0, :, 0].tolist())    # [4.0, 5.0, 2.0, 3.0]\n```\n\n**The slots are not in the order of the text** (4, 5, 2, 3). Does this matter? For the attention itself: no. It is a sum over all slots, and the order does not change a sum. But:\n\n- **Positions must be true positions.** With rotary positions, the key is rotated *before* it is stored. Then the slot does not matter.\n- **The mask** must hide empty slots. In the code, `position = -1` marks them.\n\n**When reading a long prompt,** several tokens arrive at once. Token t may see only t − W + 1 to t. If I first write everything into the ring, early tokens have lost their neighbours. So: process the prompt in pieces, or use a full mask in the prefill and then keep only the last W tokens.\n\n**Memory:** fixed. For Mistral 7B with W = 4,096: 0.13 MB × 4,096 = 0.54 GB per text, no matter how long it gets.\n\n**Does information get lost?** Not completely. Token 5,000 no longer sees token 1 directly, but through the layers: each layer reaches back another W. In practice, details from far back get weak.\n\n**Layout for speed:** (layer, slot, head, size) or (layer, head, slot, size)? Attention multiplies one query with all keys of a head. So the keys of one head should lie next to each other in memory.\n\n**A warning:** cutting a window out of a model that was *not* trained for it goes badly wrong.",
+      "followUps": [
+        "How does this fit together with reuse of beginnings?",
+        "How would you process a prompt of 100,000 tokens?",
+        "Why does a normal model fail with a window?"
+      ],
+      "mistakes": [
+        "Using the slot number as the position.",
+        "Moving the whole cache at each step."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2310.06825",
+        "https://arxiv.org/abs/2309.17453",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/kv-cache-memory"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-sliding-window-attention-in-cplusplus-with-a-self-designed-kv-cache-layout"
+        },
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "cache-batch-beam",
+      "tier": "often",
+      "question": "How does a KV cache work with texts of different length in a batch, and with beam search?",
+      "tests": "Padding, finished texts, reordering.",
+      "answer": "**Different lengths**\n\n*Simple way: padding on the left.* All prompts end at the same place, so that the next token is at the same index for everyone. Needed:\n- a mask that hides the padding,\n- positions that count without the padding.\n\nThe waste: a prompt of 10 tokens next to one of 5,000 occupies 5,000 slots.\n\n*Better way: each text has its own list of blocks.* The cache is divided into small pieces, for example of 16 tokens. Each text gets as many as it needs. A table says where they are. This is what modern engines do (lesson 10.3).\n\n**Finished texts:** in a simple batch, they block their place until the longest is done. Better: remove them, free the memory at once, and let the next request in.\n\n**Beam search**\n\nWidth 4 means four texts with four caches. After each step, the best four are chosen, and *two of them may have the same parent*. So the cache must be reordered:\n\n```python\nkeys = keys.index_select(0, parents)      # e.g. parents = [0, 0, 2, 1]\nvalues = values.index_select(0, parents)\n```\n\nIf you forget this, the text of one beam continues with the memory of another. It still looks like language, only worse.\n\n**The copy is expensive.** With blocks, two beams can *share* the common beginning. A block is copied only when one of them writes into it. This is called copy-on-write.\n\n**The prompt** is read once and then shared by all beams, not read four times.\n\n**My tests:** a batch gives the same scores as each text alone. Beam search with cache gives the same as without.",
+      "followUps": [
+        "Why not pad on the right?",
+        "How much memory does beam search with width 4 need?",
+        "What happens if the memory is full in the middle of the text?"
+      ],
+      "mistakes": [
+        "Forgetting the positions with left padding.",
+        "Reordering the texts but not the cache."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2309.06180",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/kv-cache-memory"
+      ],
+      "reported": [
+        {
+          "company": "Startups.com",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-efficient-transformer-inference-with-kv-cache"
+        },
+        {
+          "company": "Applied Intuition",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-kv-cache-for-inference"
+        }
+      ]
+    },
+    {
+      "id": "disaggregation",
+      "tier": "senior",
+      "question": "What is prefill-decode disaggregation? When is it worth it, and what can go wrong?",
+      "tests": "Separate machines, moving the cache, saturation.",
+      "answer": "**The problem:** prefill needs computing power for a short burst. Decode needs memory speed for a long time. On the same GPU they disturb each other: a prompt of 30,000 tokens arrives, and everyone who is reading an answer sees the text stop.\n\n**The idea:** one group of GPUs only reads prompts, another only writes. After reading, the KV cache moves over the network.\n\n**What you gain:**\n- Both waiting times can be controlled separately.\n- Each group gets suitable hardware, size and batch.\n\n**What it costs: moving the cache.** Llama 3.1 8B, 8,000 tokens: about 1 GB. Over a 100 Gbit connection (12.5 GB/s) that takes 0.08 seconds. For a 70B model with 32,000 tokens, it is 10.5 GB and 0.8 seconds. So a fast network is needed, or sending layer by layer while the prompt is still being read.\n\n**When is it worth it?** Large service, long prompts, strict limits for *both* waiting times. **When not?** Few GPUs, short prompts. Then cutting prompts into pieces (chunked prefill) on the same GPU is simpler and often enough.\n\n**What can go wrong:**\n- **Wrong ratio** between the groups. The traffic changes during the day. GPUs must be able to change sides.\n- **Saturation:** at 90% load, a little more traffic lets the queue explode. If the waiting time jumps between 23 and 24 requests per second, the prefill group has reached its limit. Look at the queue, not at the GPU.\n- **Full decode memory:** finished caches wait in the prefill group and block it.\n- **A lost cache** after a crash: read the prompt again.\n\n**How I would decide:** replay real traffic with both designs, at the same total number of GPUs. Count the requests that meet *both* limits. This number is called goodput.",
+      "followUps": [
+        "How do you choose the ratio of the two groups?",
+        "How does this work with shared beginnings?",
+        "What does chunked prefill do differently?"
+      ],
+      "mistakes": [
+        "Presenting it as better in every case.",
+        "Forgetting the time to move the cache."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2401.09670",
+        "https://arxiv.org/abs/2311.18677",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/kv-cache-memory"
+      ],
+      "reported": [
+        {
+          "company": "Tower",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-the-kv-cache-and-prefill-decode-disaggregation-in-llm-serving"
+        },
+        {
+          "company": "Crusoe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-an-llm-inference-bottleneck-and-a-prefill-latency-spike-at-23-to-24-qps"
+        }
+      ]
+    },
+    {
+      "id": "capacity-plan-70b",
+      "tier": "senior",
+      "question": "Plan the GPU memory for serving a 70B model with a context of up to 128,000 tokens. What if it does not fit?",
+      "tests": "A complete calculation with decisions.",
+      "answer": "**1. Weights:** 70.6 billion × 2 bytes = **141 GB**. In 8 bits 71 GB, in 4 bits about 37 GB with extras.\n\n**2. Cache per token:** 2 × 80 layers × 8 KV heads × 128 × 2 bytes = **0.33 MB**.\n\n| Length | One text |\n|---|---|\n| 4,000 | 1.3 GB |\n| 32,000 | 10.5 GB |\n| 128,000 | 42 GB |\n\n**3. Hardware:** four cards with 80 GB: 320 GB. Minus 10% working space: 288 GB. Minus weights: **147 GB for the cache.**\n\n| All texts have | Texts at the same time |\n|---|---|\n| 128,000 tokens | 3 |\n| 32,000 tokens | 14 |\n| 4,000 tokens | 112 |\n\n**4. The most important question: how long are the texts really?** Usually, most are short and a few are very long. I would look at the distribution and plan for \"95% short, 5% long\", not for the maximum. And I would limit how many very long ones may run at the same time.\n\n**5. If it does not fit, in this order:**\n1. Weights in 8 bits: frees 70 GB. Then about 5 long texts.\n2. Cache in 8 bits: doubles the number again, to about 10.\n3. Store common beginnings only once.\n4. Move waiting conversations to normal memory.\n5. More cards, or a model with a smaller cache.\n\nTest the quality after steps 1 and 2.\n\n**6. Does splitting over four cards cost anything?** The cards must exchange results in each layer. The memory adds up, the speed does not grow fully. Each card also needs its own working space.\n\n**7. What if the memory runs out while texts are growing?** The engine must stop a text, save or delete its cache, and continue later. So never plan for 100%.\n\n**My answer in one sentence:** four 80 GB cards serve about a hundred normal chats *or* three full contexts.",
+      "followUps": [
+        "How does the calculation change for a mixture of experts?",
+        "Which waiting times would you expect?",
+        "When would you use eight cards instead of four?"
+      ],
+      "mistakes": [
+        "Planning only the weights.",
+        "Assuming the maximum length for every user."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2309.06180",
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2401.18079",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/kv-cache-memory"
+      ],
+      "reported": [
+        {
+          "company": "xAI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "attention-sink",
+      "tier": "senior",
+      "question": "You keep only the last 512 tokens in the cache to save memory, and the model collapses. Why, and how do you repair it?",
+      "tests": "Attention sinks.",
+      "answer": "**What I would measure first.** In a small test, a model had read 1,024 tokens. Its loss on the next 256:\n\n| Kept in the cache | Loss |\n|---|---|\n| Everything | 2.27 |\n| Nothing | 2.61 |\n| The last 512 | **4.97** |\n| The first 4 and the last 508 | **2.41** |\n\nSo it is *not* the missing content. Forgetting everything is less harmful than keeping half!\n\n**The explanation: attention sinks.** The softmax makes the attention of each head add up to 1. A head that finds nothing relevant must still put its weight somewhere. During training, the models learned to use the *first* tokens for this: every token can see them. In the test, 30% of all attention went to the first token. Its content does not matter.\n\nIf this place is deleted, the weight is spread over ordinary tokens. Their values then flow in as noise, in every layer.\n\n**Why is an empty cache better?** Then the *new* text has a first token of its own, and it becomes the sink.\n\n**The repair:** always keep the first few tokens, plus the window. A paper from 2023 (StreamingLLM) used this to process millions of tokens with constant memory.\n\n**What must be right:** the positions. Either keep the true ones, as in my test, or number them again without gaps, so that the model does not leave its trained range.\n\n**What it does not do:** the model does *not* remember the deleted part. It only stays stable. For real memory I need a summary, a search, or a longer cache.\n\n**Related effects:** the first token often has huge values inside the network, which also makes rounding difficult. Some newer models get a place of their own for this, or a gate that allows a head to do nothing.",
+      "followUps": [
+        "Would four tokens from the middle help as well?",
+        "How would you change the training so that this does not happen?",
+        "What does this mean for methods that delete unimportant tokens?"
+      ],
+      "mistakes": [
+        "Explaining it only with lost content.",
+        "Believing that the repaired model remembers the deleted text."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2309.17453",
+        "https://arxiv.org/abs/2306.14048",
+        "https://arxiv.org/abs/2402.17762",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/kv-cache-memory"
+      ],
+      "reported": []
+    }
+  ]
+}

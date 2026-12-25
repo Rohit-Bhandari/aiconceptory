@@ -3,10 +3,172 @@ title: "KV cache and GPU memory math"
 description: "Estimate how much GPU memory a model needs for weights and KV cache."
 id: "10-kv-cache-memory"
 number: "10.2"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 14
+minutes: 22
 difficulty: intermediate
 topics: ["What the KV cache stores","Memory formula with a worked example","Why long context is expensive","Ways to shrink the cache"]
 ---
+
+"How many users can one GPU serve?" The answer often does not depend on the model's weights, but on its memory of the conversation: the **KV cache**. It is one of the most frequent topics in interviews for LLM roles. OpenAI alone asks candidates to explain it, to program it, and to add it to a model full of bugs. By the end of this lesson you will be able to:
+
+- explain what is stored and why it saves so much work,
+- calculate its size in your head,
+- name five ways to make it smaller, and what each one costs.
+
+## What the KV cache stores
+
+A model writes one token at a time. For each new token, attention looks back at *all* earlier tokens (lesson 7.3). It needs three vectors:
+
+- the **query** of the new token: what am I looking for?
+- the **keys** of all earlier tokens: what do I offer?
+- their **values**: what do I pass on?
+
+The keys and values of earlier tokens **never change**, because a token cannot see what comes after it. So we calculate them once and keep them. That is the whole idea.
+
+<VideoEmbed id="8nD5DeNGNHU" title="Why keys and values are stored, but not queries" credit="DataMListic" start={64} end={118} />
+
+**How much does it save?** From the notebook, the time for *one* more token:
+
+| Text so far | With cache | Without cache |
+|---|---|---|
+| 64 tokens | 75 ms | 172 ms |
+| 512 tokens | 73 ms | 915 ms |
+| 1,024 tokens | 77 ms | **2,283 ms** |
+
+With the cache, the time hardly changes. Without it, the whole text is read again for every token. The scores are the same, apart from tiny rounding errors.
+
+**This gives two phases:**
+
+| | Prefill | Decode |
+|---|---|---|
+| What happens | The prompt is read, all at once | Tokens are written, one by one |
+| The cache | Is filled | Grows by one token per step |
+| Usually limited by | Computing power | Speed of the memory |
+| The user feels | Waiting for the first word | How fast the text flows |
+
+## Memory formula with a worked example
+
+For each token, each layer stores one key and one value for each stored head:
+
+$$
+\begin{aligned}
+\text{bytes} =\ & 2 \times \text{layers} \times \text{KV heads} \\
+&\times \text{head size} \times \text{tokens} \\
+&\times \text{bytes per number}
+\end{aligned}
+$$
+
+For several texts at once, multiply by their number.
+
+**Example: Llama 3.1 8B in 16 bits.** Its configuration says 32 layers, 8 KV heads and a head size of 128:
+
+1. **Per token:** 2 × 32 × 8 × 128 × 2 bytes = 131,072 bytes, or 0.13 MB.
+2. **For 8,000 tokens:** about 1 GB.
+3. **For 128,000 tokens:** 16.8 GB. That is more than the weights (16 GB)!
+
+**The trap:** use the **KV heads**, not all heads. Llama 3.1 8B has 32 heads for queries, but stores only 8. If you calculate with the full width of 4,096, you get four times too much.
+
+**The total for a server:**
+
+> weights + cache per text × number of texts + about 10% for working space
+
+Now fill a graphics card yourself:
+
+<CacheCalculator />
+
+<VideoEmbed id="80bIUggRJf4" title="An older model: the cache is three times as large as the weights" credit="Efficient NLP" start={358} end={463} />
+
+The model in this clip does not share heads yet, so its formula uses the full width.
+
+**Worth remembering for interviews:**
+
+| Model | Per token | 128,000 tokens |
+|---|---|---|
+| Llama 2 7B (no shared heads) | 0.52 MB | 67 GB |
+| Llama 3.1 8B | 0.13 MB | 17 GB |
+| Llama 3.3 70B | 0.33 MB | 42 GB |
+
+The 70B model has nine times as many weights as the 8B model, but its cache is only 2.5 times as large.
+
+## Why long context is expensive
+
+A long text costs three times:
+
+1. **Memory.** The cache grows with every token, for every user. An 80 GB card serves 53 users with 8,000 tokens each, but only 3 with 128,000.
+2. **Waiting for the first word.** The whole prompt must be read. Every token looks at all earlier ones, so the attention work grows with the *square* of the length.
+3. **Slower writing.** For each new token, the hardware must read the weights *and* the whole cache from memory. When the cache is as large as the weights, there is twice as much to read.
+
+That is why providers charge by the token, and often more for very long prompts.
+
+**What helps before any clever technique:** send less. Search for the right passages instead of sending the whole archive, shorten old parts of a chat, and limit the length of the answer.
+
+## Ways to shrink the cache
+
+Go through the formula. Each factor is a lever:
+
+| Lever | How | Price |
+|---|---|---|
+| **Fewer KV heads** | Several query heads share one pair (GQA, lesson 8.3) | Decided at training; small loss |
+| **Compressed vectors** | Store one short vector per token (MLA in DeepSeek) | Decided at training; more complex |
+| **Fewer bits** | 8 or 4 instead of 16 | Small at 4 bits, large at 2 |
+| **Fewer tokens** | Keep only the last part (sliding window) | The rest is forgotten |
+| **Sharing** | The same beginning is stored once (lesson 10.5) | Only for identical beginnings |
+
+DeepSeek-V3 shows how far this can go: 671 billion weights, but only 0.07 MB per token, half as much as Llama 3.1 8B.
+
+### Fewer bits: a real test
+
+A small model reads 1,024 tokens of a novel. Then we round its cache and check how well it predicts the next 256 tokens. Lower is better:
+
+| Cache | Loss |
+|---|---|
+| Full | 2.27 |
+| 8 bits | 2.27 |
+| 4 bits | **2.28** |
+| 3 bits | 2.34 |
+| 2 bits | 3.32 |
+
+Four bits cost almost nothing here. At 2 bits, simple rounding destroys the memory. Published methods with cleverer rounding get much further down.
+
+### Forgetting: a surprise
+
+What if we keep only the last 512 tokens?
+
+| Kept | Loss |
+|---|---|
+| Everything | 2.27 |
+| Nothing at all | 2.61 |
+| Only the last 512 tokens | **4.97** |
+| The first 4 and the last 508 | **2.41** |
+
+Keeping half of the text is *worse than forgetting all of it*. But four extra tokens from the very beginning repair nearly everything!
+
+**Why?** The softmax forces every head to look *somewhere*. If a head has nothing to look at, it has learned to look at the first token. In our model, 30% of all attention goes there. If you delete this place, the attention lands on random words. This place is called an **attention sink**. The effect was described in 2023.
+
+## Notebook
+
+It takes about 2 minutes on a CPU and downloads a small model (270 MB):
+
+- Time per token with and without the cache.
+- The memory formula, checked against a real cache byte by byte.
+- How many texts fit on a card.
+- Rounding the cache to 8, 4, 3 and 2 bits.
+- Forgetting old tokens, and the four that must stay.
+
+<OpenInColab notebook="notebooks/inference-serving/kv-cache-memory.ipynb" />
+
+### Common mistakes
+
+- Calculating with all heads instead of the KV heads.
+- Forgetting the factor 2 for keys *and* values.
+- Forgetting the number of users.
+- Saying that the cache changes the answer. It only saves work.
+- Saying that queries are stored too.
+- Using the cache with wrong positions or a wrong mask. The text then looks fine at first and slowly gets worse.
+- Planning a server for the average length instead of the long texts.
+
+## Interview questions
+
+<InterviewQA lesson="10-kv-cache-memory" />

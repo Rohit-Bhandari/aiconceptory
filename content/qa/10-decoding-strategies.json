@@ -1,0 +1,379 @@
+{
+  "lesson": "10-decoding-strategies",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "compare-decoding",
+      "tier": "must",
+      "question": "Compare greedy decoding, beam search, temperature, top-k and top-p. When does each one fail?",
+      "tests": "Overview with failure cases, not only definitions.",
+      "answer": "**The model gives a probability for each token. Decoding decides what to do with them.**\n\n| Method | Idea | Fails when |\n|---|---|---|\n| **Greedy** | Always the best token | Open text: it repeats itself |\n| **Beam search** | Keep the best few beginnings | Open text; and wide beams prefer short answers |\n| **Temperature** | Make the differences larger or smaller | Above about 1.2 the unlikely tokens take over |\n| **Top-k** | Draw only from the k best | The number does not fit: too many when the model is sure, too few when it is not |\n| **Top-p** | Draw from the best tokens that add up to p | High temperature: thousands of tokens fit in |\n\n**The two groups:** greedy and beam search look for the *most likely* text. The others *draw* by chance. Temperature changes the distribution, top-k and top-p cut it. So they can be combined.\n\n**Why not simply the most likely text?** People do not write that way. In a small test, greedy text had an average surprise of 1.1, and a real novel 3.5, about the same as drawing freely.\n\n**My choice:**\n- One right answer (extraction, SQL): greedy.\n- Output fixed by the input (translation): beam search with width 4 or 5.\n- Chat: temperature around 0.7 with top-p 0.9.\n- Ideas and stories: more temperature, with a limit.\n\n**Cost:** greedy and sampling need one pass per token. Beam search with width 4 needs four, plus four times the cache.",
+      "followUps": [
+        "In which order are temperature and top-p applied?",
+        "What is min-p?",
+        "Why do chat models rarely use beam search?"
+      ],
+      "mistakes": [
+        "Saying that beam search always finds the best text.",
+        "Treating temperature and top-p as the same thing."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1904.09751",
+        "https://arxiv.org/abs/1805.04833",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/decoding-strategies"
+      ],
+      "reported": [
+        {
+          "company": "Scale AI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-transformers-attention-decoding-rl-and-evaluation"
+        },
+        {
+          "company": "UiPath",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/llm-fundamentals-transformer-internals-beam-search-decoding-and-lora-fine-tuning"
+        },
+        {
+          "company": "Google DeepMind",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "topk-vs-topp",
+      "tier": "must",
+      "question": "Explain top-k and top-p (nucleus) sampling. What is the difference, and when would you prefer each?",
+      "tests": "Fixed number against fixed probability.",
+      "answer": "**Both cut off unlikely tokens, scale the rest up to 100%, and draw from it.**\n\n- **Top-k** keeps a fixed *number*: the k most likely tokens.\n- **Top-p** keeps a fixed *probability*: the most likely tokens until their sum reaches p.\n\n**The difference shows when the model is sure or unsure.** From a small model:\n\n| Beginning | Top-k = 40 | Top-p = 0.9 |\n|---|---|---|\n| \"Once upon a\" | 40 tokens | 3 tokens |\n| \"My favourite food is\" | 40 tokens | 1,551 tokens |\n\nAfter \"Once upon a\", 40 is far too many: 37 of them hardly make sense. For the food, 40 is a hard limit on variety. Top-p adapts.\n\n**When top-k?**\n- I want a hard upper limit, for example on a small model with a bad tail.\n- Speed and simplicity on special hardware: no full sorting is needed.\n- As an extra safety net: top-k = 50 together with top-p.\n\n**When top-p?** As a default for chat and free text, usually 0.9 to 0.95.\n\n**The weak point of top-p:** at a high temperature the distribution becomes flat, and 90% then contains thousands of tokens. In the example, 1,551 become 16,792 at temperature 2. **Min-p** tries to solve this: it keeps tokens that have at least, say, 10% of the best token's probability. Its authors report better quality, but a later analysis disputes this.\n\n**Detail:** the token that crosses the limit p stays in. Otherwise nothing would be left if the first token already has 95%.",
+      "followUps": [
+        "What happens with top-p = 1 and with top-p = 0?",
+        "Can you use both at the same time?",
+        "How does temperature change the number of tokens kept?"
+      ],
+      "mistakes": [
+        "Mixing up number and probability.",
+        "Forgetting to scale the rest up again."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1904.09751",
+        "https://arxiv.org/abs/1805.04833",
+        "https://arxiv.org/abs/2407.01082",
+        "https://arxiv.org/abs/2506.13681",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/decoding-strategies"
+      ],
+      "reported": [
+        {
+          "company": "Cohere",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-top-k-and-top-p-decoding"
+        },
+        {
+          "company": "TikTok",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-attention-and-nucleus-sampling-compare-to-top-k"
+        }
+      ]
+    },
+    {
+      "id": "implement-sampling",
+      "tier": "must",
+      "question": "Implement greedy, temperature, top-k and top-p sampling in NumPy.",
+      "tests": "Correct limits, stable softmax, a fixed random source.",
+      "answer": "```python\nimport numpy as np\n\ndef softmax(z):\n    e = np.exp(z - z.max())\n    return e / e.sum()\n\ndef next_token(logits, rng, temperature=1.0, top_k=None, top_p=None):\n    if temperature == 0:\n        return int(np.argmax(logits))                       # greedy\n    z = np.asarray(logits, dtype=float) / temperature\n    if top_k is not None:\n        limit = np.sort(z)[-min(top_k, len(z))]\n        z = np.where(z < limit, -np.inf, z)\n    if top_p is not None:\n        order = np.argsort(-z)\n        p = softmax(z)[order]\n        before = np.cumsum(p) - p                           # probability of all better tokens\n        z[order[before >= top_p]] = -np.inf                 # the token that crosses the limit stays\n    return int(rng.choice(len(z), p=softmax(z)))\n\nlogits = np.log([0.5, 0.25, 0.15, 0.07, 0.03])\nrng = np.random.default_rng(0)\ndraw = lambda **s: sorted({next_token(logits, rng, **s) for _ in range(2000)})\nprint(draw(temperature=0))        # [0]\nprint(draw(top_k=2))              # [0, 1]\nprint(draw(top_p=0.8))            # [0, 1, 2]\nprint(draw(top_p=0.01))           # [0]\nprint(draw())                     # [0, 1, 2, 3, 4]\n```\n\n**What I say while writing:**\n- **Stable softmax:** subtract the maximum first, otherwise `exp` can overflow.\n- **Temperature 0** is a special case. Dividing by zero would fail.\n- **The order:** temperature, then top-k, then top-p. This is the common order in libraries.\n- **`before >= top_p`:** I compare the sum of the *better* tokens. So the token that crosses the limit stays, and there is always at least one.\n- **Undo the sorting.** `order` leads back to the original numbers. Forgetting this is the most frequent bug.\n- **A random source as an argument,** so that tests can be repeated.\n\n**Tests:** the four lines above, top-k larger than the vocabulary, equal scores, and frequencies: with 100,000 draws, they should be close to the probabilities.\n\n**Speed:** sorting costs O(V log V). For top-k alone, `np.argpartition` is enough, in O(V). For a batch, all steps should work on the last axis without a loop.\n\n**A small flaw to mention:** if several tokens have exactly the score of the limit, this top-k keeps them all.",
+      "followUps": [
+        "How do you do this for a whole batch?",
+        "How would you test the random part?",
+        "What changes for a repetition penalty?"
+      ],
+      "mistakes": [
+        "Returning the position in the sorted list.",
+        "Removing the token that crosses the limit."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1904.09751",
+        "https://arxiv.org/abs/1805.04833",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/decoding-strategies"
+      ],
+      "reported": [
+        {
+          "company": "Cohere",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-greedy-top-k-and-top-p-decoding-in-numpy-for-a-toy-language-model"
+        },
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-transformer-internals-and-implement-top-p-decoding"
+        },
+        {
+          "company": "Inception",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-autoregressive-decoding-in-pytorch"
+        }
+      ]
+    },
+    {
+      "id": "implement-beam-search",
+      "tier": "must",
+      "question": "Implement beam search for an autoregressive model, with an end token and a length limit. What does it cost?",
+      "tests": "Pruning, finished texts, scores as sums of logarithms.",
+      "answer": "```python\nimport math\n\ndef beam_search(next_log_probs, bos, eos, width, max_len, alpha=0.0):\n    \"\"\"Returns (score, tokens), best first. alpha > 0 corrects for the length.\"\"\"\n    final = lambda total, tokens: total / len(tokens) ** alpha\n    beams, done = [(0.0, [])], []\n    for _ in range(max_len):\n        grown = [(total + lp, tokens + [t])\n                 for total, tokens in beams\n                 for t, lp in enumerate(next_log_probs([bos] + tokens)) if lp > -math.inf]\n        grown.sort(key=lambda b: -b[0])\n        beams = []\n        for total, tokens in grown[:width]:\n            (done if tokens[-1] == eos else beams).append((total, tokens))\n        if not beams:\n            break\n    done += beams                                           # ran into the limit without an end token\n    return sorted(((final(s, t), t) for s, t in done), key=lambda b: -b[0])[:width]\n\n#            0:end  1     2     3\nTABLE = {9: [0.00, 0.60, 0.40, 0.00],      # the start: 1 looks best ...\n         1: [0.30, 0.35, 0.00, 0.35],      # ... but nothing likely follows\n         2: [0.05, 0.00, 0.00, 0.95],\n         3: [0.90, 0.05, 0.05, 0.00]}\nmodel = lambda prefix: [math.log(p) if p else -math.inf for p in TABLE[prefix[-1]]]\nfor width in (1, 3):\n    score, tokens = beam_search(model, bos=9, eos=0, width=width, max_len=6)[0]\n    print(width, tokens, round(math.exp(score), 3))\n# 1 [1, 1, 1, 1, 1, 1] 0.003\n# 3 [2, 3, 0] 0.342\n```\n\n**What the example shows:** greedy (width 1) takes token 1, because 0.60 is more than 0.40. It never finds a good end. Width 3 keeps token 2 as well and finds a text with 34% probability.\n\n**What I say while writing:**\n- **Add logarithms** instead of multiplying probabilities. Products of hundreds of small numbers become zero in a computer.\n- **Finished texts** leave the search. They must not be continued after the end token.\n- **The limit:** texts without an end token are still returned.\n- **Length:** each token makes the sum smaller, so short texts win. `alpha` divides by the length to a power. Between 0.6 and 1 is common.\n\n**Cost for width B, length L, vocabulary V:**\n- B × L passes through the model, usually as one batch of size B,\n- B × V candidates per step. It is enough to keep the best B per beginning before merging,\n- with a KV cache: B caches, and they must be *reordered* when a beginning survives several times.\n\n**When may I stop early?** Without a length correction, a sum can only fall. So I stop as soon as the best finished text is better than all open ones. With a correction, this no longer holds exactly.\n\n**With width 1,** the result must be the same as greedy. That is my first test.",
+      "followUps": [
+        "How do you reorder the KV cache?",
+        "Why can a wider beam give a worse result?",
+        "How do you get several different texts?"
+      ],
+      "mistakes": [
+        "Continuing texts after the end token.",
+        "Comparing sums of different length without a correction."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1609.08144",
+        "https://arxiv.org/abs/1808.10006",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/decoding-strategies"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-beam-search-decoding-for-an-autoregressive-sequence-model"
+        },
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/greedy-and-top-k-beam-search-decoding-that-returns-the-sentence-probability"
+        },
+        {
+          "company": "Cresta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-sequence-decoding-with-greedy-and-beam-search"
+        },
+        {
+          "company": "Perplexity AI",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "temperature-truth",
+      "tier": "often",
+      "question": "What does temperature do mathematically? Does a low temperature make a model more truthful?",
+      "tests": "Softmax with T, and consistency against truth.",
+      "answer": "**The formula:** p(i) = exp(z(i) / T) / sum of exp(z(j) / T)\n\nWhat matters is the *ratio* of two tokens: exp((z(i) − z(j)) / T).\n- T = 0.5 squares each ratio: 4 to 1 becomes 16 to 1.\n- T = 2 takes the square root: 4 to 1 becomes 2 to 1.\n- T towards 0: only the best token remains.\n- The **order never changes.** Only the distances do.\n\n**Does low mean truthful? No, it means consistent.**\n\n- *If the model knows the answer,* chance can only do harm. In a small test with 30 capitals: 100% right with the best token, 94% at T = 1, 15% at T = 2.\n- *If the model does not know it,* a low temperature gives the same wrong answer each time. This even looks more trustworthy.\n\n**So for facts:** a low temperature *and* sources, the option to say \"I don't know\", and checks.\n\n**A useful trick:** draw five answers with some temperature. If they agree, the model is probably sure. If they differ, ask a person or search. This is only possible with chance.\n\n**Sometimes higher is better, even for tasks with a right answer:** with several attempts and a vote, the attempts must differ.\n\n**Limits:** some newer models accept no temperature at all. There, you steer with the prompt.",
+      "followUps": [
+        "What does the entropy do when T rises?",
+        "Is the temperature here the same as in distillation?",
+        "Why can T = 0 still give different answers?"
+      ],
+      "mistakes": [
+        "Calling a low temperature a cure for hallucinations.",
+        "Saying that temperature changes the order of the tokens."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1904.09751",
+        "https://arxiv.org/abs/2203.11171",
+        "https://arxiv.org/abs/2506.09501",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/decoding-strategies"
+      ],
+      "reported": []
+    },
+    {
+      "id": "length-bias",
+      "tier": "often",
+      "question": "Why do longer sequences get a lower probability, and how should beam search handle this?",
+      "tests": "Sums of negative numbers and their correction.",
+      "answer": "**The reason:** the probability of a text is a product of numbers below 1. Each further token makes it smaller. In logarithms: each token adds a negative number.\n\n**Example:** two translations, each token with 70%.\n- 3 tokens: 0.7³ = 34%\n- 8 tokens: 0.7⁸ = 6%\n\nThe short one wins, even if it leaves out half of the sentence. With a wide beam this gets *worse*, because the search now finds the very short texts. Researchers have found that for many sentences, the most likely translation of all is the *empty* one.\n\n**Corrections:**\n\n| Method | Formula | Remark |\n|---|---|---|\n| Average | sum / length | Can prefer long texts |\n| **Power** | sum / lengthᵅ | α from 0.6 to 1, tuned on data |\n| Bonus per word | sum + β × length | Simple, works well |\n| Minimum length | No end token before n | Crude, but useful |\n\n**With α = 0.7 in the example:** −1.07 / 3^0.7 = −0.50 and −2.85 / 8^0.7 = −0.67. The gap becomes much smaller, but the short one still wins. With α = 1, both are equal.\n\n**Watch out when stopping early:** with a correction, a longer text can still overtake. The simple rule \"stop when a finished text leads\" is then only approximate.\n\n**What it does not solve:** the correction does not make text more *interesting*. For open tasks, I would not use beam search at all.",
+      "followUps": [
+        "How would you tune α?",
+        "Why is the problem worse for wide beams?",
+        "Does the same problem exist with sampling?"
+      ],
+      "mistakes": [
+        "Blaming the model for short answers.",
+        "Using the average without testing long texts."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1808.10006",
+        "https://arxiv.org/abs/1609.08144",
+        "https://arxiv.org/abs/1908.10090",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/decoding-strategies"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/greedy-and-top-k-beam-search-decoding-that-returns-the-sentence-probability"
+        },
+        {
+          "company": "Sealth",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-beam-search-with-length-normalization"
+        }
+      ]
+    },
+    {
+      "id": "json-only",
+      "tier": "often",
+      "question": "An LLM must return strict JSON only. How do you make this reliable?",
+      "tests": "Layers: schema, prompt, limits, checks, repair.",
+      "answer": "**In layers, from the strongest to the weakest:**\n\n1. **Structured output of the API or engine.** I hand over a JSON schema, and the decoder forbids every token that would break it. This solves the *form*.\n2. **A clear prompt.** What each field means, one or two examples, what to do if something is missing. The model still has to choose the content.\n3. **Settings.** Low temperature where possible, and a token limit with plenty of room.\n4. **Checks in code.** Why did the answer stop? Then parse, check against the schema, and check the content: is the date possible, does the number exist?\n5. **Repair.** Once, with the exact error message. After that: a stronger model or a person.\n\n**A minimal schema:**\n\n```json\n{\"type\": \"object\",\n \"properties\": {\n   \"reason\": {\"type\": \"string\"},\n   \"topic\": {\"type\": \"string\", \"enum\": [\"product\", \"delivery\", \"service\", \"other\"]},\n   \"order_number\": {\"type\": [\"string\", \"null\"]}},\n \"required\": [\"reason\", \"topic\", \"order_number\"],\n \"additionalProperties\": false}\n```\n\n- **`null` and \"other\"** are the way out. Without them, the model must invent something.\n- **The reason comes first,** so that the decision can build on it.\n\n**What can still go wrong with a guarantee:** the answer is cut off at the token limit, the model refuses, or the *content* is wrong. In a small test, forced JSON was valid in 12 of 12 cases, but the topic was right in only 8, the same as without force.\n\n**How I measure:** share of valid answers, share of right values per field, number of repairs, on 100 real cases.",
+      "followUps": [
+        "What if the engine offers no schema?",
+        "Why can a strict format hurt reasoning?",
+        "How do you change the schema later?"
+      ],
+      "mistakes": [
+        "Cutting JSON out of the text with a regular expression.",
+        "Stopping at \"it parses\"."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2307.09702",
+        "https://arxiv.org/abs/2408.02442",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/decoding-strategies"
+      ],
+      "reported": [
+        {
+          "company": "Intuit",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-prompts-for-json-only-llm-responses"
+        }
+      ]
+    },
+    {
+      "id": "why-repetition",
+      "tier": "often",
+      "question": "Greedy decoding produces repetitive text. Why, and what can you do?",
+      "tests": "The feedback loop, and remedies with side effects.",
+      "answer": "**What happens:** \"I have been looking for you for a long time. I have been looking for you for a long time. I have...\"\n\n**Why:**\n1. **The model learned that texts repeat things.** If a phrase occurred once, it becomes more likely. This is often right.\n2. **Greedy uses this without mercy.** The phrase is now the best choice, is written, and becomes even more likely.\n3. **There is no way out,** because the second-best token never gets a chance.\n4. **Likely text is dull anyway.** People choose surprising words again and again. A small test: average surprise 1.1 for greedy and 3.5 for a novel.\n\n**Beam search does not help.** It finds text that is even more likely, and often repeats more.\n\n**Remedies:**\n\n| | Side effect |\n|---|---|\n| Sampling with top-p or min-p | Not reproducible word for word |\n| Repetition penalty on the scores | Also punishes names, \"the\" and code |\n| Penalty by frequency | Grows with each use; gentler at first |\n| Forbid repeated groups of n tokens | Breaks tables, lists, quotations |\n| Stop when a loop is detected | Only limits the damage |\n\n**What I would do:** sampling first. If the task needs greedy, then a light penalty and a loop detector.\n\n**Look at the cause as well:** loops are more frequent in small models, base models, strongly quantised models, and with a wrong chat template or a missing end token. If a *good* model suddenly loops, I check these before I touch the settings.",
+      "followUps": [
+        "Does a repetition penalty hurt code?",
+        "How would you detect a loop during generation?",
+        "Why do larger models loop less?"
+      ],
+      "mistakes": [
+        "Raising the temperature to 2.",
+        "Recommending beam search against repetition."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1904.09751",
+        "https://arxiv.org/abs/1908.04319",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/decoding-strategies"
+      ],
+      "reported": []
+    },
+    {
+      "id": "choose-settings",
+      "tier": "often",
+      "question": "How would you set the decoding parameters for four features: invoice extraction, a support chat, a slogan generator and code completion?",
+      "tests": "Settings from the needs of the task.",
+      "answer": "**I ask two things:** is there one right answer? And what does an error cost?\n\n| Feature | Settings | Reason |\n|---|---|---|\n| **Invoice extraction** | Temperature 0, JSON schema | One right answer; read by a program |\n| **Support chat** | 0.3 to 0.7, top-p 0.9 | Natural, but no adventures |\n| **Slogans** | 0.9 to 1.1, min-p or top-p 0.95, ten drafts | Variety is the goal; a person chooses |\n| **Code completion** | 0 to 0.2, stop tokens, short limit | Must compile; fast |\n\n**For slogans,** variety also comes from the prompt: \"ten slogans, each with a different idea\" works better than ten separate calls with the same words.\n\n**For code,** I would also draw several versions with a higher temperature if I can run tests: write ten, keep the one that passes.\n\n**How I tune:**\n1. Start with the defaults from the model's configuration. Its makers tested them.\n2. Change *one* value at a time, usually the temperature.\n3. Test on 50 to 100 real cases, each several times. With chance involved, one run says little.\n4. Watch the right number: correct fields, solved requests, chosen slogans, accepted completions.\n\n**Do not forget** the length limit, stop signs and a fixed version of the model. They matter more in practice than the third decimal of top-p.\n\n**If the API does not allow these settings,** I steer with the prompt and with schemas.",
+      "followUps": [
+        "How often would you repeat each test?",
+        "What changes for a reasoning model?",
+        "Should users be able to change the temperature?"
+      ],
+      "mistakes": [
+        "The same settings for everything.",
+        "Judging by a single example."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1904.09751",
+        "https://arxiv.org/abs/2408.02442",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/decoding-strategies"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "constrained-decoding-design",
+      "tier": "senior",
+      "question": "How does constrained decoding work inside? Design it for JSON schemas in a serving engine, and name the difficulties.",
+      "tests": "Automaton, tokens against characters, speed.",
+      "answer": "**The idea:** before each choice, all tokens that would break the grammar get the score minus infinity.\n\n**The steps:**\n1. Translate the schema into a **state machine**. Nested objects need a *stack* as well, because a simple state machine cannot count brackets.\n2. Keep the current state for each request.\n3. Calculate the **mask** of allowed tokens for this state.\n4. Add it to the scores, choose, move on to the next state.\n\n**Difficulty 1: tokens are not characters.** One token can contain `\", \"`, that is, the end of a value, a comma and the beginning of a key. So for each token, all its characters must be followed through the machine.\n\n**Difficulty 2: speed.** 128,000 tokens × each step × each request is too slow. Solutions:\n- prepare the masks per state in advance, and store them per schema,\n- arrange the vocabulary as a tree, so that common beginnings are checked once,\n- separate tokens that depend only on the state from the few that also need the stack,\n- calculate the mask on the CPU while the GPU works on the scores.\n\n**Difficulty 3: quality.** The mask changes the distribution. If the model wants to write `Sure, here is`, it is forced onto a path it finds unlikely. So the prompt should *also* describe the format. And a model should be allowed to think before the forced part begins.\n\n**Difficulty 4: tokenisation.** `{\"a\"` can be split in several ways. The mask may allow a split that the model has rarely seen.\n\n**Good side effect:** if only one continuation is allowed, for example a key's name, it can be written without asking the model.\n\n**In the engine:** requests with and without a grammar share a batch, each with its own mask. Compiling a new schema must not block the others. Limit the size of schemas.\n\n**Tests:** random schemas, output always valid; time per token with and without; quality on a real task.",
+      "followUps": [
+        "Which schemas are a state machine not enough for?",
+        "How does this work with speculative decoding?",
+        "What happens at the token limit?"
+      ],
+      "mistakes": [
+        "Checking only the first character of a token.",
+        "Believing that a valid form means a right answer."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2307.09702",
+        "https://arxiv.org/abs/2411.15100",
+        "https://arxiv.org/abs/2408.02442",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/decoding-strategies"
+      ],
+      "reported": [
+        {
+          "company": "UiPath",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/reliable-llm-tool-calling-format-control-failure-recovery-and-runaway-loops"
+        }
+      ]
+    },
+    {
+      "id": "schema-drift-pipeline",
+      "tier": "senior",
+      "question": "In a pipeline, each LLM step reads the JSON of the step before, and sometimes the format drifts. Design validation and retries.",
+      "tests": "Checks at the borders, cheap repairs, a time budget.",
+      "answer": "**Goal: an error is found where it is made,** not three steps later.\n\n**1. A contract at each border.** Every step has a versioned schema for input and output. After each step:\n- was the answer complete, or cut off?\n- does it match the schema?\n- is the content possible? Sums, dates, references that exist.\n\n**2. Prevent before repairing.** Structured output makes most format errors impossible. What remains are cut-off answers, refusals, and wrong content.\n\n**3. Repair in order of price:**\n\n| Step | Example | Cost |\n|---|---|---|\n| Code | `\"5\"` to `5`, unknown fields removed, old name of a field | None |\n| Ask again for the *broken part only* | \"Field `date` is missing. Return only this field.\" | Few tokens |\n| Repeat the step with the error message | | One call |\n| Stronger model | | Expensive |\n| Put aside for a person | | Slow, but safe |\n\n**No silent repair of content.** Changing a format is fine. Guessing a missing amount is not.\n\n**4. A time budget for the whole request.** Each step gets the *remaining* time. Before a retry I ask: does it still fit? At most two retries per step, and a limit for the whole pipeline. Retries at several levels multiply: three levels with three attempts each are up to 27 calls.\n\n**5. Save intermediate results** under a key from input, prompt version and model version. A retry in step 4 then does not repeat steps 1 to 3.\n\n**6. Isolate errors.** One bad document must not stop the batch. If a step fails unusually often, stop sending it work and raise an alarm.\n\n**7. Watch it:** valid answers per step, repairs per kind, cost of the repairs. A slow rise is the drift itself, for example after an update of the model. Fix the model's version, and run a test set before each change.",
+      "followUps": [
+        "How do you change a schema while the pipeline is running?",
+        "Which errors should never be repeated?",
+        "How do you test the repair path?"
+      ],
+      "mistakes": [
+        "Repeating the whole pipeline after each error.",
+        "Unlimited retries."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2307.09702",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/decoding-strategies"
+      ],
+      "reported": [
+        {
+          "company": "Uber",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/validation-and-retry-design-for-schema-drift-in-a-multi-step-llm-json-pipeline"
+        }
+      ]
+    },
+    {
+      "id": "sharded-lm-head",
+      "tier": "senior",
+      "question": "The output layer of a model is split over several GPUs. How do you do top-k and full sampling without collecting all scores?",
+      "tests": "Distributed top-k, softmax and sampling.",
+      "answer": "**Two ways to split the matrix [hidden H, vocabulary V]:**\n\n| Split by | Each GPU has | Needed afterwards |\n|---|---|---|\n| **Vocabulary** | *Finished* scores for its part of the tokens | Combine the parts |\n| **Hidden size** | *Partial sums* for all tokens | Add up all V numbers, much traffic |\n\nFor decoding, I would split by vocabulary.\n\n**Exact top-k:** each GPU sends only its own k best, with their token numbers. One of them picks the k best from these. This is *exact*: a token among the k best overall is also among the k best on its own GPU. Traffic: number of GPUs × k instead of V.\n\n**Top-p** is harder, because it needs true probabilities, and so the sum over *all* tokens:\n1. Each GPU calculates the logarithm of the sum of exp(z / T) for its part. One number per GPU is exchanged, and everyone knows the total.\n2. Each GPU sends its best m candidates with probabilities.\n3. If these reach the limit p, done. If not, ask for more. With a flat distribution, this can be many.\n\n**Drawing from the full distribution,** without any limit, in two steps:\n1. Draw a GPU, with the chance of its share of the total sum.\n2. This GPU draws a token from its own part.\n\nThis is exact too. An alternative is the Gumbel trick: each GPU adds random noise to its scores and reports its maximum. The largest one wins.\n\n**What must not happen:** replacing full sampling by \"top-k of the parts\" without saying so. That is a different distribution.\n\n**Practical points:** the same random state on all GPUs or a clear owner, equal results for ties, and the same temperature everywhere *before* the sums.\n\n**Is it worth it?** For one token, 128,000 numbers are half a megabyte. With large batches and many steps per second, it adds up. I would measure first.",
+      "followUps": [
+        "Prove that the top-k is exact.",
+        "How does the Gumbel trick work?",
+        "What changes in training?"
+      ],
+      "mistakes": [
+        "Using softmax on each part separately.",
+        "Collecting all scores on one GPU by default."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1904.09751",
+        "https://arxiv.org/abs/1909.08053",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/decoding-strategies"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/shard-an-lm-head-and-combine-distributed-logits"
+        }
+      ]
+    }
+  ]
+}

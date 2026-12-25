@@ -3,10 +3,165 @@ title: "Decoding strategies"
 description: "Explain how a model picks the next token and how sampling settings change output."
 id: "10-decoding-strategies"
 number: "10.1"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 22
 difficulty: intermediate
 topics: ["Greedy and beam search","Temperature, top-k and top-p","Structured decoding","Choosing settings for a task"]
 ---
+
+A language model never says a word. It gives a score to every token it knows, and then *someone has to choose*. This choice is called **decoding**. It decides whether the same model sounds boring, brilliant or broken. Cohere and Mistral ask candidates to program top-p, Microsoft and Meta ask for beam search. By the end of this lesson you will be able to:
+
+- explain greedy, beam search, temperature, top-k, top-p and min-p, and write each in a few lines,
+- force a model to produce valid JSON,
+- choose settings for a task, and say why.
+
+## Greedy and beam search
+
+**Greedy decoding** always takes the most likely token. It is simple, and it always gives the same answer (almost: see the common mistakes). But it has two problems.
+
+**Problem 1: it cannot plan.** The best first word may lead into a dead end.
+
+**Beam search** repairs this. It keeps the best few beginnings, for example four, continues all of them, and again keeps the best four. The number is called the **beam width**. To compare beginnings, we add the logarithms of the probabilities.
+
+From the notebook, 12 tokens after "The old lighthouse keeper opened the door and":
+
+| Beam width | Log probability | Text |
+|---|---|---|
+| 1 (greedy) | −26.8 | looked at the lamp. "I have been looking |
+| 4 | **−13.8** | entered. "What is it?" |
+
+Closer to zero is better. The text with width 4 is about 400,000 times more likely.
+
+But wider is not always better:
+
+<VideoEmbed id="UbGUiOcDB1g" title="Why wide beams give short answers" credit="DataMListic" start={157} end={215} />
+
+Every further token makes the total smaller. So short texts win, and we must correct for the length.
+
+**Problem 2: likely text is not good text.** For an open task, both methods get stuck:
+
+> I have been looking for you for a long time. I have been looking for you for a long time. I have been...
+
+People do not write like this. We can measure it. **Surprise** says how unlikely the model finds each token on average:
+
+| Text | Repeated pieces | Surprise |
+|---|---|---|
+| Greedy | 39% | 1.1 |
+| A novel, written by a person | 0% | **3.5** |
+| Drawn by chance, no limits | 0% | 3.7 |
+
+**People often choose a word that is *not* the most likely one.** So a good text needs some chance.
+
+**Where beam search still fits:** the output is nearly fixed by the input, as in translation or speech recognition. For chat and stories, it is a poor choice.
+
+## Temperature, top-k and top-p
+
+**Sampling** means drawing the next token by chance, according to its probability. The difficulty is the **long tail**. For "My favourite food is", the first 1,000 tokens cover only 86%. The other 48,000 are unlikely one by one, but together they come up in one of seven draws. And one strange word can derail the whole text.
+
+**Temperature** divides the scores before the softmax:
+
+- **Below 1:** likely tokens become even more likely. Safer text.
+- **Above 1:** the differences shrink. More colourful, but the tail grows too: at 1.5 it gets 44% of the draws, at 2.0 already 65%.
+- **Towards 0:** the same as greedy.
+
+**Limits** cut off the tail. The rest is scaled up again so that it adds up to 100%:
+
+| Rule | Keeps | Weak point |
+|---|---|---|
+| **Top-k** | The k best tokens | The same number, whether the model is sure or not |
+| **Top-p** (nucleus) | The best tokens until they add up to p | At high temperature it lets thousands in |
+| **Min-p** | Tokens with at least a share of the best one, such as 10% | Newer, and its benefit is disputed |
+
+<VideoEmbed id="o-_SZ_itxeA" title="Top-k and top-p" credit="AI Coffee Break with Letitia" start={298} end={398} />
+
+**Try it.** Switch between a sure and an open beginning, and watch how many tokens remain:
+
+<NextToken />
+
+Top-p keeps 3 tokens after "Once upon a", but 1,551 after "My favourite food is". Top-k always keeps 40. That is the difference in one picture.
+
+**The order matters.** Most programs apply the temperature first and the limit afterwards. So a high temperature with top-p = 0.9 lets much more through than you might expect: 16,792 tokens at temperature 2.
+
+**Penalties** make tokens less likely that have already occurred. They help against loops. But if they are too strong, the model avoids words that it needs, such as names or variables in code.
+
+## Structured decoding
+
+Often a program reads the answer, not a person. Then "almost valid JSON" is worthless. You can ask politely, or you can **forbid everything else**:
+
+1. A grammar or a JSON schema says which characters may come next.
+2. All tokens that would break it get the score minus infinity.
+3. The model chooses among the rest.
+
+This is called **constrained** or **structured decoding**. For speed, the allowed tokens for each state are often calculated in advance.
+
+<VideoEmbed id="xpvFinvqRCA" title="A state machine decides which tokens are allowed" credit="Efficient NLP" start={366} end={458} />
+
+**Valid does not mean right.** In the notebook, a small model sorts 12 reviews:
+
+| | Valid JSON | Right topic |
+|---|---|---|
+| Asked politely | 11 of 12 | 8 of 12 |
+| Forced | **12 of 12** | 8 of 12 |
+
+The form is now guaranteed. The content is as good or bad as before.
+
+**What to watch out for:**
+
+- **Leave a way out.** If a field is required but the text says nothing about it, the model must invent something. Allow `null`.
+- **The answer can still be cut off** when the token limit is reached. Check the reason why it stopped.
+- **Thinking first.** One study found that strict formats made models worse at reasoning tasks. Let the model think freely first, and force only the final answer.
+- **Order the fields** so that the reason comes before the verdict.
+
+## Choosing settings for a task
+
+First ask: **is there one right answer?** The notebook asks a small model for 30 capitals:
+
+| Temperature | Right |
+|---|---|
+| Best token | **100%** |
+| 1.0 | 94% |
+| 1.5 | 61% |
+| 2.0 | 15% |
+
+The model *knows* them all. Chance takes the answers away. For a list of ideas, it is the other way round: without chance, you get the same idea every time.
+
+| Task | Start with |
+|---|---|
+| Extract, classify, SQL | Temperature 0, structured output |
+| Code, answers from documents | 0 to 0.3 |
+| Chat | 0.6 to 0.8 with top-p 0.9 to 0.95 |
+| Stories, ideas | 0.8 to 1.1 with top-p or min-p |
+| Several attempts and a vote (lesson 9.3) | 0.6 to 1, otherwise all attempts are the same |
+| Translation, speech | Beam search with width 4 or 5 |
+
+- **Change one setting at a time.** Temperature and top-p together are hard to judge.
+- **Look at the model's own defaults.** They are in its `generation_config.json`. Llama 3.1 uses 0.6 and top-p 0.9, for example.
+- **Some models take these decisions away from you.** The Claude API, for example, has [removed temperature, top-p and top-k](https://platform.claude.com/docs/en/about-claude/model-deprecations) for its newer models and answers with an error. There, you steer with the prompt.
+
+## Notebook
+
+It takes about 5 minutes on a CPU and downloads two small models (1.3 GB):
+
+- Temperature, top-k, top-p and min-p by hand, checked against a library.
+- Eight methods compared by repetition and surprise, next to a novel.
+- Beam search in ten lines.
+- What chance does to questions with one right answer.
+- A decoder that can only write valid JSON.
+
+<OpenInColab notebook="notebooks/inference-serving/decoding-strategies.ipynb" />
+
+### Common mistakes
+
+- Believing that temperature 0 gives exactly the same text every time. On a server, requests are calculated in groups, tiny rounding differences appear, and one different token changes everything after it.
+- Saying that a low temperature makes a model more truthful. It makes it more *consistent*, also in its mistakes.
+- Using beam search for chat.
+- Comparing beams of different length without a correction.
+- Cutting off the token that crosses the limit in top-p. It must stay, otherwise nothing may be left.
+- Parsing JSON without checking whether the answer was cut off.
+- Trusting the content because the form is valid.
+
+## Interview questions
+
+<InterviewQA lesson="10-decoding-strategies" />

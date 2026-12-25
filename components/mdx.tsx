@@ -68,6 +68,8 @@ import { GrpoGroup } from '@/components/lesson/GrpoGroup';
 import { ToolChooser } from '@/components/lesson/ToolChooser';
 import { LoraCalculator } from '@/components/lesson/LoraCalculator';
 import { SoftLabels } from '@/components/lesson/SoftLabels';
+import { NextToken } from '@/components/lesson/NextToken';
+import { CacheCalculator } from '@/components/lesson/CacheCalculator';
 import { NerScorer } from '@/components/lesson/NerScorer';
 import type { MDXComponents } from 'mdx/types';
 
@@ -143,6 +145,8 @@ export function getMDXComponents(components?: MDXComponents) {
     ToolChooser,
     LoraCalculator,
     SoftLabels,
+    NextToken,
+    CacheCalculator,
     NerScorer,
     ...components,
   } satisfies MDXComponents;
