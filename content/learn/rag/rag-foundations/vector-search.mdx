@@ -3,10 +3,192 @@ title: "Vector search and vector databases"
 description: "Explain ANN algorithms and choose a vector database."
 id: "12-vector-search"
 number: "12.5"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 11
+minutes: 24
 difficulty: intermediate
 topics: ["HNSW, IVF and PQ","pgvector, Qdrant, Milvus and others","Metadata filtering","Recall vs speed trade-off"]
 ---
+
+A shop adds a filter to its new search: "only articles in stock". In the test, everything works. In production, some customers see an *empty page*, although hundreds of matching articles are in stock. No error, no warning. The search took the 10 nearest articles first and filtered them afterwards. None of the 10 was in stock. **A fast vector search takes shortcuts, and you must know which ones.**
+
+This is a favourite topic in interviews. ByteDance goes deep into how vector search works for large collections. OpenAI wants an index for 10 million documents, with numbers, and Microsoft asks you to make a slow semantic search fast. By the end of this lesson you will be able to:
+
+- explain HNSW, IVF and PQ with a drawing,
+- choose between accuracy, speed and memory on purpose,
+- avoid the filter trap,
+- choose a database, and say when you need none.
+
+## HNSW, IVF and PQ
+
+Each text is a [vector](/learn/rag/rag-foundations/embedding-models). For a question, we want the vectors that are nearest to it. The simple way is **exact search**: compare the question with every vector. It is always right.
+
+In our notebook, this takes 9 milliseconds for 120,000 vectors on one processor core. For 10 million, it would be almost a second. For **every** question.
+
+So large systems use **approximate search**: they look at only a small part, and accept that they sometimes miss a neighbour. There are two main ideas.
+
+**Try both.** The cross is the question. Watch how few points are compared, and when a neighbour is missed:
+
+<VectorMap />
+
+**Idea one: cells (IVF, inverted file).** Before the first question, divide all vectors into groups with [k-means](/learn/classical-ml/unsupervised-recsys-timeseries/clustering). For a question, look only into the nearest groups. The knob is called `nprobe`: how many groups to look into.
+
+<VideoEmbed id="Fq73E8DQprc" title="Why one cell is not enough" credit="Hello Interview" start={589} end={649} />
+
+**Idea two: a graph (HNSW).** Connect each vector with its neighbours, like people who know each other. To search, start somewhere and always walk to the neighbour that is nearer to the question.
+
+HNSW (*hierarchical navigable small world*) adds several floors. At the top, there are few points with long connections, like motorways. At the bottom are all points with short ones, like streets. You start on the motorway, and leave it when you are close.
+
+<VideoEmbed id="8WCfA7ZGA8w" title="From the motorway to the street" credit="VisualStack" start={101} end={149} />
+
+It has three settings:
+
+| Setting | Means | More of it |
+|---|---|---|
+| `M` | Links per point | Better, more memory |
+| `ef_construction` | Care while building | Better, slower to build |
+| `ef_search` | Points to remember on the way | Better, slower search |
+
+You can change `ef_search` for each question. The other two are fixed when you build.
+
+**Idea three: smaller vectors (PQ, product quantisation).** This does not save comparisons, but memory. Cut each vector into small pieces. For each piece, store only the number of the most similar *typical* piece, from a list of 256. That is one byte per piece.
+
+In our notebook, 184 MB become 6 MB. The distances are now rough: only 67% of the right neighbours are found. But if you take the 200 best candidates and sort them with the full vectors, it is 99.9%.
+
+**Remember this pattern:** first a rough list from a small, fast index, then sort precisely. You will meet it again with [rerankers](/learn/rag/advanced-retrieval/rerankers).
+
+| | Exact | IVF | HNSW |
+|---|---|---|---|
+| Right neighbours | All | Many | Most |
+| Speed | Slow | Fast | Very fast |
+| Memory | Vectors | Vectors | Vectors + links |
+| Build | Nothing | Quick | Slow |
+| New vectors | Simple | Simple, but cells age | Possible, costs time |
+| Deleting | Simple | Simple | Only marked at first |
+
+## pgvector, Qdrant, Milvus and others
+
+An index finds numbers. A **vector database** adds what a product needs: storing texts and details, filters, updates, access rights, copies for safety.
+
+| You have | Look at first |
+|---|---|
+| Up to some 10,000 vectors | A table in memory, exact search |
+| PostgreSQL already | pgvector |
+| Elasticsearch or OpenSearch already | Its own vector search |
+| Millions, many filters, own servers | Qdrant, Weaviate |
+| Hundreds of millions and more | Milvus, Vespa |
+| A file inside your app | LanceDB, sqlite-vec, Chroma |
+| Nobody to operate it | A managed service |
+
+This is a starting point, not a ranking. The tools become more similar every year.
+
+<VideoEmbed id="Fq73E8DQprc" title="Start with the database that you already have" credit="Hello Interview" start={1081} end={1123} />
+
+**Why is "the one you have" often right?** Your texts, rights and customers are already there. With pgvector, one query can do everything:
+
+```sql
+SELECT title, text
+FROM passages
+WHERE customer_id = 42 AND in_stock
+ORDER BY embedding <=> $1
+LIMIT 10;
+```
+
+There is no second system that can fall out of step. `<=>` is the cosine distance.
+
+Two details that surprise people: a pgvector index on normal vectors allows at most 2,000 numbers per vector (4,000 with half precision). And without an index, the query is *exact*. That is good for small tables, and slow for large ones.
+
+**What should you compare?** Not only speed. How well do filters work? How long does a change take until it can be found? How do you make a backup? What happens during a rebuild? Test with *your* vectors and *your* filters.
+
+And keep your texts in a normal database, too. **The vector index is a copy that you can always build again.**
+
+## Metadata filtering
+
+Almost every real search has a filter: only this customer, only valid documents, only what Ana may see. There are three ways:
+
+- **Before:** first find the allowed ones, then search exactly among them.
+- **After:** first take the nearest, then throw away the forbidden ones.
+- **During:** walk through the graph, but collect only allowed ones.
+
+<VideoEmbed id="VJVHU47IAik" title="Why filtering afterwards loses results" credit="Qdrant Vector Search" start={59} end={99} />
+
+Our measurement with 120,000 news texts. We want 10 results:
+
+| Allowed | After, from 100 | During | Before |
+|---|---|---|---|
+| Random 10% | 9.0 results | 10 | 10 |
+| Random 1% | **1.1 results** | 10 | 10 |
+| Right ones at 1% | 11% | 78% | 100% |
+
+With a rare filter, "after" gives an almost empty page. "Before" is exact, and with few allowed vectors it is even the fastest.
+
+**The surprise:** we also allowed only *sports*. That is a quarter of all texts, so it should be easy. But "during" found only **53%** of the right ones. Our questions were mostly about other topics. So the graph walked to a region where almost everything was forbidden. **What counts is not only how many are allowed, but also where they lie.**
+
+Good databases decide by themselves: few allowed, then exact; many, then the graph. Some add extra links per value of a field. So tell the database which fields you filter by (create an index for them), and test with real filters.
+
+For customers who must never see each other's data, separate the data itself: a partition or a collection per customer. This is safer, and usually faster.
+
+**Access rights belong in the search,** not into the prompt. More about this in [Module 14](/learn/rag/enterprise-rag/access-control).
+
+## Recall vs speed trade-off
+
+**Recall** means here: how many of the true 10 nearest did the fast search find? You measure it by comparing with exact search, for example for 300 real questions.
+
+| Index | Setting | Recall | Time |
+|---|---|---|---|
+| Exact | – | 100% | 8.8 ms |
+| IVF, 350 cells | 4 cells | 82% | 0.16 ms |
+| | 16 cells | 94% | 0.52 ms |
+| | 64 cells | 99% | 1.98 ms |
+| HNSW | ef 10 | 77% | 0.04 ms |
+| | ef 50 | 91% | 0.10 ms |
+| | ef 200 | 97% | 0.35 ms |
+
+(120,000 vectors with 384 numbers, one processor core.) Both have a knob that exchanges time for accuracy. The last few percent are always the most expensive.
+
+**How much recall do you need?** Ask for the *whole* system. The language model alone takes a second or more. Then the difference between 0.1 and 0.4 ms does not matter, and 97% is the better choice. In a shop with 10,000 searches per second, it looks different.
+
+And do not confuse two things: this recall says how well the index imitates exact search. Whether the *right document* is among them is a different question. A perfect index with a weak embedding model still finds the wrong things.
+
+**Memory** often decides. A simple calculation for the vectors: *number of vectors × numbers per vector × 4 bytes*.
+
+| Vectors with 1,024 numbers | Full | 1 byte each | PQ, 128 bytes |
+|---|---|---|---|
+| 1 million | 4 GB | 1 GB | 0.1 GB |
+| 10 million | 41 GB | 10 GB | 1.3 GB |
+| 100 million | 410 GB | 102 GB | 13 GB |
+
+The links of the graph add only a little: about 130 bytes per vector with `M = 16`.
+
+**In daily work, three things go wrong slowly:**
+
+- **Deletions.** In a graph, deleted points are often only marked. After many deletions, the search gets slower and less accurate. Rebuild from time to time.
+- **Growth.** Settings that were good for 1 million vectors are not good for 10 million. Measure recall regularly.
+- **Building.** A large graph takes hours. Build the new one beside the old one, then switch.
+
+## Notebook
+
+With a free GPU in Colab, it takes about 4 minutes:
+
+- Turn 120,000 real news texts into vectors.
+- Build cells and a graph yourself, in a few lines.
+- Compare IVF, HNSW and PQ in the library FAISS.
+- See what filters do to a fast index.
+- Calculate the memory for your own project.
+
+<OpenInColab notebook="notebooks/rag-foundations/vector-search.ipynb" />
+
+### Common mistakes
+
+- Buying a vector database for 5,000 texts.
+- Filtering after the search.
+- Never measuring the recall of the index.
+- Testing filters only with random data.
+- Using another distance than the one the embedding model needs.
+- Keeping the only copy of the texts in the vector database.
+- Comparing databases by the numbers on their own websites.
+
+## Interview questions
+
+<InterviewQA lesson="12-vector-search" />

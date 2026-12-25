@@ -81,6 +81,8 @@ import { ToolReplay } from '@/components/lesson/ToolReplay';
 import { ContextWays } from '@/components/lesson/ContextWays';
 import { ChunkExplorer } from '@/components/lesson/ChunkExplorer';
 import { EmbeddingPicker } from '@/components/lesson/EmbeddingPicker';
+import { SourceChecker } from '@/components/lesson/SourceChecker';
+import { VectorMap } from '@/components/lesson/VectorMap';
 import { CachePlanner } from '@/components/lesson/CachePlanner';
 import { ParseCompare } from '@/components/lesson/ParseCompare';
 import { RagTrace } from '@/components/lesson/RagTrace';
@@ -172,6 +174,8 @@ export function getMDXComponents(components?: MDXComponents) {
     ContextWays,
     ChunkExplorer,
     EmbeddingPicker,
+    SourceChecker,
+    VectorMap,
     CachePlanner,
     ParseCompare,
     RagTrace,

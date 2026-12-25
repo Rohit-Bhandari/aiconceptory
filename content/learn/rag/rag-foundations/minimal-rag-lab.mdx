@@ -3,10 +3,155 @@ title: "Lab: minimal RAG from scratch"
 description: "Build a working RAG system without any framework."
 id: "12-minimal-rag-lab"
 number: "12.6"
-status: planned
+status: published
 hot: false
 lab: true
-minutes: 20
+minutes: 25
 difficulty: intermediate
 topics: ["Chunk and embed a small corpus","Retrieve top results with a simple index","Prompt the model with retrieved text","Check answers against sources"]
 ---
+
+Some interviews go like this: "Here is a folder with documents and a key for a language model. Build something that answers questions about them. You have an hour." Meta, Mistral AI and Harvey have all asked for something like this. No framework does the thinking for you there. And most candidates lose points not in the code, but *after* it: they never test whether the answers are right.
+
+In this lab, you build a complete small RAG system. It answers questions **about this course**. The documents are 16 of our lessons, about 23,000 words. By the end you will be able to:
+
+- write every part yourself, and explain each line,
+- test the system with questions and see which part fails,
+- improve one thing, and prove that it helped,
+- check answers against their sources, and know what such a check cannot see.
+
+**The plan,** which you know from lesson [12.1](/learn/rag/rag-foundations/why-rag):
+
+<VideoEmbed id="f9uAG3AQGWM" title="What happens when somebody asks a question" credit="Tech With Tim" start={122} end={162} />
+
+## Chunk and embed a small corpus
+
+*Corpus* is just the word for a collection of texts.
+
+**1. Load and clean.** The lessons contain signs for bold text, links and videos. A few rules remove them. Then *look at the result*. When we built this lab, our first version had left half of the bold signs in the text. Nothing had warned us.
+
+**2. Cut.** At headings, then at paragraphs, at most 1,200 letters. The title of the lesson and the heading stand in front of every chunk:
+
+```text
+Lesson 12.2: Ingesting and parsing documents > Tables and layout
+Never cut a table in the middle without repeating its header. ...
+```
+
+This gives 160 chunks.
+
+**3. Embed.** A small free model turns each chunk into 384 numbers. The result is a table with 160 rows. *This table is our vector database.*
+
+```python
+index = embed([f"{c['title']}\n{c['text']}" for c in chunks])
+```
+
+## Retrieve top results with a simple index
+
+The search has two lines. Turn the question into a vector, multiply it with the table, and take the highest values:
+
+```python
+def search(question, index, k):
+    vector = embed([question], prefix="Represent this ...: ")
+    return (vector @ index.T)[0].topk(k).indices.tolist()
+```
+
+The multiplication compares the question with *all* chunks. For 160 or 10,000 rows, this is fast enough. The faster methods from the [last lesson](/learn/rag/rag-foundations/vector-search) are needed much later than most people think.
+
+One line is easy to forget: this model wants a short sentence in front of *questions*, but not in front of documents.
+
+## Prompt the model with retrieved text
+
+The prompt has three parts: a rule, the passages with numbers, and the question.
+
+```text
+Answer the question about our course. Use only the numbered
+passages. If the passages do not contain the answer, say only:
+I don't know.
+
+[1] Lesson 12.4: Embedding models > Lab: compare two ...
+...
+Question: How many seconds did the training of the smallest
+embedding model take?
+```
+
+The answer: "Approximately 26 seconds." It works, after about 60 lines of code!
+
+**This is the moment where many projects stop.** One good answer proves nothing. So we write a test: 19 questions that the lessons answer, and 6 that they do not ("What is the capital of Australia?"). For each question we note what must be in the answer, *and* a piece of text that only the right passage contains. So we can count two things separately:
+
+| | Passage found | Answer right | Honest "I don't know" |
+|---|---|---|---|
+| First version | 14 of 19 | 12 of 19 | 6 of 6 |
+| Smaller chunks | **16 of 19** | **14 of 19** | 6 of 6 |
+
+**Read the failures before you change anything.** In the first version, five of the seven failures said "passage *not found*". So a better prompt would not have helped. We made the chunks smaller, at most 800 letters. Only this one thing. That is why we know what caused the change.
+
+*Two honest limits:* with 19 questions, a difference of two can be luck. And we wrote the questions while looking at the texts, so they use similar words. Real users ask differently.
+
+## Check answers against sources
+
+An answer without a source is only a claim. The usual way is to ask the model: "Write the number of the passage after each sentence." Good models do this well, but they also make mistakes:
+
+<VideoEmbed id="-wGzSnhQKPM" title="Right answer, but the quote is not in the text" credit="Trelis Research" start={218} end={262} />
+
+Our small model did not write a single number, although we asked. So **our program finds the source itself.** For each passage it asks two simple questions:
+
+1. Does every *number* of the answer occur in the passage?
+2. Do at least 60% of the important *words* occur there?
+
+Try it with real answers. Change a number, and see what happens:
+
+<SourceChecker />
+
+How good is this check?
+
+| Case | Result |
+|---|---|
+| Right answers | 13 of 14 "supported" |
+| We changed the number | Noticed 11 of 11 |
+| Real number, wrong question | **Not noticed, 2 of 2** |
+
+The last row is important. We asked how many manual questions were right with only the text. Right is 7. The model said 72. This number *does* stand in the passage, but it answers another question. A program that compares numbers cannot see this. For such cases, you need a second language model as a judge, or a person.
+
+**A simple check is still worth it.** It costs almost nothing, and catches the worst kind: numbers that were invented. Show the user the verdict and a link to the source. Our finished function does this:
+
+```text
+Question: What does a prompt cache compare?
+Answer:   A prompt cache compares how many times a prompt has
+          been used since the last deletion.
+Source:   Lesson 11.5 > Prompt caching savings
+          (UNSURE: only part of the words)
+```
+
+This answer is *wrong*. But the user sees a warning, and the link leads to the right place.
+
+**What would you do next?** The failures say it: three passages are still not found. A keyword search in addition, and a second sorting step, are the usual next steps. This is Module 13. Access rights, updates and monitoring come in Module 14.
+
+**If you build this in an interview:**
+
+1. Say your plan in one minute: load, cut, embed, search, ask, *test*.
+2. Make the simplest version work from end to end first.
+3. Write five test questions, one of them without an answer.
+4. Show one failure, and explain which part caused it.
+5. Name what you left out: rights, updates, hidden instructions in documents.
+
+The key for the model belongs in an environment variable, never in the code.
+
+## Notebook
+
+With a free GPU in Colab, it takes about 2 minutes, plus the download of the models (3 GB). At the end, you put in your own texts.
+
+<OpenInColab notebook="notebooks/rag-foundations/minimal-rag-lab.ipynb" />
+
+### Common mistakes
+
+- Starting with a framework and a database, before one question works.
+- Testing with a single question.
+- Forgetting questions without an answer.
+- Changing three things at once.
+- Blaming the model when the passage was never found.
+- Trusting sources that nobody has checked.
+- Writing the key into the code.
+
+## Interview questions
+
+<InterviewQA lesson="12-minimal-rag-lab" />

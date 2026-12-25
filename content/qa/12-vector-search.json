@@ -1,0 +1,343 @@
+{
+  "lesson": "12-vector-search",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "exact-or-approximate",
+      "tier": "must",
+      "question": "What is the difference between exact and approximate nearest neighbour search? When is exact search enough?",
+      "tests": "Cost model, what is given up, honest limits, filters.",
+      "answer": "**Exact search compares the question with every vector and is always right. Approximate search looks at a small part and misses a neighbour now and then. I start with exact, and change only when a calculation or a measurement tells me to.**\n\n**The calculation for exact search:** number of vectors × numbers per vector = multiplications per question.\n\n| Vectors, 384 numbers | One core, roughly |\n|---|---|\n| 10,000 | under 1 ms |\n| 120,000 | 9 ms (measured) |\n| 10 million | 0.7 s |\n\nIt can be spread over several cores or a graphics card. So \"too slow\" depends on how many questions arrive at once, not only on the size.\n\n**Exact is enough when:**\n- there are up to some 100,000 vectors, and few questions per second,\n- a *filter* leaves only a few thousand, for example one customer,\n- it is a nightly job, where nobody waits,\n- you need the truth to check a fast index.\n\n**What approximate search costs:**\n- *Accuracy:* 90 to 99% of the true neighbours, depending on a setting.\n- *Memory:* links or cells in addition.\n- *Building time,* and care when data changes.\n- *Predictability:* with filters, it can miss much more than usual.\n\n**How I decide:** I measure recall@10 against exact search with 300 real questions, and the time at p95 under real load. Then I take the cheapest setting that reaches the goal.\n\n**A point that many forget:** missing the 9th neighbour rarely changes the final answer, because the embedding itself is only an approximation of meaning. But if the *first* neighbour is missing, that hurts. So I also look at \"is the best one found?\".",
+      "followUps": [
+        "How do you measure recall if exact search is too expensive?",
+        "What changes with a graphics card?",
+        "Why do classic search trees not help here?"
+      ],
+      "mistakes": [
+        "Using approximate search from the first day.",
+        "Naming no numbers.",
+        "Forgetting filters."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2401.08281",
+        "https://arxiv.org/abs/1603.09320",
+        "https://prachub.com/interview-questions/what-is-the-tradeoff-between-exact-nearest-neighbors-and-approximate-nearest-neighbor-search",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/vector-search"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/rag-retrieval-bi-encoders-vs-cross-encoders-similarity-metrics-and-ann-vector-search"
+        }
+      ]
+    },
+    {
+      "id": "hnsw-and-parameters",
+      "tier": "must",
+      "question": "Explain HNSW and its parameters. How much memory does the graph need for 2 million vectors?",
+      "tests": "Picture, search, three settings, calculation.",
+      "answer": "**HNSW is a graph with several floors. Each vector is connected with its neighbours. A search starts at the top, where there are few points and long connections, always walks to the point nearest to the question, and goes down floor by floor. On the ground floor, it searches carefully.**\n\n**Why floors?** With only one floor, the walk would need many small steps, or would get stuck. The upper floors are like motorways.\n\n**The search on the ground floor:** it remembers the best `ef_search` points seen so far, and always visits the best unvisited one. It stops when the next one is worse than all remembered ones.\n\n| Setting | Meaning | Typical | More means |\n|---|---|---|---|\n| `M` | Links per point | 16 to 32 | Better, more memory |\n| `ef_construction` | Care while building | 64 to 200 | Better, slower to build |\n| `ef_search` | Points remembered | 40 to 400 | Better, slower to search |\n\nOnly `ef_search` can be changed for each question. It must be at least as large as the number of results wanted.\n\n**The memory for 2 million vectors:** on the ground floor, each point has up to 2 × M links, with 4 bytes each. For M = 16, this is 128 bytes per vector, plus a little for the upper floors: about **0.26 GB**.\n\nThe vectors themselves are much larger: with 768 numbers of 4 bytes, 6.1 GB. Together about 6.4 GB. So the vectors decide, not the graph. For 128 numbers per vector, it would be different.\n\n**From my own measurement** (120,000 vectors, M = 16): `ef_search` 10, 50, 200 gave 77%, 91%, 97% recall in 0.04, 0.10 and 0.35 ms.\n\n**Weak points:** everything should be in memory, because the walk jumps around. Building is slow. Deleted points are often only marked. And strict filters disturb the walk.",
+      "followUps": [
+        "Why must the graph be in memory?",
+        "What happens if M is too small?",
+        "How do you delete a point?"
+      ],
+      "mistakes": [
+        "Reciting the names without the idea.",
+        "Forgetting the memory of the vectors themselves.",
+        "Mixing up the two ef settings."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1603.09320",
+        "https://github.com/pgvector/pgvector",
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/vector-search"
+      ],
+      "reported": []
+    },
+    {
+      "id": "compare-flat-ivf-pq-hnsw",
+      "tier": "must",
+      "question": "Compare flat, IVF, IVF-PQ and HNSW indexes. Which one do you choose for 50 thousand, 5 million and 500 million vectors?",
+      "tests": "One idea each, trade-offs, size decides, sort again.",
+      "answer": "**Flat compares everything. IVF looks into a few cells. HNSW walks along a graph. PQ makes the vectors small and can be combined with the others. The choice depends mostly on whether everything fits into memory.**\n\n| | Idea | Strong | Weak |\n|---|---|---|---|\n| Flat | Compare all | Exact, no settings | Slow when large |\n| IVF | Cells by k-means | Quick to build, little extra memory | Borders between cells |\n| HNSW | Graph with floors | Best speed for high recall | Memory, building time |\n| IVF-PQ | Cells + short codes | Very small | Rough, needs sorting again |\n\n**My choice,** with 768 numbers per vector:\n\n- **50,000** (0.15 GB): flat. A few milliseconds, exact, nothing to maintain.\n- **5 million** (15 GB): HNSW, on one machine. With one byte per number about 4 GB. If data changes in large daily deliveries, IVF is also good, because it is rebuilt quickly.\n- **500 million** (1.5 TB): the full vectors no longer fit. IVF-PQ or a graph with compressed vectors in memory, then the best 200 to 500 are sorted again with full vectors from a fast disk. Spread over several machines.\n\n**Why sorting again is so important:** in my test, PQ codes of 48 bytes alone found 67% of the true neighbours. With 200 candidates sorted again: 99.9%. At 3% of the memory.\n\n**What else plays a role:**\n- *Changes per second:* graphs are expensive to update.\n- *Filters:* with strict filters, exact search among the allowed ones often wins.\n- *Aging:* IVF cells and PQ codes are learned from data. If the data changes, they must be learned again.\n\n**And always measure** with my own vectors. Public benchmarks use data with a different structure.",
+      "followUps": [
+        "How many cells do you choose for IVF?",
+        "Why can PQ distances be computed so quickly?",
+        "What changes if the vectors lie on a disk?"
+      ],
+      "mistakes": [
+        "Calling HNSW the best for everything.",
+        "Using PQ without sorting again.",
+        "Ignoring how often data changes."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2401.08281",
+        "https://arxiv.org/abs/1603.09320",
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/vector-search"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/rag-retrieval-bi-encoders-vs-cross-encoders-similarity-metrics-and-ann-vector-search"
+        }
+      ]
+    },
+    {
+      "id": "filter-one-percent",
+      "tier": "must",
+      "question": "A user may see only 1% of all documents. How do you search quickly, without missing results and without showing forbidden ones?",
+      "tests": "Before, after, during; calculation; planner; safety.",
+      "answer": "**With 1% allowed, I filter first and then search exactly among the allowed ones. Filtering afterwards would give almost empty pages: of the 100 nearest, on average only one is allowed.**\n\n**The three ways:**\n\n| Way | With 1% allowed | Problem |\n|---|---|---|\n| After | From 100 hits, about 1 remains | Empty pages |\n| During the graph walk | Usually enough results | Misses good ones |\n| Before, then exact | Complete | Time grows with the allowed number |\n\n**Measured with 120,000 texts:** after, from 100: 1.1 results, 11% of the right ones. During: 10 results, 78%. Before: 100%, and with 1,200 vectors the fastest of all.\n\n**With 100 million documents,** 1% is a million. Exact search over a million takes about 150 ms on one core. Then I would:\n- spread it over several cores,\n- or use a separate index per customer or department, because rights are often grouped,\n- or let the database decide: few allowed, exact; many, graph.\n\n**An important trap:** what counts is not only *how many* are allowed, but *where they lie*. If the allowed ones are far away from the question, the graph search walks into a forbidden region. In my test with one allowed topic (25%), it found only 53%.\n\n**Safety:**\n- The filter comes from the login, on the server. Never from the question, never only as a sentence in the prompt.\n- Rights as groups at the document. The groups of the user are looked up for each question, so that a change works at once.\n- Just before showing, check the few hits once more against the original system.\n- Even \"there are 3 hidden results\" reveals something.\n\n**Test:** real users with few rights, compared with exact search. And one automatic test that a forbidden document *never* appears.",
+      "followUps": [
+        "What do you do if a user belongs to 5,000 groups?",
+        "How would you separate customers?",
+        "Why is a sentence in the prompt not enough?"
+      ],
+      "mistakes": [
+        "Filtering afterwards.",
+        "Testing only with administrators.",
+        "Trusting the average recall."
+      ],
+      "sources": [
+        "https://github.com/pgvector/pgvector",
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://arxiv.org/abs/2401.08281",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/vector-search"
+      ],
+      "reported": [
+        {
+          "company": "Glean",
+          "year": 2026,
+          "source": "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported"
+        }
+      ]
+    },
+    {
+      "id": "ivf-from-scratch",
+      "tier": "often",
+      "question": "Write a simple approximate vector search with NumPy: k-means cells, and a search that looks into only a few of them. Show the trade-off.",
+      "tests": "k-means, membership lists, probes, comparison with exact.",
+      "answer": "**First, k-means divides the vectors into cells. For each cell, I keep the list of its members. A search compares the question with the centres, takes the nearest cells, and compares only their members.**\n\n```python\nimport numpy as np\n\nclass CellIndex:\n    \"\"\"Approximate search for vectors of length 1, with k-means cells.\"\"\"\n    def __init__(self, vectors, cells, rounds=10, seed=0):\n        self.x = vectors\n        rng = np.random.default_rng(seed)\n        self.centers = vectors[rng.choice(len(vectors), cells, replace=False)].copy()\n        for _ in range(rounds):\n            cell = (vectors @ self.centers.T).argmax(1)\n            for c in range(cells):\n                members = vectors[cell == c]\n                if len(members):                                   # an empty cell keeps its old centre\n                    mean = members.mean(0)\n                    self.centers[c] = mean / np.linalg.norm(mean)\n        cell = (vectors @ self.centers.T).argmax(1)\n        self.members = [np.flatnonzero(cell == c) for c in range(cells)]\n\n    def search(self, query, k, probes):\n        nearest = np.argsort(-(self.centers @ query))[:probes]\n        ids = np.concatenate([self.members[c] for c in nearest])\n        scores = self.x[ids] @ query\n        best = np.argsort(-scores, kind=\"stable\")[:k]              # may return fewer than k\n        return ids[best], len(self.centers) + len(ids)\n\nrng = np.random.default_rng(1)\ntopics = rng.normal(size=(40, 32))\nmake = lambda n: topics[rng.integers(0, 40, n)] + 0.9 * rng.normal(size=(n, 32))\nunit = lambda v: v / np.linalg.norm(v, axis=1, keepdims=True)\nx, queries = unit(make(8000)), unit(make(100))\nindex, result = CellIndex(x, 50), []\nfor probes in (1, 5, 50):\n    answers = [index.search(q, 10, probes) for q in queries]\n    hits = sum(len(set(ids) & set(np.argsort(-(x @ q))[:10])) for (ids, _), q in zip(answers, queries))\n    result.append((probes, round(hits / 1000, 2), round(sum(n for _, n in answers) / 100)))\nprint(result)  # [(1, 0.94, 254), (5, 1.0, 898), (50, 1.0, 8050)]\n```\n\nThe result shows (cells, recall, comparisons): with 1 cell, only a small part of the vectors is compared, and some neighbours are missed. With all 50 cells, the search is exact, but costs a little more than comparing everything, because of the centres.\n\n**What I would point out:**\n- **Vectors have length 1.** So the dot product is the cosine. The centres are also brought to length 1.\n- **Empty cells** can occur in k-means. Then I keep the old centre, instead of dividing by zero.\n- **Fewer than k results** are possible, if the chosen cells are small. The caller must know this.\n- **Why neighbours are missed:** the question lies near a border.\n\n**How many cells?** A rule of thumb is around the square root of the number of vectors, up to a few times more. With more cells, each one is smaller, but you need more probes.\n\n**Cost of a search:** centres + (probes / cells) × all vectors. With 1 million vectors, 1,000 cells and 10 probes: 1,000 + 10,000 comparisons instead of a million.\n\n**What is missing for real use:** adding and deleting, saving to disk, filters, training on a sample instead of on all vectors, and a new training when the data changes. For all this, I would take a library.\n\n**My test:** compare with exact search, and check that all cells together give exactly the same result.",
+      "followUps": [
+        "How would you add new vectors?",
+        "What happens if the topics change over time?",
+        "How would you add PQ?"
+      ],
+      "mistakes": [
+        "Not comparing with exact search.",
+        "Forgetting empty cells.",
+        "Counting only the time, not the comparisons."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2401.08281",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/vector-search"
+      ],
+      "reported": []
+    },
+    {
+      "id": "semantic-search-is-slow",
+      "tier": "often",
+      "question": "The semantic search behind an assistant is too slow. How do you make it faster, without making the results worse?",
+      "tests": "Measure stages, biggest first, options with price, keep quality.",
+      "answer": "**First I measure where the time goes. Often it is not the vector index at all. Then I improve the largest part, and check after each step that the results stay the same.**\n\n**A typical question,** measured at p95:\n\n| Step | Time |\n|---|---|\n| Rewriting the question with a language model | 400 ms |\n| Embedding the question | 30 ms |\n| Vector search | 15 ms |\n| Second sorting (reranker), 100 candidates | 200 ms |\n| Loading texts | 20 ms |\n| First word of the answer | 700 ms |\n\nMaking the vector search twice as fast would save 7 ms here. Nobody would notice.\n\n**What helps, in this order:**\n1. **Leave out:** rewrite only if the question needs it (\"and the second one?\"). A small rule or a small model decides.\n2. **At the same time:** keyword search and vector search in parallel. Start embedding while the rights are being checked.\n3. **Fewer candidates:** 40 instead of 100 for sorting. Measure what it costs.\n4. **Remember:** vectors of frequent questions; results for public content for a few minutes. The key must contain the rights.\n5. **Shorter passages** in the prompt. The first word comes earlier.\n\n**If it really is the index:**\n- Is everything in memory? Disk access is the most frequent cause of sudden slowness.\n- Lower `ef_search`, as long as recall stays above the goal.\n- One byte per number instead of four, then sort again.\n- Separate by customer, so that each search is smaller.\n- Many deletions? Rebuild.\n\n**Protect quality:** 300 fixed questions. Recall against exact search, and \"right passage in the prompt\". A change that loses more than one point is not accepted without a decision.\n\n**And the feeling:** show sources immediately, and write the answer word by word. This often helps more than 100 saved milliseconds.",
+      "followUps": [
+        "What do you do if only p99 is bad?",
+        "How do you find out whether the index is in memory?",
+        "When is a cache dangerous?"
+      ],
+      "mistakes": [
+        "Tuning the index without measuring.",
+        "Caching across users.",
+        "Reporting only averages."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2401.08281",
+        "https://prachub.com/interview-questions/optimize-vector-semantic-search-for-an-assistant",
+        "https://prachub.com/interview-questions/improve-search-efficiency-in-a-retrieval-augmented-generation-system",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/vector-search"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/optimize-vector-semantic-search-for-an-assistant"
+        },
+        {
+          "company": "Roblox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/improve-search-efficiency-in-a-retrieval-augmented-generation-system"
+        }
+      ]
+    },
+    {
+      "id": "semantic-search-api",
+      "tier": "often",
+      "question": "Extend a service that creates, changes and deletes documents with semantic search over a vector store. How do you design the interface, and how do the two stores stay in step?",
+      "tests": "One source of truth, events, response form, errors.",
+      "answer": "**The normal database is the truth. The vector store is a copy that follows with a short delay. Every change creates an event, and a worker brings the copy up to date.**\n\n**Interface:**\n```text\nPUT    /documents/{id}       saves, returns version 7\nDELETE /documents/{id}\nPOST   /search  {\"query\": \"...\", \"filter\": {\"type\": \"manual\"}, \"limit\": 10}\n  -> {\"results\": [{\"id\", \"title\", \"passage\", \"score\", \"version\"}], \"next\": null}\n```\nNo match gives an *empty list*, never `null` and never an error.\n\n**Staying in step:**\n1. Saving the document and an entry \"document 12, version 7 changed\" happens in *one* transaction.\n2. A worker reads the entries, cuts, embeds, writes the new pieces, then deletes the old ones.\n3. Each piece carries the version. If an older event arrives late, it is ignored.\n4. A nightly comparison finds what is missing or too much.\n\n**Why not write to both directly?** If the second write fails, the two disagree, and nobody notices.\n\n**What the user notices:** a new document can be found after a few seconds. For *deleting*, that is not enough: the search checks the hits against the database before showing them. So a deleted document disappears at once.\n\n**Details that are often asked:**\n- *Page by page:* with a marker, not with \"skip 5,000\". And only up to a limit. Nobody reads page 100 of a semantic search.\n- *Score:* give it out as information, but do not promise a meaning. It changes with the model.\n- *Filters:* only permitted fields. The customer comes from the login.\n- *Limits:* length of the question, results per call.\n\n**Errors:** the embedding service is down? Then keyword search as a replacement, with a note in the answer. Not an empty list, because that would mean \"there is nothing\".\n\n**Tests:** create, find, change, find the new and not the old, delete, no longer find. And: two changes shortly after each other.",
+      "followUps": [
+        "What happens if the worker is down for an hour?",
+        "How do you change the embedding model?",
+        "When would you keep both in one database?"
+      ],
+      "mistakes": [
+        "Writing to two stores without protection.",
+        "Returning null for no match.",
+        "An empty list when a service has failed."
+      ],
+      "sources": [
+        "https://github.com/pgvector/pgvector",
+        "https://prachub.com/interview-questions/integrate-chroma-and-design-semantic-search-api",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/vector-search"
+      ],
+      "reported": [
+        {
+          "company": "Credit Genie",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/integrate-chroma-and-design-semantic-search-api"
+        }
+      ]
+    },
+    {
+      "id": "recall-in-production",
+      "tier": "often",
+      "question": "How do you measure in production whether your approximate index still finds the right neighbours, if exact search over everything is too expensive?",
+      "tests": "Sample, offline copy, filters separately, alarm, limits.",
+      "answer": "**I check a sample: a few hundred real questions per day are also searched exactly, in the background. The user does not wait for it. Then I compare the two lists.**\n\n**Exact search is not too expensive in the background.** 300 questions over 50 million vectors with 768 numbers: about 7 seconds each on one core, together 37 minutes. On eight cores, a few minutes. Once a night, that is cheap.\n\n**If it is still too much:**\n- a graphics card for a short time,\n- exact search in *one* part of the index (one of 20 machines), and compare only this part,\n- instead of exact: the same index with a very high setting (`ef_search` 1,000) as an approximation of the truth. Good for noticing changes, but blind to errors in the graph itself.\n\n**What I record:**\n\n| Number | Why |\n|---|---|\n| Recall@10 | General quality |\n| Best hit found? | It influences the answer most |\n| Recall *with* filters | Falls first |\n| Per customer or language | An average hides weak groups |\n| Number of results | Fewer than wanted? |\n\n**When to raise the alarm:** I look at the usual variation over two weeks. With 300 questions, a change from 96 to 95% is nothing, from 96 to 91% is something.\n\n**Usual causes of a fall:** many deletions, strong growth with old settings, a new customer with many similar documents, changed cells or codes that no longer fit the data.\n\n**The first two actions:** raise `ef_search` (works at once, costs time), then rebuild.\n\n**The limit of this measure:** it shows whether the index imitates exact search. It does *not* show whether the result is useful. For this, I need questions with known right documents. So both, separately. If recall is 99% and users still complain, it is the model, the chunks or the documents.",
+      "followUps": [
+        "How do you choose the 300 questions?",
+        "Why does recall fall first with filters?",
+        "How do you compare lists with equal scores?"
+      ],
+      "mistakes": [
+        "Measuring once, before the launch.",
+        "Confusing index recall with usefulness.",
+        "Ignoring filters."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2401.08281",
+        "https://prachub.com/interview-questions/what-is-the-tradeoff-between-exact-nearest-neighbors-and-approximate-nearest-neighbor-search",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/vector-search"
+      ],
+      "reported": []
+    },
+    {
+      "id": "choose-a-vector-database",
+      "tier": "often",
+      "question": "Your company uses PostgreSQL. Do you need a separate vector database for a new RAG system?",
+      "tests": "Start with what exists, criteria for change, test, exit.",
+      "answer": "**Usually not at the beginning. With the extension pgvector, texts, rights and vectors stay in one database. I would change when a measured limit is reached, not because of a list on the internet.**\n\n**What speaks for PostgreSQL:**\n- One system for backup, rights, monitoring.\n- One query with filter, join and similarity.\n- Deleting a document deletes its vectors in the same transaction. No falling out of step.\n- The team knows it.\n\n**What to know:**\n- An index on normal vectors allows up to 2,000 numbers, with half precision up to 4,000.\n- Without an index, search is exact. For small tables or strict filters, this is good.\n- Building a large index needs memory and time, and shares the machine with everything else.\n\n**When I would change:**\n\n| Sign | Example |\n|---|---|\n| Size | The index no longer fits into memory |\n| Load | Search slows down orders and payments |\n| Search functions | Several vectors per text, strong keyword search |\n| Growth | Must be spread over many machines |\n\nA second PostgreSQL only for search is often a good step in between.\n\n**How I would test:** two candidates, my own vectors (or realistic copies), my own filters. Measured: recall, p95 under load, time until a change is visible, time to rebuild, restoring from a backup, price per month. One week.\n\n**Keep the exit open:** in the code, one small interface with `write`, `delete`, `search`. The texts stay in the main database. Then a change means: build the index again, not move the data.\n\n**My answer to the team:** pgvector now, with a date for looking at the numbers again, for example at 5 million vectors or when p95 goes above 100 ms.",
+      "followUps": [
+        "How would you move later without an interruption?",
+        "What do you do if search disturbs the main database?",
+        "What would you ask a provider of a managed service?"
+      ],
+      "mistakes": [
+        "Choosing by popularity.",
+        "Naming only speed.",
+        "Making the vector store the only copy of the texts."
+      ],
+      "sources": [
+        "https://github.com/pgvector/pgvector",
+        "https://github.com/qdrant/qdrant",
+        "https://github.com/milvus-io/milvus",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/vector-search"
+      ],
+      "reported": []
+    },
+    {
+      "id": "capacity-10m-documents",
+      "tier": "senior",
+      "question": "Estimate the vector search for 10 million documents and 50 questions per second, with a p99 of 1.5 seconds for the whole answer. Which machines do you need?",
+      "tests": "Assumptions aloud, memory, load, time budget, safety.",
+      "answer": "**The vector search needs one ordinary machine with enough memory, and a second one for safety. The expensive part is the language model. I show this with a calculation.**\n\n**1. Assumptions (I say them aloud):** 5 chunks per document, 768 numbers per vector, HNSW with M = 16.\n\n**2. Memory:**\n\n| | Per vector | For 50 million |\n|---|---|---|\n| Full, 4 bytes | 3,072 bytes | 154 GB |\n| 1 byte per number | 768 bytes | 38 GB |\n| Links | about 130 bytes | 6.5 GB |\n\nWith one byte per number: about 45 GB, plus reserve for changes and rebuilding: a machine with 128 GB. The full vectors lie on a fast disk, for sorting the best 100 again.\n\n**3. Load:** 50 questions per second × about 3 ms of computing (with a careful setting) = 0.15 cores. Even ten times as much would be no problem. So the *memory* decides, not the computing.\n\n**4. Two copies** in different places. If one fails, the other carries everything. This also allows rebuilding without interruption.\n\n**5. Time budget,** p99 of 1.5 s:\n\n| Step | ms |\n|---|---|\n| Login, rights | 50 |\n| Embed the question | 30 |\n| Vector and keyword search, in parallel | 60 |\n| Sort 40 candidates | 120 |\n| First word | 500 |\n| 80 more words | 600 |\n| Reserve | 140 |\n\nSo the answers must be short, and each step needs a time limit. If sorting takes too long, continue without it.\n\n**6. Loading everything once:** 50 million chunks at 2,000 per second: 7 hours. With several cards, less.\n\n**7. Updates:** 1% changed documents per day are 500,000 chunks: 4 minutes of embedding, no problem.\n\n**What would change the plan:** 100 million documents (several machines), strict filters (separate by customer), 5,000 questions per second (more copies).\n\n**And I would say:** these are estimates. Before buying, I test with 10% of the data.",
+      "followUps": [
+        "What happens if one copy fails during a rebuild?",
+        "How would the plan look for 1 billion chunks?",
+        "Where would you save first?"
+      ],
+      "mistakes": [
+        "Calculating without stating assumptions.",
+        "Forgetting chunks per document.",
+        "Overlooking the time of the language model."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-low-latency-rag-system",
+        "https://arxiv.org/abs/1603.09320",
+        "https://github.com/pgvector/pgvector",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/vector-search"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-low-latency-rag-system"
+        }
+      ]
+    },
+    {
+      "id": "hundred-billion-pages",
+      "tier": "senior",
+      "question": "Design the search behind an answer engine: 100 billion web pages, results in under a second, and news must be found within minutes.",
+      "tests": "Do not embed everything, tiers, fan-out, fresh index, tail latency.",
+      "answer": "**I would not put 100 billion pages into one vector index. Most pages are never asked for. I build layers: a small one for what is new, a middle one for what is good, and a cheap, large one for the rest.**\n\n**1. The calculation that shows why:** 100 billion pages × 5 chunks × 128 bytes (strongly compressed) = 64 TB, without links and copies. With 4 bytes per number, it would be over a thousand TB. Possible, but wasteful.\n\n**2. The layers:**\n\n| Layer | Content | Technique |\n|---|---|---|\n| Fresh | Last days, news | Small index in memory, updated every minute |\n| Best | 1 to 5 billion good pages | Keywords + vectors, compressed |\n| Rest | Everything else | Keyword index on disk, only if needed |\n\nThe quality of a page (spam, copies, trust) decides about its layer.\n\n**3. The way of a question:**\n1. Understand: is it about something new? A place? A name?\n2. Ask all suitable layers *at the same time*.\n3. Each layer consists of many machines. Each one returns its best 50.\n4. Combine, remove copies, sort precisely in two steps: 1,000 → 100 → 10.\n5. Get the passages, write the answer with sources.\n\n**4. The slowest machine decides.** With 500 machines, one of them is always slow. So: a time limit of, for example, 80 ms per layer, then continue without the missing ones. Ask a second copy if the first does not answer quickly. An answer from 498 of 500 parts is good enough.\n\n**5. Freshness:** news pages are visited every few minutes. New pages go into the fresh layer at once, and later into the large one. Old versions are hidden by a list.\n\n**6. Time budget:** understand 50, search 100, sort 150, passages 50, first word 300: about 650 ms.\n\n**7. Measure:** right source among the first 10, for old and new questions separately; delay from publication until found; share of incomplete answers.\n\n**Copies on the web** are a problem of their own: the same news text on 200 pages must not fill all places.",
+      "followUps": [
+        "How do you decide which pages belong in the best layer?",
+        "What do you do if a provider blocks your crawler?",
+        "How do you test freshness?"
+      ],
+      "mistakes": [
+        "One single index for everything.",
+        "Ignoring slow machines.",
+        "Embedding every page."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://arxiv.org/abs/2401.08281",
+        "https://prachub.com/interview-questions/perplexity-answer-engine-architecture-retrieval-grounded-generation-and-citations",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/vector-search"
+      ],
+      "reported": [
+        {
+          "company": "Perplexity",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "delete-really",
+      "tier": "senior",
+      "question": "A document must be completely gone 24 hours after a request, also from the vector index. The index only marks deleted entries. How do you solve this?",
+      "tests": "All copies, hide at once, erase later, proof, conflicts.",
+      "answer": "**I separate two things: hiding works within seconds, and erasing happens within 24 hours, by rebuilding small parts of the index. And I need a list of all places where the document has left traces.**\n\n**1. Where is it everywhere?**\n- Original file, clean text, chunks.\n- Vectors, keyword index.\n- Caches: search results, answers, prompts.\n- Saved conversations that quote it.\n- Logs, backups, test data, training data.\n\nVectors count, too: parts of the text can be reconstructed from them.\n\n**2. Hide at once:** an entry in a list of deleted documents. Every search checks its hits against it, before anything reaches the prompt. This works even if the index is slow.\n\n**3. Really erase:** a graph often only marks a point, because removing it would tear holes. So:\n- The index consists of many small parts, for example 1 million vectors each, or one per customer.\n- Every night, parts with deletions are *rebuilt* from the remaining data. Then the old part is destroyed.\n- If one customer leaves completely, its whole part is deleted.\n\n**4. Conflicts must be decided, not hidden.** \"Keep conversations for seven days\" and \"delete the document after one day\" contradict each other, if a conversation quotes the document. Possible: save only a *reference* in the conversation, not the text. If the document is gone, there is a note: \"source deleted\". I ask the legal department, and write down the decision.\n\n**5. Backups:** encrypt each customer or document group with its own key. If the key is destroyed, the copy in the backup can no longer be read.\n\n**6. Proof:** for each request, a record with times: hidden, erased from the index, from caches, key destroyed. And an automatic test that inserts a document with a rare word, deletes it, and searches for it everywhere.\n\n**7. Alarm** if a request is older than 20 hours and not complete. Not after 24.",
+      "followUps": [
+        "Can one really reconstruct text from vectors?",
+        "What do you do if a model was trained with the document?",
+        "How do you handle a wrong deletion?"
+      ],
+      "mistakes": [
+        "Thinking only of the vector index.",
+        "Trusting the mark \"deleted\".",
+        "Forgetting backups and logs."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1603.09320",
+        "https://prachub.com/interview-questions/reconcile-rag-document-expiry-chat-history-and-cold-audits",
+        "https://arxiv.org/abs/2310.06816",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/vector-search"
+      ],
+      "reported": [
+        {
+          "company": "Qualified Health",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/reconcile-rag-document-expiry-chat-history-and-cold-audits"
+        }
+      ]
+    }
+  ]
+}
