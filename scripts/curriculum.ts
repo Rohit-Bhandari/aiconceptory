@@ -225,8 +225,8 @@ export const curriculum: Tab[] = [
     icon: 'Search',
     modules: [
       mod(12, 'rag-foundations', 'RAG foundations', true, 'intermediate', [
-        ['why-rag', 'Why RAG: the architecture', '', 'Explain why RAG exists and draw its end-to-end architecture.', ['What problem RAG solves', 'Ingest, retrieve, generate', 'Where RAG fails', 'RAG vs fine-tuning']],
-        ['ingesting-parsing', 'Ingesting and parsing documents', '', 'Turn PDFs, HTML, tables and scans into clean text for retrieval.', ['Parsing PDFs and HTML', 'Tables and layout', 'OCR for scanned documents', 'Keeping metadata']],
+        ['why-rag', 'Why RAG: the architecture', '', 'Explain why RAG exists and draw its end-to-end architecture.', ['What problem RAG solves', 'Ingest, retrieve, generate', 'Where RAG fails', 'RAG vs fine-tuning'], 20],
+        ['ingesting-parsing', 'Ingesting and parsing documents', '', 'Turn PDFs, HTML, tables and scans into clean text for retrieval.', ['Parsing PDFs and HTML', 'Tables and layout', 'OCR for scanned documents', 'Keeping metadata'], 20],
         ['chunking-strategies', 'Chunking strategies', 'h', 'Choose a chunking strategy that fits your documents.', ['Fixed-size and recursive chunking', 'Structure-aware and semantic chunking', 'Late chunking and contextual retrieval', 'How chunk size affects quality']],
         ['embedding-models', 'Embedding models', 'l', 'Pick, use and evaluate an embedding model for retrieval.', ['Choosing an embedding model', 'Multilingual and Matryoshka embeddings', 'Fine-tuning embeddings', 'Lab: compare two embedding models on your data']],
         ['vector-search', 'Vector search and vector databases', 'h', 'Explain ANN algorithms and choose a vector database.', ['HNSW, IVF and PQ', 'pgvector, Qdrant, Milvus and others', 'Metadata filtering', 'Recall vs speed trade-off']],

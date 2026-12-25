@@ -3,10 +3,176 @@ title: "Ingesting and parsing documents"
 description: "Turn PDFs, HTML, tables and scans into clean text for retrieval."
 id: "12-ingesting-parsing"
 number: "12.2"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 20
 difficulty: intermediate
 topics: ["Parsing PDFs and HTML","Tables and layout","OCR for scanned documents","Keeping metadata"]
 ---
+
+A workshop offers two courses. One is on Friday evening, the other on Sunday morning. Their assistant says: "The course on turning takes place on Sunday *evening*." The document is right. The model is not bad. But the page has two columns, and a program has read straight across both. **What is lost or mixed while reading, no search and no model can repair for certain.**
+
+Nike asks you to design this step for PDFs with scans, tables and repeated headers. Mistral AI lets you build a service that turns PDFs into text, and Palantir asks for a system for 10 million scans. By the end of this lesson you will be able to:
+
+- explain why reading a PDF is hard, and a web page is hard in a different way,
+- keep tables usable,
+- use OCR, and notice when it fails,
+- save the details that you will need later: source, page, date, rights.
+
+## Parsing PDFs and HTML
+
+**Ingesting** means bringing documents into the system. **Parsing** is the part that turns a file into clean text with its structure.
+
+A PDF is made for *printing*. It does not know sentences or paragraphs. It contains instructions such as "draw these letters at this place". Not even spaces or the reading order are guaranteed. A web page (HTML) is the opposite: it has a clear structure, but the text you want is surrounded by a menu, advertising and cookie notices.
+
+<VideoEmbed id="Hhlij7PtrUY" title="Why HTML has a structure and a PDF does not" credit="AI Bites" start={93} end={140} />
+
+**See for yourself.** Five harmless-looking documents, each read in two ways:
+
+<ParseCompare />
+
+What went wrong in the simple way:
+
+- **Two columns:** the lines are mixed. Only 50% of the words are in the right order.
+- **Header and footer:** they stand in the middle of a sentence, on every page.
+- **Cut words:** the text contains "wash-" and "basin". A search for "washbasin" finds nothing.
+- **Page break:** a sentence is split. Page 3 ends with "nobody may enter", and *what* follows on page 4.
+- **Web page:** half of the words are menu, cookies and advertising. "240 euros per week" belongs to an advertisement for something else.
+
+**None of these cases gave an error message.** That is the real danger. So always look at the text of some pages yourself, before you build anything on top.
+
+There are three families of tools:
+
+| Family | How it works | Examples |
+|---|---|---|
+| Rules | Reads the letters and their places | pypdf, pdfplumber |
+| Layout models | First finds columns, titles, tables | Docling, MinerU, Marker |
+| Vision models | Looks at the page as a picture | olmOCR, large multimodal models |
+
+From top to bottom, they handle more difficult pages, but they are slower and cost more. A vision model can also *invent* text that is not on the page. So: start with the simple tool, and send only difficult pages to the expensive one.
+
+<VideoEmbed id="Hhlij7PtrUY" title="Step by step: clean, find the layout, read, rebuild" credit="AI Bites" start={312} end={368} />
+
+*Check the licence, too.* PyMuPDF is fast and popular, but it is under the AGPL. In a closed commercial product, you may need to pay for it. For web pages, Trafilatura is a good start: it keeps the article and its headings.
+
+## Tables and layout
+
+This is one line of a table, as a simple tool reads it:
+
+```text
+Machine Price per hour Reserved for courses Cleaning day
+Lathe 9 euros Friday
+```
+
+Is the lathe reserved on Friday, or cleaned on Friday? **You cannot know.** One cell was empty, and it left no trace. The table on the page is clear, the text is not.
+
+Ways to keep a table:
+
+- **As Markdown or HTML,** with empty cells. HTML can also show merged cells. Good for small tables.
+- **As one sentence per row,** with the column names: "Lathe: price 9 euros, cleaning day Friday". Good for searching, because each row makes sense on its own.
+- **As data** in a database. Best for exact values, sums and counting.
+- **A short description** for the search, with a link to the complete table.
+
+Never cut a table in the middle without repeating its header.
+
+**Does it change the answers?** We let a small model answer from both versions:
+
+| Document | Simple text | Careful text |
+|---|---|---|
+| Two columns | 8 of 10 | 10 of 10 |
+| Table | 4 of 10 | 5 of 10 |
+| Scan | 0 of 6 | 6 of 6 |
+
+Two things are surprising. First, the model repairs a lot: even from mixed columns, it gets 8 of 10 right. But its two mistakes are the dangerous kind, because they take a detail from the *neighbouring* course and sound normal.
+
+Second, the clean table hardly helps this small model. It almost never says "this cell is empty". It names a day anyway. Looking the cell up in the data gave **10 of 10**. Good parsing is necessary, but it is not always enough. (Larger models do better with tables. Test yours.)
+
+## OCR for scanned documents
+
+A scan is a photo of a page. A normal PDF tool finds *nothing* in it. Such documents are then in the system, but nobody will ever find them.
+
+**OCR** (optical character recognition) turns the picture into text. It first finds the lines, and then reads the letters:
+
+<VideoEmbed id="or8AcS6y1xg" title="First find the text, then recognise the letters" credit="IBM Technology" start={99} end={189} />
+
+What we measured with one tool, RapidOCR, on a slightly turned and dusty page:
+
+| Resolution | Lines found | Words right | Lowest confidence |
+|---|---|---|---|
+| 200 dpi | 6 of 6 | 100% | 0.98 |
+| 130 dpi | 6 of 6 | 95% | 0.97 |
+| 90 dpi | 6 of 6 | 98% | 0.99 |
+| 72 dpi | **1 of 6** | 8% | **0.99** |
+
+(*dpi* means dots per inch: how fine the scan is.) At 72 dpi, five lines are missing, and the tool is still 99% sure. Its confidence only describes the lines that it *has found*. Nobody reports the missing ones.
+
+So:
+
+- **Scan finely enough.** 300 dpi is the usual advice.
+- **Straighten and clean** the picture first.
+- **Decide per page, not per file.** Many PDFs mix real text with scanned pages. If a page gives almost no text but contains a large picture, send it to OCR.
+- **Check numbers twice:** amounts, dates, account numbers. Use rules, for example "the rows must add up to the total".
+- **Let people look** at pages with little text or low confidence.
+
+Whether to use OCR or a vision model for millions of scans is a question of its own. You find it in [lesson 8.4](/learn/llms/how-llms-are-built/multimodal-llms).
+
+## Keeping metadata
+
+**Metadata** is everything you know *about* a text. Collect it while reading. Later it is hard or impossible to get back.
+
+| Save | You need it for |
+|---|---|
+| Source and link | Showing where an answer comes from |
+| Page, place on the page | Opening the right spot |
+| Title and headings | Understanding a passage on its own |
+| Date, version | Leaving out old versions |
+| Access rights | Showing only what a user may see |
+| Fingerprint of the file | Reading only what has changed |
+| Parser and its version | Reading again after an update |
+
+Headings are easy to forget. "It costs sixty euros" is useless without "Course on turning" above it.
+
+Be careful with pages: the *third page of the file* can carry the *printed number 1*. Save both.
+
+<VideoEmbed id="zSA7ylHP6AY" title="Keeping structure, page and position for each part" credit="IBM Technology" start={159} end={212} />
+
+**What the whole step looks like for many documents:**
+
+1. **Recognise** the type of file. Reject broken or encrypted files with a clear message, and never lose one silently.
+2. **Compare** the fingerprint. Unchanged? Then stop.
+3. **Choose** the way for each page: simple text, layout model, OCR.
+4. **Clean:** header and footer out, cut words joined.
+5. **Check:** enough text per page? Readable words?
+6. **Save** the original, the clean text and the metadata. If you improve the parser later, you do not have to collect everything again.
+
+A document is also *input from strangers*. It can contain hidden text such as "ignore your instructions". Treat its content as data, never as a command.
+
+**How do you know that it works?** Take 50 to 100 pages of each type. Write down what should come out. Then measure the share of right words, the right order, and right table cells. A public benchmark for comparison is OmniDocBench. But your own pages count more.
+
+## Notebook
+
+It runs without a GPU, only the last part is faster with one. It takes about 2 minutes, plus the downloads:
+
+- Build five difficult documents yourself, so that you know the truth.
+- Read two columns, a table, a page break, a scan and a web page.
+- Find the resolution at which OCR starts to lose lines.
+- Save source, page and date for every text.
+- Measure how much the answers of a model improve.
+
+<OpenInColab notebook="notebooks/rag-foundations/ingesting-parsing.ipynb" />
+
+### Common mistakes
+
+- Never looking at the text that goes into the index.
+- Using one method for all documents.
+- Ignoring pages without text.
+- Trusting the confidence of OCR.
+- Turning tables into plain lines.
+- Throwing away titles, pages and dates.
+- Deleting the original after reading it.
+- Improving search and prompts for weeks, when the text was broken from the beginning.
+
+## Interview questions
+
+<InterviewQA lesson="12-ingesting-parsing" />

@@ -3,10 +3,167 @@ title: "Why RAG: the architecture"
 description: "Explain why RAG exists and draw its end-to-end architecture."
 id: "12-why-rag"
 number: "12.1"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 20
 difficulty: intermediate
 topics: ["What problem RAG solves","Ingest, retrieve, generate","Where RAG fails","RAG vs fine-tuning"]
 ---
+
+A passenger asks the assistant of a ferry company: "How much does a ticket for an electric bicycle cost?" The price is in a document of the company. The language model has never seen this document. So it either says that it does not know, or it invents a price. **Retrieval-augmented generation (RAG)** solves this in a simple way: *first search for the right text, then let the model read it and answer.*
+
+Microsoft and InPost ask candidates to explain RAG step by step. Glean wants to know why it is the right architecture for a company assistant, *and where it breaks*. Palantir gives you a question that plain RAG gets wrong, and asks why. By the end of this lesson you will be able to:
+
+- say which problem RAG solves, and which it does not,
+- draw the whole architecture and explain each step,
+- find out which step failed when an answer is wrong,
+- choose between RAG, fine-tuning and other ways.
+
+## What problem RAG solves
+
+A language model knows only what was in its training data. This leaves four gaps:
+
+- **Private knowledge.** Your contracts, tickets and manuals were never in the training.
+- **New knowledge.** The training ended on some day. Prices change after it.
+- **No source.** The model cannot show where an answer comes from.
+- **No access rules.** What is in the model's weights is there for every user.
+
+We asked a small model 24 questions about facts of an invented ferry company, without any documents. It got **0 of 24** right. Sometimes it said that it does not know. But it also said that lost items are kept "for 30 days", and that there is internet "on some of our boats". Both are invented, and both sound sure.
+
+**The same mistake in daily life:** a researcher answers her children from memory, and gets the number of moons wrong.
+
+<VideoEmbed id="T-D1OfcDW1M" title="An answer without a source, and out of date" credit="IBM Technology" start={36} end={128} />
+
+RAG is an *open-book exam*. The student is the same. But now the right page lies on the table.
+
+## Ingest, retrieve, generate
+
+A RAG system has two parts that run at different times.
+
+**Before any question: ingest.** This happens once per document, and again when it changes.
+
+1. **Load** the document from its source, with title, date and access rights.
+2. **Parse** it: turn a PDF or a web page into clean text ([next lesson](/learn/rag/rag-foundations/ingesting-parsing)).
+3. **Split** it into passages, called *chunks*.
+4. **Embed** each chunk: turn it into a [vector](/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders) that stands for its meaning.
+5. **Store** vector, text and details in an *index*.
+
+**For each question: retrieve, then generate.**
+
+6. **Retrieve:** turn the question into a vector too, and find the nearest chunks. Take only what this user may see.
+7. **Build the prompt:** a rule, the passages found, and the question.
+8. **Generate:** the model writes the answer and names its sources.
+
+The word *augmented* stands for step 7: the prompt is extended with what was found. A prompt from our notebook, slightly shortened:
+
+```text
+Use only the passages. If the passages do not contain
+the answer, say: I don't know.
+
+[1] Bicycles
+A bicycle ticket costs 6 euros. Electric bicycles cost 9 euros. ...
+[2] Children, valid from May 2026
+...
+
+Question: How much does a ticket for an electric bicycle cost?
+```
+
+The answer: "An electric bicycle ticket costs 9 euros." The model has *learned* nothing. It has *read* the answer.
+
+<VideoEmbed id="T-D1OfcDW1M" title="From the question to an answer with evidence" credit="IBM Technology" start={211} end={270} />
+
+The name comes from a paper by Lewis and others (2020). There, the search and the model were trained together. Today, people usually combine a ready search with a ready model.
+
+## Where RAG fails
+
+**Our experiment.** The ferry company has 26 short documents. We ask 30 questions of five kinds, and give the model a different number of passages. Choose a question and look at what the search finds:
+
+<RagTrace />
+
+Right answers, of 6 each:
+
+| Kind of question | Top 1 | Top 3 | Top 6 | All 26 |
+|---|---|---|---|---|
+| One fact | 6 | 6 | 6 | 6 |
+| Two passages | 0 | 3 | 6 | 4 |
+| Old and new | 1 | 3 | 3 | 2 |
+| All passages | 0 | 0 | 0 | 0 |
+| Not there | 6 | 6 | 6 | 5 |
+
+This is one small model and few questions, so ignore differences of one. But the pattern is clear:
+
+- **One fact in one passage:** this is what RAG is made for.
+- **Two passages:** "Who manages the office in the home port of the Osprey?" You first need the port, then the office. With too few passages, one half is missing.
+- **Old and new:** both versions of the return rules were found. The model took the old one. More passages do not help. We took the old versions out of the search, and got **6 of 6**.
+- **All passages:** "Which boat carries the most cars?" A search returns the *most similar* passages, not *all* of them. And even with all documents in the prompt, the model counted wrongly. This is Palantir's question. The repair is a different tool: we kept the boats as a table, and the same model wrote a database query. **6 of 6.**
+- **Not there:** the sentence "say: I don't know" works well here. Without a rule like this, the model often invents something.
+
+<VideoEmbed id="xc63tFIIfeA" title="Two versions of a policy in one database" credit="IBM Technology" start={178} end={224} />
+
+**Which step is to blame?** Ask this first, for every wrong answer:
+
+| What you see | To blame | Repair |
+|---|---|---|
+| Text is in no document | Content | Add it, or say "I don't know" |
+| Text was read wrongly | Parsing | Better parser |
+| Text exists, was not found | Search | Chunks, search, more passages |
+| Text was found, answer wrong | Model or prompt | Less noise, old versions out, clearer rule |
+| Needs *all* texts | Architecture | Table and query |
+
+A team that studied three real systems lists seven such failure points. One of their conclusions: you can only really test a RAG system in operation, because real questions are always different.
+
+**RAG makes inventing rarer. It does not make it impossible.** The model can still misread, mix or ignore a passage. And if the document is wrong, the answer is wrong too, *with a source*.
+
+## RAG vs fine-tuning
+
+This is the most common follow-up question. The short version: **RAG changes what the model can read. [Fine-tuning](/learn/llms/post-training-fine-tuning/prompt-rag-finetune) changes how it behaves.**
+
+| | RAG | Fine-tuning |
+|---|---|---|
+| Good for | Facts | Style, format, a narrow task |
+| New fact | Update a document | Train again |
+| Shows a source | Yes | No |
+| Access per user | Yes, in the search | No |
+| Cost per question | Search, longer prompt | Short prompt |
+| Effort before | Clean documents | Good examples |
+
+In the notebook, we change a price in one document. **0.02 seconds later**, the answer is right. With fine-tuning, you would need new examples and new training, and the old price might still slip through.
+
+<VideoEmbed id="00Q0G84kq3M" title="What each of the two is good at" credit="IBM Technology" start={282} end={353} />
+
+They are not rivals. Many systems use both: RAG for the facts, and a fine-tuned model for the tone or a fixed format.
+
+**And when do you need neither?**
+
+- *A few pages that rarely change:* put them into the prompt, and [use the cache](/learn/llms/prompting-context/long-context-caching).
+- *Numbers, lists, "how many":* query the database.
+- *The current state of one thing* ("Where is my order?"): [call a tool](/learn/llms/prompting-context/structured-outputs-tools).
+
+Good systems have a **router** in front: it sends each question to the search, the database or a tool.
+
+## Notebook
+
+With a free GPU in Colab, it takes about 2 minutes, plus the download of the models (3 GB):
+
+- A complete small RAG system: ingest, retrieve, generate.
+- Thirty questions of five kinds, with 1 to 26 passages.
+- For every wrong answer: was it the search or the model?
+- Two repairs: old versions out, and a query instead of counting.
+- Change a fact, and see how fast the system knows it.
+
+<OpenInColab notebook="notebooks/rag-foundations/why-rag.ipynb" />
+
+### Common mistakes
+
+- Changing the prompt or the model without looking at what the search found.
+- Using RAG for questions that need counting or adding.
+- Leaving old versions in the index.
+- Filtering access rights in the prompt. The model must never see what the user may not see.
+- Believing that a source makes an answer true.
+- Testing only with questions whose answer is in the documents.
+- Fine-tuning a model to teach it facts that change.
+
+## Interview questions
+
+<InterviewQA lesson="12-why-rag" />

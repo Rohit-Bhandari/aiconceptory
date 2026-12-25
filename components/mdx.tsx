@@ -80,6 +80,8 @@ import { VoteReplay } from '@/components/lesson/VoteReplay';
 import { ToolReplay } from '@/components/lesson/ToolReplay';
 import { ContextWays } from '@/components/lesson/ContextWays';
 import { CachePlanner } from '@/components/lesson/CachePlanner';
+import { ParseCompare } from '@/components/lesson/ParseCompare';
+import { RagTrace } from '@/components/lesson/RagTrace';
 import { NerScorer } from '@/components/lesson/NerScorer';
 import type { MDXComponents } from 'mdx/types';
 
@@ -167,6 +169,8 @@ export function getMDXComponents(components?: MDXComponents) {
     ToolReplay,
     ContextWays,
     CachePlanner,
+    ParseCompare,
+    RagTrace,
     NerScorer,
     ...components,
   } satisfies MDXComponents;

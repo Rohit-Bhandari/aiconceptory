@@ -1,0 +1,347 @@
+{
+  "lesson": "12-ingesting-parsing",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "tables-figures-columns",
+      "tier": "must",
+      "question": "How do you handle tables, figures and multi-column PDFs in a retrieval pipeline?",
+      "tests": "Layout first, then a way for each element.",
+      "answer": "**First find the layout, then treat each kind of element in its own way. If you read everything as one stream of text, columns are mixed and tables lose their meaning.**\n\n**Why it is hard:** a PDF stores letters with positions, no columns and no tables. In my own small test, a simple tool put only 50% of the words of a two-column page into the right order. *Without an error message.*\n\n**1. Columns:** a layout tool marks blocks: title, paragraph, table, figure, header. Then the blocks are read in the right order. Headers and footers go out.\n\n**2. Tables:**\n- Keep rows, columns and *empty cells*. In plain text, \"Lathe 9 euros Friday\" no longer shows which column Friday belongs to.\n- Store them twice: as Markdown or HTML for reading, and as *a sentence per row* or a short description for searching.\n- Never cut without repeating the header.\n- If exact numbers or sums matter: also into a database.\n\n**3. Figures:**\n- Always keep the caption and the sentence that refers to it.\n- A vision model writes a description. This is what the search uses, and the picture itself is linked.\n- Read numbers from a chart only with a note, because they are estimates.\n\n**4. Keep the origin:** page and position for each block, so that the answer can point to it.\n\n**Choosing the tool:** simple pages with a simple tool, difficult pages with a layout model, and only the rest with a vision model. A quick check per page decides.\n\n**How I test it:** 50 to 100 pages of each type with the right result. Measured: order of the words, right cells, and in the end whether questions about tables are answered correctly.",
+      "followUps": [
+        "How do you handle a table that spans three pages?",
+        "When do you send the page as a picture to the model?",
+        "How do you recognise columns without a model?"
+      ],
+      "mistakes": [
+        "Naming one tool for everything.",
+        "Turning tables into plain lines.",
+        "Forgetting figures and captions."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2412.07626",
+        "https://github.com/docling-project/docling",
+        "https://github.com/jsvine/pdfplumber",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/ingesting-parsing"
+      ],
+      "reported": []
+    },
+    {
+      "id": "pdf-ingestion-design",
+      "tier": "must",
+      "question": "Design PDF ingestion for a RAG system with page-level citations. The files contain real text, scans, tables and repeated headers. Some are broken, and files are updated and deleted.",
+      "tests": "A robust flow, a decision per page, versions.",
+      "answer": "**A chain of small, repeatable steps with a saved result after each one. The decision about the method is made per page, and no file may disappear silently.**\n\n**The flow:**\n1. **Receive:** save the original, compute a fingerprint of the content. Known already? Stop.\n2. **Check:** does it open? Encrypted? Too large? If not usable: status \"failed\" with a reason, visible to the owner.\n3. **Decide per page:**\n\n| Page has | Way |\n|---|---|\n| Enough real text, simple layout | Simple tool |\n| Columns or tables | Layout model |\n| Hardly any text, large picture | OCR |\n\n4. **Clean:** lines that repeat at the same place on most pages are header or footer. Remove them from the text, but keep the printed page number.\n5. **Split** into chunks. Each one keeps its document, version, page and position.\n6. **Embed and store.**\n\n**Citations:** each chunk has a number in the prompt. The answer names the number, and the system turns it into \"Handbook, page 14\" with a link. I save both page numbers: the place in the file and the printed one.\n\n**Update:** the new version is processed completely *beside* the old one. Then I switch in one step. This way, nobody sees half a document. Unchanged chunks keep their vectors.\n\n**Delete:** remove it from the index, the caches and the saved texts, and check that a search no longer finds it.\n\n**Robust:** a queue with retries; each step can run twice without damage; after three failures, the file goes to a list for people.\n\n**What I watch:** files per status, time from arrival until searchable, share of pages without text, OCR confidence. If 3% of the pages are usually empty and today 20% are, somebody has sent something new.",
+      "followUps": [
+        "A 900-page file fails at page 612. What happens?",
+        "How do you recognise a header safely?",
+        "How do you prove a deletion?"
+      ],
+      "mistakes": [
+        "Deciding once per file.",
+        "Deleting the old version before the new one is ready.",
+        "Losing failed files without a message."
+      ],
+      "sources": [
+        "https://github.com/docling-project/docling",
+        "https://arxiv.org/abs/2401.05856",
+        "https://prachub.com/interview-questions/design-a-pdf-ingestion-and-retrieval-augmented-generation-pipeline",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/ingesting-parsing"
+      ],
+      "reported": [
+        {
+          "company": "Nike",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-pdf-ingestion-and-retrieval-augmented-generation-pipeline"
+        }
+      ]
+    },
+    {
+      "id": "is-parsing-the-problem",
+      "tier": "must",
+      "question": "Your RAG system gives poor answers. How do you find out whether parsing is the cause?",
+      "tests": "Look at stored text, compare with the original, separate the steps.",
+      "answer": "**I take ten wrong answers and compare three things for each: the original page, the stored text, and the chunk that was found. If the right answer is on the page but not in the stored text, it is parsing.**\n\nThis takes half an hour, and saves weeks of work on prompts.\n\n**A quick test in one step:** copy the right text *by hand* from the original into the prompt. If the answer is right now, the model is fine, and the error lies before it. Then the same with the *stored* text of this page. If it is wrong now, parsing is to blame.\n\n**Typical traces in the stored text:**\n\n| I see | Cause |\n|---|---|\n| Two topics alternate line by line | Columns were mixed |\n| Numbers without column names | Table was flattened |\n| The same sentence everywhere | Header or footer |\n| \"wash-\" and \"basin\" | Word was cut at the end of the line |\n| Nothing at all | Scan without OCR |\n| \"Cookies\", \"Log in\" | Web page not cleaned |\n\n**Search all documents automatically:**\n- Characters per page: very few means a scan, extremely many means repetition.\n- Share of words that are in a dictionary.\n- Lines that occur on almost every page.\n- Pages with a picture but without text.\n- Compared by source: one department often uses a special template.\n\n**What makes this harder:** a good model hides the damage. In my own test, it answered 8 of 10 questions correctly from mixed columns. The two errors took a detail from the neighbouring column and sounded normal. So \"it mostly works\" is no proof.\n\n**After that:** repair the most frequent page type first, read it again, and run the same questions again.",
+      "followUps": [
+        "How many pages do you look at?",
+        "What if only one source is affected?",
+        "How do you prevent it from happening again?"
+      ],
+      "mistakes": [
+        "Changing prompt and model first.",
+        "Looking only at the final answer.",
+        "Checking only the documents that already work."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2401.05856",
+        "https://arxiv.org/abs/2412.07626",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/ingesting-parsing"
+      ],
+      "reported": []
+    },
+    {
+      "id": "mixed-scans-and-text",
+      "tier": "must",
+      "question": "Some of your PDFs contain real text, some are scans, and some are mixed. How does the system decide, and how do you handle poor OCR?",
+      "tests": "Per page, several signals, quality checks, people.",
+      "answer": "**I decide for each page, with cheap signals: how much text does the page give, and how much of its area is covered by a picture? Bad OCR I recognise by missing text, not only by low confidence.**\n\n**The decision:**\n1. Read the text in the simple way.\n2. Enough readable text? Keep it.\n3. Hardly any text, but a large picture? OCR.\n4. Text exists, but is nonsense? Some scans contain an *old, bad OCR text*, invisible under the picture. If few words are real words, do OCR again.\n\n**Before OCR:** straighten the page, increase the contrast, use at least 200, better 300 dpi, choose the right language.\n\n**Recognise bad results:**\n- Confidence per line. *But it only judges the lines that were found.* In my own test at 72 dpi, one tool read only 1 of 6 lines, and was 99% sure.\n- So also: number of lines or characters compared with similar pages, and dark areas *without* recognised text.\n- Rules: does the date exist? Do the rows add up to the total?\n\n**Then in stages:**\n\n| Quality | What happens |\n|---|---|\n| Good | Into the index |\n| Medium | Second method, for example a vision model; compare both |\n| Bad | To a person, or marked as \"not readable\" |\n\nIf two methods disagree about a number, a person decides.\n\n**Vision models** read difficult pages better, but can *invent* fluent text that is not there. Classic OCR makes visible mistakes such as \"Jolnts\". For amounts, I therefore compare the two.\n\n**For the user:** answers from poor scans get a note and a link to the picture of the page. They can then check it themselves.",
+      "followUps": [
+        "How do you set the threshold for \"hardly any text\"?",
+        "What do you do with handwriting?",
+        "How do you control the costs of OCR?"
+      ],
+      "mistakes": [
+        "One decision for the whole file.",
+        "Trusting confidence alone.",
+        "Sending everything through the most expensive model."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2412.07626",
+        "https://github.com/RapidAI/RapidOCR",
+        "https://github.com/tesseract-ocr/tesseract",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/ingesting-parsing"
+      ],
+      "reported": []
+    },
+    {
+      "id": "pdf-to-markdown-service",
+      "tier": "often",
+      "question": "Design a service that turns PDFs into Markdown. Splitting needs CPU, OCR needs a GPU, and assembling needs memory. Consider one file with 1,000 pages, and many files at once.",
+      "tests": "Separate stages, batches for the GPU, order, fairness.",
+      "answer": "**Three separate stages with queues in between, and the page as the unit of work. So each stage can grow on its own, and the expensive GPU is always busy.**\n\n**Why separate?** If one machine does everything, the GPU waits while the CPU splits pages. That is wasted money.\n\n**The flow:**\n1. **Split (CPU):** turn pages into pictures in *parts* and save them in a file store. Never all 1,000 in memory: one page can need 25 MB.\n2. **OCR (GPU):** collects pages from *all* jobs and processes them in batches, for example 16 at a time or whatever has arrived after 50 ms.\n3. **Assemble (memory):** collects the results and writes them in page order.\n\nThe queues carry only links, not pictures.\n\n**Case 1: one large file, as fast as possible**\n- Many workers split different parts at the same time.\n- The first pages go to OCR while others are still being split.\n- Rough estimate: 1,000 pages, 10 pages per second per GPU, 5 GPUs: about 20 seconds plus start.\n- Results are sent in order as soon as they are ready. Page 5 waits for page 4.\n\n**Case 2: many files**\n- The caller gets a job number at once, and asks for the status or gets a message.\n- **Fairness:** the GPU takes pages from several customers in turn. Otherwise a 1,000-page file blocks a hundred short ones.\n- Scale by the *waiting time* in the queue, not by CPU load.\n\n**Errors:** save the result per page with a key made of file, page and version. After a crash, only the missing pages are repeated. If one page fails three times, the file is delivered with a gap and a clear note.\n\n**Tables over two pages** need a step that sees neighbouring pages. So the last stage does more than just stick them together.\n\n**I measure:** pages per second, GPU use, waiting time per stage, failed pages, price per 1,000 pages.",
+      "followUps": [
+        "What happens when the caller cancels?",
+        "How do you choose the batch size?",
+        "What if the result is too large for one answer?"
+      ],
+      "mistakes": [
+        "Keeping all pages in memory.",
+        "One queue without fairness.",
+        "Starting again from page 1 after an error."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-pdf-to-markdown-inference-api",
+        "https://prachub.com/interview-questions/design-file-processing-api-with-long-running-jobs",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/ingesting-parsing"
+      ],
+      "reported": [
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-pdf-to-markdown-inference-api"
+        },
+        {
+          "company": "Dropbox",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-file-processing-api-with-long-running-jobs"
+        }
+      ]
+    },
+    {
+      "id": "ten-million-scans",
+      "tier": "often",
+      "question": "Design a document pipeline: 10 million scanned PDFs in, structured fields out.",
+      "tests": "Types first, stages by cost, validation, people.",
+      "answer": "**Sort first, then take the cheapest method that is good enough for each type, check with rules, and let people see only the doubtful cases.**\n\n**First I ask:** which fields, and what does an error cost? One-time or continuous? Until when? How many document types?\n\n**Rough numbers:** 10 million files with 3 pages are 30 million pages. In 30 days, that is about 12 pages per second, day and night. If people check 1% of the files for one minute each, that is about 1,700 hours. So the share that goes to people decides the cost.\n\n**The flow:**\n1. **Pre-check:** duplicates, empty pages, unreadable files, rotation.\n2. **Recognise the type:** invoice, contract, form. Often 10 types cover 90%.\n3. **Read:** OCR with positions.\n4. **Extract, by type:**\n\n| Type | Method |\n|---|---|\n| Fixed form | Known places, very cheap |\n| Varying layout, many examples | Small trained model |\n| Rare or free text | Language or vision model with a fixed schema |\n\n5. **Check with rules:** date exists, sum fits, customer number is known.\n6. **Decide:** everything fits → save. Doubtful → a person, with the place on the page highlighted.\n\n**For each field, I save:** value, page, position, method, version, confidence. So every value can be proven, and only affected ones are read again.\n\n**Quality:** 200 checked documents per type. Measured *per field*, separately for \"wrong\" and \"missing\", because wrong is usually worse. Then also a random sample of the *accepted* ones. Otherwise I never see the errors that slip through.\n\n**Introduction:** first 10,000 files of one type. Corrections by people become training examples. Then the next type.\n\nThe question \"OCR or vision model?\" is answered per type by measurement, not once for all.",
+      "followUps": [
+        "How do you set the threshold for people?",
+        "How do you handle a new document type?",
+        "What do you do if quality slowly drops?"
+      ],
+      "mistakes": [
+        "Sending all pages to a large model.",
+        "Reporting one accuracy for everything.",
+        "Checking only the doubtful cases."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2412.07626",
+        "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/ingesting-parsing"
+      ],
+      "reported": [
+        {
+          "company": "Palantir",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Scale AI",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "extraction-vs-reference",
+      "tier": "often",
+      "question": "A program extracts fields from tax forms. You have the right values as JSON. Write an evaluation.",
+      "tests": "Match records, normalise, errors per field.",
+      "answer": "**Three steps: match the right records with each other, bring values into the same form, and count per field: right, wrong, empty.**\n\n```python\nimport re\n\ndef clean(field, value):\n    \"\"\"The same value should look the same, however it was written.\"\"\"\n    if value is None or str(value).strip() == \"\":\n        return None\n    text = str(value).strip()\n    if field in (\"wages\", \"tax\"):\n        return round(float(re.sub(r\"[^0-9.\\-]\", \"\", text)), 2)\n    if field == \"id\":\n        return re.sub(r\"\\D\", \"\", text)\n    return \" \".join(text.lower().split())\n\ndef evaluate(predicted, reference, key=\"id\"):\n    by_key = {clean(key, r[key]): r for r in predicted}\n    counts, missing = {}, 0\n    for truth in reference:\n        guess = by_key.pop(clean(key, truth[key]), None)\n        missing += guess is None\n        for field in truth:\n            c = counts.setdefault(field, {\"right\": 0, \"wrong\": 0, \"empty\": 0})\n            t = clean(field, truth[field])\n            g = clean(field, guess.get(field)) if guess else None\n            c[\"right\" if g == t else \"empty\" if g is None else \"wrong\"] += 1\n    return counts, missing, len(by_key)\n\nreference = [{\"id\": \"123-45-6789\", \"name\": \"Ana Ruiz\", \"wages\": 52000.5, \"tax\": 6100},\n             {\"id\": \"987-65-4321\", \"name\": \"Bo Lind\", \"wages\": 41000, \"tax\": 0}]\npredicted = [{\"id\": \"123456789\", \"name\": \"ANA  RUIZ\", \"wages\": \"52,000.50\", \"tax\": \"6,700\"},\n             {\"id\": \"987654321\", \"name\": \"Bo Lind\", \"wages\": \"41000.00\", \"tax\": \"\"}]\ncounts, missing, extra = evaluate(predicted, reference)\nprint(counts[\"name\"], counts[\"wages\"][\"right\"])  # {'right': 2, 'wrong': 0, 'empty': 0} 2\nprint(counts[\"tax\"])  # {'right': 0, 'wrong': 1, 'empty': 1}\nprint(missing, extra)  # 0 0\n```\n\n**Why like this?**\n- **Match by a key,** not by order. Otherwise one missing form shifts everything.\n- **Normalise carefully.** \"52,000.50\" and 52000.5 are equal. But too much normalising hides real errors.\n- **Wrong and empty separately.** A wrong value is accepted without notice. An empty one is seen.\n- **Zero is not empty.** In the example, the tax of the second person is 0, and the program returned nothing. This is an error.\n- **Missing and additional records** are counted, too.\n\n**What I would add:**\n1. If the *key itself* was read wrongly, nothing matches. Then match by several fields, for example name and address.\n2. The share of *completely right* forms. With 20 fields at 98% each, only about 67% of the forms are free of errors, if errors are independent.\n3. A tolerance only where the subject allows it. For money: none.\n4. A list of the errors with a picture of the place. Numbers show *that*, examples show *why*.\n\n**Be careful with leakage:** the examples in the prompt and the forms used for tuning must not be in the test. The *same template* in both also makes the result too good. So I split by template or by employer.",
+      "followUps": [
+        "What if the reference data contains errors?",
+        "How do you compare names with different spellings?",
+        "Which threshold would you use for going live?"
+      ],
+      "mistakes": [
+        "Comparing the texts character by character.",
+        "One percentage for everything.",
+        "Counting zero as empty."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/extract-w-2-pdf-data-and-evaluate-it-against-reference-json",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/ingesting-parsing"
+      ],
+      "reported": [
+        {
+          "company": "Additive AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/extract-w-2-pdf-data-and-evaluate-it-against-reference-json"
+        }
+      ]
+    },
+    {
+      "id": "clean-ocr-text",
+      "tier": "often",
+      "question": "You get a large amount of text from OCR, full of errors. How do you clean it?",
+      "tests": "Find the error types, safe rules first, do not invent.",
+      "answer": "**First find out which errors occur, then repair the safe ones with rules, and only the rest with a model. And always keep the original, because each repair can also destroy something.**\n\n**1. Look:** 200 random lines beside the picture. Sort the errors:\n\n| Error | Example |\n|---|---|\n| Similar signs | \"l\" and \"1\", \"O\" and \"0\", \"rn\" and \"m\" |\n| Spaces | \"0171224466\", \"th e\" |\n| Cut words | \"wash-\" / \"basin\" |\n| Repetition | Header on every page |\n| Wrong order | Columns mixed |\n| Nonsense | Dust read as signs |\n\n**2. Safe rules:** unify signs (Unicode), remove headers, join cut words if the joined word exists in a dictionary, unify spaces.\n\n**3. With context:** in a field for amounts, \"l5O\" is almost certainly \"150\". In normal text, I would not touch it.\n\n**4. A language model for the rest:** it gets the line and the instruction to correct only reading errors. Then I compare: has more than a small part changed? Has a number or a name changed? Then discard it. The danger is a model that writes *smooth* text which was never there.\n\n**5. Sort out:** pages with too many unreadable words. Less text is better than wrong text.\n\n**6. Measure:** 300 lines corrected by hand. Share of wrong signs and words *before and after*. And separately: how many lines that were *right* were damaged?\n\n**If the text is for training a model,** I also remove duplicates and personal data, and split training and test *by document*, not by line.\n\n**The best repair comes earlier:** if one source is bad, a new scan with a better resolution is often cheaper than any cleaning.",
+      "followUps": [
+        "How do you recognise columns that were mixed?",
+        "How do you repair numbers without context?",
+        "When do you throw a page away?"
+      ],
+      "mistakes": [
+        "Letting a model rewrite everything.",
+        "Not keeping the original.",
+        "Measuring only corrected, not newly damaged lines."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/clean-ocr-data-and-build-an-llm-dataset",
+        "https://arxiv.org/abs/2412.07626",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/ingesting-parsing"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/clean-ocr-data-and-build-an-llm-dataset"
+        }
+      ]
+    },
+    {
+      "id": "which-metadata",
+      "tier": "often",
+      "question": "Which metadata do you save with each passage during ingestion, and what for?",
+      "tests": "Each field has a use; exact origin; versions.",
+      "answer": "**I save what I will need later to filter, to prove, to understand, to update and to delete. What is not saved while reading can hardly be recovered later.**\n\n| Purpose | Fields |\n|---|---|\n| **Prove** | Document, link, page, position on the page |\n| **Understand** | Title, chapter headings, language |\n| **Filter** | Date, valid from and until, type, department |\n| **Protect** | Who may see it (groups), customer |\n| **Update** | Fingerprint, version, time of loading |\n| **Repeat** | Parser and version, embedding model |\n\n**Three decisions that matter:**\n\n**1. The exact origin.** Page and position, so that the user can see the sentence highlighted. The answer refers to a *fixed version*. If the document changes tomorrow, yesterday's citation must still be right.\n\n**2. Rights as groups, not as names.** If Ana changes the department, only her membership changes, not a million passages. The filter works *in* the search, not afterwards in the prompt.\n\n**3. Date with meaning.** \"Changed on\" is the date of the file. \"Valid from\" is the date of the rule. For questions such as \"what applies today?\", only the second one helps. If it stands only in the text, extract it while reading.\n\n**Headings into the text, too:** \"It costs sixty euros\" is not found by a search for \"course on turning\". With the heading before it, it is.\n\n**What I do not do:** collect 50 fields \"just in case\". Each one must be filled, checked and kept up to date. A date that is wrong in 30% of the cases is worse than none, because the filter silently hides the right documents. So I measure for each field: how often is it filled, and how often is it right?",
+      "followUps": [
+        "Rights change every day. What do you do?",
+        "What if a document has no date?",
+        "Which metadata belongs into the prompt?"
+      ],
+      "mistakes": [
+        "Saving only the file name.",
+        "Confusing file date and validity.",
+        "Filtering on fields that nobody has checked."
+      ],
+      "sources": [
+        "https://github.com/docling-project/docling",
+        "https://arxiv.org/abs/2401.05856",
+        "https://prachub.com/interview-questions/design-retrieval-augmented-answers-from-a-document-vault",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/ingesting-parsing"
+      ],
+      "reported": [
+        {
+          "company": "Harvey",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-retrieval-augmented-answers-from-a-document-vault"
+        }
+      ]
+    },
+    {
+      "id": "evaluate-pdf-agent",
+      "tier": "senior",
+      "question": "You see the code that evaluates an agent which answers questions about PDFs. Walk me through it. What do you check, and what would you improve?",
+      "tests": "Path of one case, separate stages, trust in the judge.",
+      "answer": "**I follow one single case from the file to the number. On the way, I ask at each step: could the evaluation call a good answer bad, or a bad one good?**\n\n**1. Overview (first five minutes):** where are the cases? What runs the agent? What compares? What comes out at the end?\n\n**2. One case in detail:** file, question, expected answer, expected page. I run it and look at everything in between.\n\n**3. Are the stages separate?**\n\n| Stage | Question |\n|---|---|\n| Reading | Is the right text there? |\n| Finding | Was the right page opened? |\n| Answering | Is the answer right and supported? |\n| Way | How many steps, how much time and money? |\n\nIf there is only one final number, this would be my first improvement. Then each error belongs to exactly one stage.\n\n**4. Usual errors in such code:**\n- **Page numbers:** starts at 0 or at 1? Place in the file or printed number? One wrong step makes all sources \"wrong\".\n- **Tables:** compared as text, so that a different space counts as an error. Better cell by cell.\n- **Numbers:** \"1.2 million\" against \"1,200,000\".\n- **Swallowed errors:** the agent crashes, and the case is simply missing from the average. It must count as wrong.\n- **Several right answers or pages,** but only one is accepted.\n- **Leakage:** the expected answer stands in the prompt or in the file name.\n\n**5. If a model is the judge:** is it checked against people? I take 50 cases and compare. Does it prefer long answers?\n\n**6. Chance:** agents act differently each time. So several runs per case, and report the spread.\n\n**What I improve first:** separate stages, crashes count, and a page with the errors to read. Then more cases of the kinds that fail most often: scans, tables over two pages, questions *without* an answer in the file.",
+      "followUps": [
+        "How would you test the evaluation itself?",
+        "One case is sometimes right, sometimes wrong. What do you do?",
+        "How do you choose new cases?"
+      ],
+      "mistakes": [
+        "Explaining the code line by line.",
+        "Trusting the final number.",
+        "Not asking about crashed cases."
+      ],
+      "sources": [
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://arxiv.org/abs/2412.07626",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/ingesting-parsing"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/walk-through-an-agentic-pdf-evaluation-codebase"
+        }
+      ]
+    },
+    {
+      "id": "session-200-documents",
+      "tier": "senior",
+      "question": "A user uploads up to 200 documents and wants to ask questions about them right away. Design ingestion and answering for such sessions.",
+      "tests": "Visible progress, partial readiness, separation, limits.",
+      "answer": "**Process in the background, make each document usable as soon as it is ready, and always say honestly how much has already been read.**\n\n**First I ask:** how large are the files? How long does a session live? May others see it? How quickly is the first answer expected?\n\n**Loading:**\n1. The files go directly into the file store. The user immediately sees a list with a status for each: waiting, being read, ready, failed.\n2. A queue distributes *pages* to workers. Small files first, so that something is ready quickly.\n3. When a document is ready, all its passages become visible in one step.\n4. Known files (same fingerprint, *same customer*) are not processed again.\n\n**Rough estimate:** 200 files with 20 pages are 4,000 pages. At 50 pages per second for normal text, 80 seconds. With OCR at 5 pages per second, more than 13 minutes. So scans determine the plan.\n\n**Questions before everything is ready:**\n- Allowed, but with a note: \"Based on 140 of 200 documents.\"\n- For questions about *all* documents (\"Which contracts have ...?\"), I offer to wait. A half answer looks like a complete one.\n- When more documents are ready, I offer to answer again.\n\n**Answering:** search only within this session. With 4,000 pages, an *exact* comparison of all vectors is fast enough, and needs no special index. This makes deleting simple.\n\n**Time per answer,** for example 4 seconds: search 0.1, sorting 0.3, first word after 1, the rest while it is being written.\n\n**Separation:** the session number comes from the login, never from the question. It is in every query and every cache key.\n\n**Limits:** per customer, pages at the same time and tokens per minute. Otherwise one user with 200 scans blocks all the others.\n\n**At the end:** after 24 hours, for example, delete files, texts, vectors and caches. Tell the user beforehand.\n\n**Failed files** stay visible with a reason. The worst result is an answer that silently ignores three documents.",
+      "followUps": [
+        "One of the 200 files never finishes. What happens?",
+        "When would you need an approximate index?",
+        "May two customers share the cache for the same file?"
+      ],
+      "mistakes": [
+        "Letting the user wait until everything is ready.",
+        "Answering without mentioning missing documents.",
+        "Sharing caches between customers."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/ingest-and-serve-rag-sessions-with-up-to-200-documents",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/ingesting-parsing"
+      ],
+      "reported": [
+        {
+          "company": "Qualified Health",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/ingest-and-serve-rag-sessions-with-up-to-200-documents"
+        }
+      ]
+    },
+    {
+      "id": "enrich-with-rate-limits",
+      "tier": "senior",
+      "question": "A pipeline sends millions of documents to an external LLM API and writes back a summary and keywords. The API often answers \"too many requests\". Design it, with no double work, and with a way to repeat the last five days.",
+      "tests": "Shared limit, claims with expiry, idempotent writes, replay.",
+      "answer": "**All workers share one limit, each document is claimed by one worker for a limited time, and each write can be repeated without damage. Then repeating the last five days is just a normal run.**\n\n**1. A shared speed limit**\n- The API counts for the whole account. If each of 100 workers waits on its own, they all come back at the same time.\n- So one central place gives out permits for requests *and* tokens.\n- On \"too many requests\" (code 429): lower the *common* speed, respect the waiting time stated in the answer, then increase slowly. Waiting times get a random part.\n- After many errors in a row: pause everything and only test with single requests.\n\n**2. No double work**\n- Key: document + version of the content + version of the prompt + model.\n- A worker *claims* a row with an expiry time, for example five minutes, in one indivisible step.\n- If the worker dies, the claim expires, and another one takes over.\n- Writing: \"insert, or replace if the key is the same\". And only if the claim is still valid, so that a slow worker does not overwrite a newer result.\n\n**An honest limit:** a crash after the API's answer but before saving costs one double request. This cannot be excluded completely. The *result* still exists only once.\n\n**3. Repeat five days**\n- Create new entries with a new prompt version, instead of deleting the old ones.\n- Lower priority than new documents, with its own share of the limit, for example 30%.\n- Switch over when the new version is complete and a sample looks good.\n\n**4. Save money:** batch interfaces of the providers are often cheaper if hours do not matter. Skip unchanged documents. Shorten long ones sensibly.\n\n**5. Bad answers:** check the format. After two failed attempts, into a separate list, so that one strange document does not block everything.\n\n**6. I watch:** age of the oldest waiting document, share of 429, requests per successful result, cost per 1,000 documents, size of the error list. The *age* says more than the length of the queue.",
+      "followUps": [
+        "How long should a claim be valid?",
+        "How do you calculate how long the repetition takes?",
+        "What if the provider is down for hours?"
+      ],
+      "mistakes": [
+        "Letting each worker wait on its own.",
+        "Promising \"exactly once\" with an external API.",
+        "Letting the repetition block new documents."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/batch-llm-document-enrichment-pipeline-with-fleet-wide-429-backoff-dedup-and-replay",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/ingesting-parsing"
+      ],
+      "reported": [
+        {
+          "company": "Scribd",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/batch-llm-document-enrichment-pipeline-with-fleet-wide-429-backoff-dedup-and-replay"
+        }
+      ]
+    }
+  ]
+}
