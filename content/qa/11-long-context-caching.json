@@ -1,0 +1,348 @@
+{
+  "lesson": "11-long-context-caching",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "lost-in-the-middle",
+      "tier": "must",
+      "question": "What is the \"lost in the middle\" problem, and what do you do about it?",
+      "tests": "The effect, its causes, practical remedies.",
+      "answer": "**Models use facts at the beginning and at the end of a long input better than facts in between. So the same fact can be found or overlooked, depending on its place.**\n\nIt became known through a study of 2023 (Liu and others): with 20 documents, models answered best when the right one was first or last.\n\n**From my own small test:** a list of 200 entries, and a question about one of them. Right answers of 20, by place: 19 at the start, 13, 11, 7 at three quarters, 15 at the end.\n\n**Why?** Not fully understood. Contributing factors: during training, the most useful information is often near or at the beginning; attention likes to focus on the first tokens; and with more text, there are more similar places that compete.\n\n**What I do, in this order:**\n1. **Send less.** Search, sort strictly, few passages.\n2. **Place well:** the best passage at the edge, usually directly before the question.\n3. **Question before and after the text.** In my test, this raised the result from 65 to 95 of 100. The price: the beginning now changes each time, and the prompt cache no longer works.\n4. **Quote first, then answer.**\n5. **In parts,** if everything has to be considered.\n\n**What I do not do:** rely on \"our model has a million tokens\". The window says what fits, not what is used.\n\n**How I test it for my own case:** real documents, facts at 0, 25, 50, 75 and 100% of the length, questions in *other words* than in the text, and also questions without an answer in the text. The table by place and length shows where it begins to fail.\n\nNewer large models are much better at simple searching. With several connected facts, or with similar wrong ones, the length still counts.",
+      "followUps": [
+        "How would you order ten passages?",
+        "Why does the question before the text help?",
+        "Does a reranker solve the problem?"
+      ],
+      "mistakes": [
+        "Presenting it as solved or as unsolvable.",
+        "Naming only a larger window."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2307.03172",
+        "https://arxiv.org/abs/2502.05167",
+        "https://ai.google.dev/gemini-api/docs/long-context",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/long-context-caching"
+      ],
+      "reported": [
+        {
+          "company": "Moonshot AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "cache-hit-rate-low",
+      "tier": "must",
+      "question": "You have switched on prompt caching, but only 5% of the tokens come from the cache. How do you find the cause?",
+      "tests": "Compare beginnings, times, sizes.",
+      "answer": "**The cache compares from the beginning and stops at the first difference. So I take two consecutive requests, lay them side by side, and look for the first token that differs.**\n\n**The usual causes:**\n\n| Cause | How I notice it | Repair |\n|---|---|---|\n| Time, request number, user name at the front | Difference in the first lines | Move to the end |\n| Tools or JSON fields in changing order | Same content, other text | Sort them |\n| Different tools per request | Differences in the tool part | Always the same set |\n| Documents before the fixed rules | Difference after a few lines | Rules first |\n| Old messages are changed or cut off | Difference in the middle of the conversation | Only append, shorten rarely |\n| Too few requests | Time between two requests above the lifetime | Longer lifetime, or no cache |\n| Beginning too short | Below the minimum of the model | Nothing to gain |\n| Requests start at the same moment | The first ones all write | Finish one first, then the others |\n| Other model or settings | Different version in the log | Unify |\n\n**The numbers for it:** each answer reports tokens written, read from the cache, and normal ones. I put them on a chart, per feature and prompt version. \"Much written, little read\" means: the beginning changes, or the requests come too rarely.\n\n**How much would be possible?** I calculate it: share of the fixed part × chance that the next request comes in time. With 30% fixed text, 90% is impossible, and 5% may even be normal.\n\n**So that it stays good:** a test in the build process that builds the prompt twice with different users and times and compares the length of the common beginning. If it falls below a limit, the change is stopped. And an alarm if the share falls after a release.\n\n**The expected effect:** in an example with 9,000 fixed and 120 changing tokens and one request per minute, the right order lowers the input price to about 12%.",
+      "followUps": [
+        "The common beginning is identical, and there is still no hit. What else can it be?",
+        "How do you deal with a personal greeting?",
+        "May two customers share a cache?"
+      ],
+      "mistakes": [
+        "Extending the lifetime without comparing the texts.",
+        "Looking only at the average over all features."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+        "https://developers.openai.com/api/docs/guides/prompt-caching",
+        "https://ai.google.dev/gemini-api/docs/caching",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/long-context-caching"
+      ],
+      "reported": [
+        {
+          "company": "Character.AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "prompt-versioning-rollback",
+      "tier": "must",
+      "question": "How do you manage prompts in production, so that you can always go back?",
+      "tests": "Unchangeable versions, pointers, attribution.",
+      "answer": "**A version contains everything that influences the answer, and is never changed. \"Live\" is only a pointer to a version. So going back takes seconds.**\n\n**What belongs in a version:** text with placeholders, exact model version, settings, tools with descriptions, form of the answer, rules for the search. If only the text is versioned, nobody can explain why the answers changed after a new model.\n\n**The path of a change:**\n1. New version, with author and reason.\n2. Automatic tests: form, dangerous cases, quality compared with the live version, price and cache.\n3. A second person agrees.\n4. First silently, then for 5% of the users, then for all.\n5. Every answer carries the id of its version in the log.\n\n**Going back:**\n- The pointer returns to the previous version. No test, no release, but a message to the team.\n- **When automatically?** If clear signs break a limit: unreadable answers, errors, price per request. For quality judgements, a person decides.\n- **Practise it.** A way back that nobody has tried does not work on the day it is needed.\n\n**What going back does not repair:**\n- Conversations that already contain wrong messages.\n- Data that the new version has written, for example memories.\n- A model that the provider has changed behind the same name. So use fixed versions.\n- A new form of the answer that the program already expects. So change the program and the prompt so that both forms work for some time.\n\n**Repository or separate tool?** I begin in the code repository: reviews, tests and history are already there. A tool becomes useful when specialists change prompts themselves. Then it needs the same checks, plus a copy in the program, so that the app still works if the tool is down.",
+      "followUps": [
+        "Two teams use the same prompt. What do you do?",
+        "A prompt consists of five building blocks. What is the version?",
+        "How long do you keep old versions?"
+      ],
+      "mistakes": [
+        "Changing prompts directly in production.",
+        "Versioning only the text."
+      ],
+      "sources": [
+        "https://developers.openai.com/api/docs/guides/prompting",
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+        "https://martinfowler.com/articles/feature-toggles.html",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/long-context-caching"
+      ],
+      "reported": [
+        {
+          "company": "Luma AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/manage-prompt-and-model-behavior-in-production"
+        }
+      ]
+    },
+    {
+      "id": "long-context-or-retrieval",
+      "tier": "must",
+      "question": "When do you put a whole contract or a whole code base into the context, and when do you search for passages? Defend it with numbers.",
+      "tests": "Size, number of questions, connections, price.",
+      "answer": "**One contract: often the whole one. A code base or an archive: search. What decides are size, number of questions per document, and whether the parts refer to each other.**\n\n**An example.** A contract with 60 pages has about 40,000 tokens. Prices: 2 dollars per million read, a tenth from the cache, writing 1.25 times as much.\n\n| Way | Per question |\n|---|---|\n| Whole contract, no cache | 8.0 cents |\n| Whole contract, 10 questions in a row with a cache | 1.7 cents on average |\n| Search, 5 passages, 3,000 tokens | 0.6 cents |\n\nSo the whole contract costs about three times as much as a search, *with* the cache. For a lawyer, 1.7 cents do not matter. An overlooked clause does.\n\n**For the whole contract:**\n- Definitions stand on page 3 and apply on page 47.\n- \"Is there *no* rule on X?\" can only be answered by someone who has read everything.\n- No search that can fail, fewer parts to build.\n\n**For searching:**\n- 10,000 contracts simply do not fit.\n- The first word comes faster.\n- Rights and freshness per document can be checked before.\n- Less distraction, clear sources.\n\n**The code base:** a million lines are more than ten million tokens. Even if it fitted, each request would be slow and expensive, and most of it would distract. In addition, the code changes all the time, so the cache would break. So: search by names and by meaning, follow the calls, and read whole *files* where it matters.\n\n**The mixture is often best:** find the right documents by search, and then put these *whole* into the context.\n\n**How I would prove it:** 100 real questions, both ways, compared by right answers, *overlooked* rules, price, and time to the first word. Sorted by kind of question, since the winner is usually not the same for all.",
+      "followUps": [
+        "The contract has 400 pages. What changes?",
+        "How do you answer 'Is there no such clause?' with a search?",
+        "What would have to happen for you to give up the search?"
+      ],
+      "mistakes": [
+        "Answering in general, without asking for size and number of questions.",
+        "Comparing prices without the cache."
+      ],
+      "sources": [
+        "https://ai.google.dev/gemini-api/docs/long-context",
+        "https://arxiv.org/abs/2307.03172",
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/long-context-caching"
+      ],
+      "reported": [
+        {
+          "company": "Harvey",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Moonshot AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Cursor",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "cache-breakeven",
+      "tier": "often",
+      "question": "Writing into the cache costs 1.25 times the normal price, reading 0.1 times. From which traffic on does it pay off? What about a longer lifetime at 2 times the price?",
+      "tests": "Chance of a hit, expected price.",
+      "answer": "**It depends on the chance that the next request comes before the cache is deleted. With the usual five minutes, it pays off from about 3 requests per hour, with one hour already from 1.**\n\n```python\nfrom math import exp\n\ndef cost_share(per_hour, lifetime, write, read=0.1):\n    \"\"\"Price of a shared beginning compared with no cache. Requests arrive by chance.\"\"\"\n    hit = 1 - exp(-per_hour * lifetime / 3600)          # chance that the last request was recent enough\n    return hit * read + (1 - hit) * write\n\ndef pays_off_from(lifetime, write, read=0.1):\n    \"\"\"Smallest number of requests per hour at which the cache saves money.\"\"\"\n    n = 1\n    while cost_share(n, lifetime, write, read) >= 1:\n        n += 1\n    return n\n\nprint([round(cost_share(n, 300, 1.25), 2) for n in (2, 12, 60)])       # [1.07, 0.52, 0.11]\nprint([round(cost_share(n, 3600, 2.0), 2) for n in (2, 12, 60)])       # [0.36, 0.1, 0.1]\nprint(pays_off_from(300, 1.25), pays_off_from(3600, 2.0))              # 3 1\n```\n\n**The idea:** if requests arrive by chance with an average rate, the pause until the next one is shorter than the lifetime L with the chance 1 − exp(−rate × L). A hit costs 0.1, a miss 1.25.\n\n**Without chance, for a fixed number of uses in time:** n uses cost 1.25 + 0.1 × (n − 1). For two uses, this is 1.35 instead of 2. So the *second* use already pays for it.\n\n**Which lifetime?** At 12 requests per hour: 0.52 with five minutes, 0.10 with one hour. At 60 per hour, both are about equal (0.11 and 0.10). The longer one is worth it when pauses of more than five minutes are common, for example in a conversation where people think.\n\n**What the simple formula leaves out:**\n- Only the *shared* part becomes cheaper. The question and the answer cost the same as before.\n- Traffic is not even. At night, the cache goes cold. I would calculate with the real times from the log.\n- With several servers, a hit is not guaranteed.\n- Very short beginnings are not stored at all.\n- The first word also comes earlier, and this may be worth more than the money.\n\n**Keeping it alive artificially** with empty requests: possible, but it costs a reading each time. Every four minutes, that is 15 × 0.1 = 1.5 per hour. A longer lifetime for a single 2 is usually simpler.\n\n**In practice:** I switch it on, look at the reported tokens after a day, and compare with this calculation. If they differ greatly, the beginning is not as constant as we think.",
+      "followUps": [
+        "How does the calculation change for a growing conversation?",
+        "Which rate do you use if there is much traffic by day and none at night?",
+        "What if the provider charges for storage per hour?"
+      ],
+      "mistakes": [
+        "Forgetting the extra price for writing.",
+        "Calculating the saving on the whole prompt."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+        "https://developers.openai.com/api/docs/guides/prompt-caching",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/long-context-caching"
+      ],
+      "reported": []
+    },
+    {
+      "id": "ab-test-varying-outputs",
+      "tier": "often",
+      "question": "A feature gives a different answer to the same input each time. How do you still test fairly whether a new prompt version is better?",
+      "tests": "Two sources of variation, repeats offline, users as the unit online.",
+      "answer": "**There are two kinds of variation: between the cases, and between repeats of the same case. I measure the second one first, by testing the old version against itself.**\n\n**1. Old against old.** The same version, twice, on the same cases. If the results differ by 3 points, this is the noise. A gain of 2 points then proves nothing.\n\n**2. Offline, in pairs.** Both versions answer the same cases, each several times (for example 3 to 5). For each case, I take the average, and compare these averages.\n\n**More cases or more repeats?** Nearly always more *cases*. Repeats only reduce the variation within a case. An example: variation between cases 0.4, within 0.3. With 100 cases and 1 repeat, the uncertainty is √(0.16/100 + 0.09/100) = 0.050. With 5 repeats, it is 0.042. With 500 cases and 1 repeat, it is 0.022, for the same number of calls.\n\n**3. Consistency is a result of its own.** Two versions can be equally good on average, and one gives three different answers to the same question. For a support assistant, this is a disadvantage. So I also measure how often repeats agree.\n\n**4. Online:**\n- The unit is the *user*, always with the same version.\n- The variation of the answers is then simply part of the variation between users. It makes the test longer, but not wrong.\n- Main measure: what the user achieves, not whether the text is beautiful.\n- Fixed duration, calculated beforehand.\n\n**5. The judge varies too.** If a model grades, it should not know the version, the order should be changed, and people check a sample.\n\n**Temperature 0 for the test only?** No. I test with the settings that users will get.\n\n**The decision:** a clearly better average, no worse group, consistency not worse, price and time in the limits.",
+      "followUps": [
+        "How many repeats do you need per case?",
+        "The new version is better, but less consistent. What now?",
+        "What do you do if there are only 200 users?"
+      ],
+      "mistakes": [
+        "Running each version once and comparing.",
+        "Counting repeats as independent cases."
+      ],
+      "sources": [
+        "https://www.exp-platform.com/Documents/GuideControlledExperiments.pdf",
+        "https://arxiv.org/abs/2411.00640",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/long-context-caching"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/a-b-testing-a-generative-ai-feature-whose-outputs-vary-from-run-to-run"
+        }
+      ]
+    },
+    {
+      "id": "long-context-test",
+      "tier": "often",
+      "question": "A model promises 200,000 tokens. How do you test whether it really uses them for your task? Write the core.",
+      "tests": "Place, length, harder than searching for a sentence.",
+      "answer": "**I hide known facts in texts of different length at different places, and look at the table of right answers. Then I make it harder, since finding one odd sentence is too easy.**\n\n```python\nimport random\n\ndef make_test(filler, fact, question, answer, length, place, count, seed=0):\n    \"\"\"filler: many neutral sentences. place: 0 = beginning, 1 = end. length and count(text) in tokens.\"\"\"\n    r = random.Random(seed)\n    body, size = [], count(fact)\n    while size < length:\n        body.append(r.choice(filler))\n        size += count(body[-1])\n    body.insert(round(place * len(body)), fact)\n    return {\"prompt\": \" \".join(body) + \" \" + question, \"answer\": answer, \"length\": length, \"place\": place}\n\ndef table(model, tests):\n    \"\"\"model(prompt) returns a text. Share of right answers for each length and place.\"\"\"\n    seen = {}\n    for t in tests:\n        right = t[\"answer\"].lower() in model(t[\"prompt\"]).lower()\n        seen.setdefault((t[\"length\"], t[\"place\"]), []).append(right)\n    return {k: sum(v) / len(v) for k, v in seen.items()}\n\ncount = lambda text: len(text.split())\nfiller = [\"The river was calm that day.\", \"Nobody opened the old gate.\", \"A train passed in the distance.\"]\ntests = [make_test(filler, \"The cook hid the key in a teapot.\", \"Where is the key?\", \"teapot\", n, p, count, seed=s)\n         for n in (50, 400) for p in (0, 0.5, 1) for s in range(5)]\nforgetful = lambda prompt: prompt[:300] + prompt[-300:]                 # a stand-in that reads only both ends\nprint(table(forgetful, tests))\n# {(50, 0): 1.0, (50, 0.5): 1.0, (50, 1): 1.0, (400, 0): 1.0, (400, 0.5): 0.0, (400, 1): 1.0}\n```\n\nThe stand-in reads only both ends. The table shows its weakness at once: 0.0 for long texts in the middle. *This is how I test the test,* before I pay for a real model.\n\n**Why this is not enough:** \"The key is in a teapot\" in a text about trains stands out. Many models solve this up to their full length, and still fail in real tasks.\n\n**Four steps towards reality:**\n\n| Step | Example |\n|---|---|\n| Other words | Fact: \"Mia lives next to the opera house.\" Question: \"Who has been to Sydney?\" is unfair, \"Who lives near a theatre?\" is good |\n| Similar wrong facts | Ten keys, ten hiding places |\n| Several facts | \"How many of the people live in the south?\" |\n| No answer | The model should say that it is not there |\n\n**With my own documents:** I take real contracts, change *one* number, and ask for it. So the model cannot know the answer from its training.\n\n**What I vary:** length (10,000 to 200,000), place (5 positions), kind of question. With 20 cases per field, the uncertainty is still about ±20 points, so I look at patterns and not at single fields.\n\n**In addition:** time to the first word and price per length. An answer after 40 seconds may be right and still useless.\n\n**The result is a limit for our app,** for example: \"Up to 60,000 tokens, no loss. Above that, we search.\" I repeat the test for each new model version.\n\n**What usually breaks first** on the way from 8,000 to several hundred thousand tokens: first the combining of several facts, then finding in the middle, and last the simple finding. Money and waiting time rise from the beginning.",
+      "followUps": [
+        "How do you prevent the filler text from containing the answer?",
+        "What would you test for a coding assistant?",
+        "The maker shows 100% in such a test. What do you think?"
+      ],
+      "mistakes": [
+        "Testing only one position.",
+        "Using facts that the model knows anyway."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2404.06654",
+        "https://arxiv.org/abs/2502.05167",
+        "https://arxiv.org/abs/2406.10149",
+        "https://arxiv.org/abs/2307.03172",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/long-context-caching"
+      ],
+      "reported": [
+        {
+          "company": "Moonshot AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "prompt-registry-code",
+      "tier": "often",
+      "question": "Write a small registry for prompt versions: unchangeable versions, going live only after a test, and a way back.",
+      "tests": "Id from the content, a gate, a log.",
+      "answer": "**The id is calculated from the content. Going live is a move of a pointer, and only a tested version passes the gate. Going back needs no test.**\n\n```python\nimport hashlib, json\n\nclass PromptRegistry:\n    def __init__(self, gate):\n        self.gate, self.versions, self.results, self.live, self.log = gate, {}, {}, {}, []\n\n    def register(self, name, template, model, settings):\n        \"\"\"Everything that influences the answer is part of the version.\"\"\"\n        body = json.dumps([name, template, model, settings], sort_keys=True)\n        version = hashlib.sha256(body.encode()).hexdigest()[:10]\n        self.versions[version] = {\"name\": name, \"template\": template, \"model\": model, \"settings\": settings}\n        return version\n\n    def record(self, version, result):\n        self.results[version] = result\n\n    def promote(self, version, who):\n        \"\"\"Only a tested version may go live.\"\"\"\n        name = self.versions[version][\"name\"]\n        if version not in self.results:\n            raise PermissionError(\"no test result for this version\")\n        if not self.gate(self.results[version], self.results.get(self.live.get(name))):\n            raise PermissionError(\"the test was not good enough\")\n        self._set(name, version, who)\n\n    def rollback(self, name, who):\n        \"\"\"No new test: this version was already live. In an emergency, seconds count.\"\"\"\n        before = [old for n, old, new, _ in self.log if n == name and new == self.live[name] and old]\n        if not before:\n            raise LookupError(\"no earlier version\")\n        self._set(name, before[-1], who)\n\n    def _set(self, name, version, who):\n        self.log.append((name, self.live.get(name), version, who))\n        self.live[name] = version\n\nbetter = lambda new, old: new[\"dangerous\"] == 0 and (old is None or new[\"right\"] >= old[\"right\"] - 1)\nr = PromptRegistry(better)\na = r.register(\"triage\", \"Sort: {text}\", \"model-1\", {\"temperature\": 0})\nb = r.register(\"triage\", \"Sort: {text}\", \"model-2\", {\"temperature\": 0})\nr.record(a, {\"right\": 90, \"dangerous\": 0})\nr.promote(a, \"mia\")\nfor result in ({\"right\": 95, \"dangerous\": 1}, {\"right\": 94, \"dangerous\": 0}):\n    r.record(b, result)\n    try:\n        r.promote(b, \"tom\")\n        print(\"live:\", r.live[\"triage\"] == b)\n    except PermissionError as e:\n        print(\"refused:\", e)\nr.rollback(\"triage\", \"mia\")\nprint(a != b, r.live[\"triage\"] == a, len(r.log))\n# refused: the test was not good enough\n# live: True\n# True True 3\n```\n\n**What the example shows:** the same text with another model is a *new* version (`a != b`). With one dangerous mistake, it is refused although it is better on average. After the repair, it passes. Then the way back.\n\n**Decisions:**\n- **Everything in the id:** template, model, settings. The keys are sorted, so that the order of the fields does not matter.\n- **The gate is a function from outside.** Each feature has its own limits.\n- **The way back takes the version that was live before this one,** from the log. No test, because in an emergency seconds count.\n- **The log is only appended.** It answers the question \"What was live on Tuesday at 14:10?\", if the time is added.\n\n**What is missing for real use:**\n- Storage in a database. Moving the pointer and writing the log must happen together (transaction), and two people at the same time must not overwrite each other: \"change only if live is still X\".\n- Results belong to a version *and* a version of the test set.\n- Rights: who may register, who may go live. Two people for dangerous features.\n- The app keeps a copy of the live version. If the registry is down, it continues with the last known one.\n- Splitting among users, by a fixed calculation from the user id.\n\n**Tests:** the same content gives the same id; without a result, going live is refused; back twice in a row; an unknown name; a version of another prompt.\n\n**An interesting question is \"back twice\".** With this version, the second call goes back to the state before the *last* appearance of the current version. I would show the user the history and let them choose, instead of guessing.",
+      "followUps": [
+        "How do you give 5% of the users the new version?",
+        "How do you move prompts to another provider step by step?",
+        "Where do you store the texts of the examples?"
+      ],
+      "mistakes": [
+        "Counting versions up by hand.",
+        "Demanding tests for the way back."
+      ],
+      "sources": [
+        "https://docs.python.org/3/library/hashlib.html",
+        "https://mlflow.org/docs/latest/genai/prompt-registry/",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/long-context-caching"
+      ],
+      "reported": [
+        {
+          "company": "Luma AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/build-a-system-to-manage-prompts-and-model-behavior-in-production"
+        }
+      ]
+    },
+    {
+      "id": "quality-dropped-no-release",
+      "tier": "often",
+      "question": "Users say that answers have been worse since yesterday, but nobody has released anything. How do you proceed?",
+      "tests": "Hidden changes, evidence, fixed versions.",
+      "answer": "**\"Nothing released\" does not mean \"nothing changed\". I look for hidden changes: model, data, traffic, cache, and settings that somebody can change without a release.**\n\n**1. Is it real? (10 minutes)** A fixed test set runs every night. Did the result fall? If yes, it is the system. If no, it may be the *requests* that have changed.\n\n**2. Compare yesterday and today,** from the logs, with the same kind of requests:\n\n| What | Possible cause |\n|---|---|\n| Id of the model in the answers | Provider has moved the name to a new version |\n| Prompt version | Someone changed it in a tool |\n| Documents found per question | Index newly built, a source is missing |\n| Length of the input | Longer conversations, something is cut off |\n| Length of the answer, reason for stopping | A limit is reached |\n| Share of failed tool calls | A service has changed its form |\n| Share of the fallback model | Main provider overloaded, weaker model answers |\n| Languages, countries, customers | New users with other questions |\n\nThe last but one is a classic: everything is green, but half of the answers come from the small substitute.\n\n**3. Limit it.** All users or one group? From which *hour* on? A sharp edge points to a change, a slow decline to data or traffic.\n\n**4. Prove it.** I repeat stored requests from before with today's system, and compare with the stored answers. Then I put back one part at a time: old model, old index, old prompt.\n\n**5. Help at once:** if a part can be put back without risk, do it, also before everything is explained.\n\n**6. Afterwards:** fixed model versions, everything that influences answers in *one* version, the nightly test with an alarm, the reported model id in every log entry, and a note when the substitute answers.\n\n**What I tell the users:** what we see, since when, and when the next message comes. Not \"we cannot reproduce it\".",
+      "followUps": [
+        "The nightly test is unchanged, but complaints increase. What now?",
+        "The provider says that nothing has changed. How do you prove it?",
+        "Which log entry would you miss most?"
+      ],
+      "mistakes": [
+        "Changing the prompt at once.",
+        "Relying only on the average rating."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+        "https://sre.google/sre-book/effective-troubleshooting/",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/long-context-caching"
+      ],
+      "reported": []
+    },
+    {
+      "id": "prompt-playground",
+      "tier": "senior",
+      "question": "Design a playground where teams write prompts, run them with streaming, save versions and compare results.",
+      "tests": "Runs as records, streaming, cost control, separation of customers.",
+      "answer": "**The heart is not the text field, but the run: an unchangeable record of exactly what was sent, with which settings, and what came back. Everything else (comparing, sharing, repeating) builds on it.**\n\n**1. Size.** 1 million runs per day are about 12 per second, at peaks perhaps 60. If a run takes 20 seconds, about 1,200 streams are open at the same time. So the challenge is not the number of requests, but long open connections and money.\n\n**2. Data:**\n- `prompt` (name, team) → `version` (unchangeable: text, model, settings, tools)\n- `run` (version, values for the placeholders, answer, tokens, price, times, state)\n- `test set` and `grade`\n- Large texts go into object storage, the table holds a reference.\n\nA draft may be changed, a saved version may not. If two people save at the same time, the second one sees: \"Tom has saved version 7. Compare or save as version 8?\" Nothing is lost silently.\n\n**3. Streaming:** the browser is connected by server-sent events. The run belongs to a *worker*, not to the connection. The worker writes the pieces with numbers into a short-lived buffer. If the connection breaks, the browser continues from piece 312. **Cancelling** goes to the worker, and from there to the provider. Otherwise we pay for text that nobody reads.\n\n**4. Comparing:** the same inputs with several versions side by side, differences in the text, plus tokens, price and time. For test sets, a queue with limits, results as they arrive.\n\n**5. Limiting costs:**\n- an estimate *before* the run,\n- budget per team, reserved before the start and corrected afterwards,\n- limits for length and simultaneous runs.\n\n**6. Separation:** each query contains the team, checked in *one* place. Keys of the providers are encrypted and never visible in the browser. Shared links are random, can be withdrawn, and show no secret values. Prompts often contain real customer data, so there is a retention period and a warning before sharing.\n\n**7. If a provider is down:** clear message, the draft stays, no silent change to another model. In a playground, that would falsify the comparison.\n\n**First version:** drafts, versions, runs with streaming and cancelling, budget. Working together at the same time comes later.",
+      "followUps": [
+        "A run costs 20 dollars by mistake. Which barrier was missing?",
+        "How do you compare 500 answers?",
+        "How do you make a run repeatable?"
+      ],
+      "mistakes": [
+        "Overwriting versions.",
+        "Tying the run to the open browser window."
+      ],
+      "sources": [
+        "https://html.spec.whatwg.org/multipage/server-sent-events.html",
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/long-context-caching"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-prompt-playground-2"
+        }
+      ]
+    },
+    {
+      "id": "search-with-long-inputs",
+      "tier": "senior",
+      "question": "Build question answering over a large collection, where users also paste very long texts, such as logs with 300,000 tokens. How do you handle this?",
+      "tests": "Long question, long documents, evidence.",
+      "answer": "**I treat the pasted text as a temporary document and not as a question. Then there are two sources to search: the collection, and what the user has just brought.**\n\n**1. Separate request and material.** \"What went wrong here?\" is the request, and the 300,000 tokens of log are the material. If one made a single vector from everything, it would mean nothing.\n\n**2. Prepare the material by kind:**\n- **Logs:** first code, not a model. Combine equal lines (\"4,210 times: time-out for service B\"), sort by time and severity, show the first error and its surroundings. 300,000 tokens often become 5,000.\n- **Contracts, reports:** cut along chapters, each part with its title.\n- **Tables:** calculate with code, do not read them out.\n\n**3. Form search questions.** From request and prepared material, a model writes 2 to 5 short ones: error codes, names, topic. Codes need a search by exact words, topics a search by meaning. So use both and join the results.\n\n**4. Search,** filtered by rights and date *before* the search. Then a reranker, best 5 to 10 passages, with neighbours if needed.\n\n**5. The context:** fixed rules, passages from the collection, extracts from the material, request. Each with an id. Budget for example 20,000 tokens, although far more would fit.\n\n**6. If that is not enough:** the model may look further with two tools: \"search in the pasted text\" and \"show lines 4,000 to 4,100\". At most five steps. This works better than sending everything at once, since it can follow a trail.\n\n**7. The answer** cites both sources: \"Line 4,127 of your log\" and \"Runbook, section 3\". Code checks whether the cited places exist. If there is no evidence: say so, and what is missing.\n\n**8. Time and money:** small texts take the direct way (everything into the context). For large ones, show progress: \"4,210 repetitions combined ...\". The prepared material is stored for the conversation, so that the second question is fast, and is deleted afterwards. It may contain passwords, so I look for them and mask them.\n\n**9. Evaluation:** old incidents with a known cause, contracts with known clauses. I measure separately: was the necessary place in the context? Was the answer right? Did it invent anything?",
+      "followUps": [
+        "The user pastes three files that belong together. What changes?",
+        "The decisive line looks unimportant. How do you still find it?",
+        "When would you simply send everything to a model with a large window?"
+      ],
+      "mistakes": [
+        "Cutting off the pasted text at the limit.",
+        "Making one vector from the whole input."
+      ],
+      "sources": [
+        "https://ai.google.dev/gemini-api/docs/long-context",
+        "https://arxiv.org/abs/2307.03172",
+        "https://arxiv.org/abs/2404.06654",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/long-context-caching"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-llm-search-handling-long-token-inputs"
+        }
+      ]
+    },
+    {
+      "id": "migrate-provider-gradually",
+      "tier": "senior",
+      "question": "Prompts and models should gradually move from one provider to another. How do you organise this without users noticing?",
+      "tests": "Common layer, version per provider, comparison, way back.",
+      "answer": "**Not \"swap the model\", but feature by feature: each feature gets its own version for the new provider, tested and with a way back. A thin layer of our own hides the differences.**\n\n**1. The layer.** Our code calls `answer(feature, input)`. Behind it, a version decides: provider, model, prompt, settings. The layer translates messages, tools, forms and errors into one common form. It should remain *thin*: special abilities may be used, but only declared in the version.\n\n**2. What differs, although it has the same name:**\n- weight and place of the system message,\n- form of tool calls and JSON rules,\n- counting of tokens (so also limits and prices),\n- cache: minimum length, lifetime, price for writing,\n- refusals, reasons for stopping, speed limits,\n- length and tone of the answers.\n\n**3. Per feature:**\n1. Test set and measured state of the old version.\n2. The prompt unchanged with the new provider. Then adapt it, starting with its guide.\n3. Compare in pairs: quality, form, price (with cache!), time to the first word.\n4. Silently alongside with real requests, without effects (no emails, no bookings).\n5. 1%, 10%, 50%, 100% of the *users*. A running conversation stays with its provider, since tone and tool forms do not fit in the middle.\n6. The old way stays for some weeks, and is used a little, so that we know that it works.\n\n**4. Order:** first something harmless with much traffic, to test the layer. Dangerous things last.\n\n**5. Not only technology:** contract, place of data processing, retention, consent of customers, speed limits applied for in time.\n\n**6. Measuring:** one table per feature with old, new, difference. And one number for the whole: share of requests on the new way.\n\n**When do I stop?** Some features may stay with the old provider. Two providers are also a protection against failures. But each one costs maintenance, so there should be a reason.\n\n**The most frequent surprise** is not the quality, but the price: other token counts, longer answers, or a cache that no longer works.",
+      "followUps": [
+        "How do you test tool calls without triggering them?",
+        "The new one is cheaper, but 1 point worse. Who decides?",
+        "How do you handle stored conversations?"
+      ],
+      "mistakes": [
+        "Moving everything on one evening.",
+        "Building a layer that allows only the smallest common ability."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+        "https://developers.openai.com/api/docs/guides/prompt-caching",
+        "https://ai.google.dev/gemini-api/docs/caching",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/long-context-caching"
+      ],
+      "reported": [
+        {
+          "company": "Luma AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/build-a-system-to-manage-prompts-and-model-behavior-in-production"
+        }
+      ]
+    }
+  ]
+}

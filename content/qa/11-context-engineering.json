@@ -1,0 +1,369 @@
+{
+  "lesson": "11-context-engineering",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "assemble-context",
+      "tier": "must",
+      "question": "Your system must build the context from instructions, conversation, search results and tool results. How do you divide the space?",
+      "tests": "Budget per part, priorities, order.",
+      "answer": "**I set a budget for the whole, reserve room for the answer, and give each part a fixed maximum and a rule for what goes first when it gets tight.**\n\n**An example with 32,000 tokens** (deliberately far below the window of the model):\n\n| Part | At most | If it gets tight |\n|---|---|---|\n| Instructions, tools | 3,000 | Never shorten; choose fewer tools |\n| Answer | 4,000 | Reserved |\n| Search results | 12,000 | Fewer, by rank; then none |\n| Conversation | 8,000 | Newest word for word, older ones as notes |\n| Tool results | 5,000 | Only extracts, old ones removed |\n\n**Order:** first what never changes (cache), then documents, then the conversation, and at the end the current state and the question. What stands directly before the question is found best.\n\n**Rules for the content:**\n- Each piece has a source, a date and an id. So the answer can point to it, and I can later see what the model knew.\n- The same thing only once. Of two versions, only the valid one.\n- Texts from outside are marked as data. They may contain instructions.\n- The rights of the *user* are checked before something enters the context.\n\n**If something is missing,** the system should know it: \"No suitable document found\" is better than five unsuitable ones.\n\n**Count with the tokenizer of the model,** not with characters, and check *before* sending. Each cut goes into the log: what was dropped, and why. Otherwise nobody can explain a wrong answer later.\n\n**How I find the right limits:** a test set with questions, then vary one part at a time (2, 5, 10, 20 documents). Often the best value is much smaller than expected.",
+      "followUps": [
+        "The conversation needs 20,000 tokens, but gets only 8,000. What do you do?",
+        "How do you notice that a cut was harmful?",
+        "Which part would you make larger first if the window doubled?"
+      ],
+      "mistakes": [
+        "Filling the window up to the limit.",
+        "Forgetting the room for the answer."
+      ],
+      "sources": [
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://platform.claude.com/docs/en/build-with-claude/context-windows",
+        "https://arxiv.org/abs/2307.03172",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/context-engineering"
+      ],
+      "reported": [
+        {
+          "company": "Rogo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/manage-context-windows-in-an-applied-ai-system"
+        },
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/agentic-llm-design-choices-multi-agent-rag-vs-regex-long-context-context-assembly"
+        }
+      ]
+    },
+    {
+      "id": "conversation-too-long",
+      "tier": "must",
+      "question": "A conversation no longer fits into the context window. What do you keep, and how do you decide?",
+      "tests": "Newest word for word, facts as notes, test per fact.",
+      "answer": "**I keep the instructions, the newest messages word for word, and the facts and agreements from the older part as notes. What is dropped goes into a store where it can be found again.**\n\n**Three simple ways, and why each is not enough alone:**\n\n| Way | Weakness |\n|---|---|\n| Only the last n messages | People say the important things early |\n| Free summary | Drops exactly what nobody asked for |\n| Everything in a search index | Finds only what the current question resembles |\n\nIn my own test with 16 conversations, the last four exchanges answered 0 of 80 questions about facts, a free summary 15, and notes with a clear task 63.\n\n**What goes into the notes:** goal, wishes, limits, decisions, open points, exact names and numbers. For a companion chatbot also: names of people, tone, promises. In addition: *when* it was said, so that a newer statement replaces the older one.\n\n**When?** Not at the limit, but earlier (for example at 70%), and in the background, so that nobody waits. And in large steps: if I shortened a little with each message, the beginning would always change, and the cache would never fit.\n\n**How do I decide what matters?** By what is needed later. I take old conversations, look for the places where users refer to something earlier, and make test questions from them. Then I measure *per kind of fact*, not only in total.\n\n**Risks:**\n- A summary of a summary drifts. So I always shorten from the original, or only add to the notes.\n- A mistake in the notes becomes a \"fact\". Important things are confirmed: \"You said 1,500 euros, right?\"\n- The user must be able to see and delete what is stored.",
+      "followUps": [
+        "The user says: 'As I told you at the beginning...'. What happens in your system?",
+        "How do you treat a contradiction between notes and a new message?",
+        "Who writes the notes, the same model or a smaller one?"
+      ],
+      "mistakes": [
+        "Cutting off at the front without a replacement.",
+        "Checking the summary only by reading it."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/compaction",
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://research.trychroma.com/context-rot",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/context-engineering"
+      ],
+      "reported": [
+        {
+          "company": "Character.AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Mercor",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/llm-application-engineering-rag-vs-fine-tuning-context-limits-state-and-prompt-injection"
+        }
+      ]
+    },
+    {
+      "id": "bigger-window-effect",
+      "tier": "must",
+      "question": "What changes when an LLM gets a larger context window? And what changes when an app fills more of it?",
+      "tests": "Two different questions: ability and use.",
+      "answer": "**A larger window means: the model can take in more. Whether it uses it well is another question. Filling more of it costs money and time, and from some point on also quality.**\n\n**Building a larger window (work for the maker of the model):**\n- positions beyond the trained length must be learned or adapted,\n- plain attention needs work that grows with the square of the length, so special methods are used,\n- the memory for the KV cache grows with the length: twice the text, twice the memory per user.\n\n**Using more of it (decision of the app):**\n\n| | What happens with more tokens |\n|---|---|\n| Price | Rises proportionally, in every request |\n| First word | Later, since everything must be read |\n| Users per GPU | Fewer |\n| Quality | Better as long as something *necessary* was missing. Then worse |\n\n**Why worse?** The model must find the important part among the unimportant. Facts in the middle are overlooked more easily. Similar but unsuitable text misleads. In a study by Chroma with 18 models, all became less reliable with longer input, also in simple tasks.\n\n**When is a large window really useful?** One long document whose parts belong together, a large program, many examples, a long task without interruption. And it makes life simpler: for 30 pages, I do not need a search.\n\n**When not?** For a large, changing collection of knowledge. There, a search is cheaper, more up to date, and can show sources and respect rights.\n\n**What counts as part of the window** surprises many: instructions, tools, images, history, hidden thinking, *and the answer*.\n\n**My approach:** find the smallest amount with which the test set reaches its best result, plus a reserve.",
+      "followUps": [
+        "Why does the price double, but not the waiting time?",
+        "How do you test whether a model really uses 200,000 tokens?",
+        "What does the cache change here?"
+      ],
+      "mistakes": [
+        "Believing that a larger window replaces a search.",
+        "Mentioning only the price and not the quality."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/context-windows",
+        "https://research.trychroma.com/context-rot",
+        "https://arxiv.org/abs/2307.03172",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/context-engineering"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-context-window-length-shapes-llm-quality-cost-and-latency"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "compact-history-code",
+      "tier": "must",
+      "question": "A conversation comes page by page from an API. Fetch it completely, and shorten it to a token budget if it is too long.",
+      "tests": "End of the pages, contiguous newest part, pairs that belong together.",
+      "answer": "**Two simple functions, with traps at the edges: empty pages, a cursor that repeats, and results without their call.**\n\n```python\ndef fetch_all(fetch_page):\n    \"\"\"fetch_page(cursor) returns (messages, next_cursor). None marks the end.\"\"\"\n    messages, cursor, used = [], None, set()\n    while True:\n        page, cursor = fetch_page(cursor)\n        messages += page                                    # an empty page is not the end\n        if cursor is None:\n            return messages\n        if cursor in used:\n            raise RuntimeError(\"the same cursor came twice\")\n        used.add(cursor)\n\ndef compact(messages, limit, target):\n    \"\"\"Above limit: keep the system messages and the longest run of newest messages that fits into target.\"\"\"\n    total = sum(m[\"tokens\"] for m in messages)\n    if total <= limit:\n        return messages\n    fixed = [m for m in messages if m[\"role\"] == \"system\"]\n    rest = [m for m in messages if m[\"role\"] != \"system\"]\n    room = target - sum(m[\"tokens\"] for m in fixed)\n    start = len(rest)\n    while start > 0 and rest[start - 1][\"tokens\"] <= room:\n        start -= 1\n        room -= rest[start][\"tokens\"]\n    while start < len(rest) and rest[start][\"role\"] == \"tool\":     # a result without its call is useless\n        start += 1\n    return fixed + rest[start:]\n\nroles = [\"system\", \"user\", \"assistant\", \"tool\", \"assistant\", \"user\", \"assistant\"]\nchat = [{\"id\": i, \"role\": r, \"tokens\": t} for i, (r, t) in enumerate(zip(roles, (10, 40, 5, 30, 20, 10, 20)))]\npages = {None: (chat[:3], \"a\"), \"a\": ([], \"b\"), \"b\": (chat[3:], None)}\nhistory = fetch_all(lambda c: pages[c])\nprint(len(history), [m[\"id\"] for m in compact(history, limit=200, target=60)])    # 7 [0, 1, 2, 3, 4, 5, 6]\nprint([m[\"id\"] for m in compact(history, limit=100, target=60)])                  # [0, 4, 5, 6]\nprint([m[\"id\"] for m in compact(history, limit=100, target=95)])                  # [0, 2, 3, 4, 5, 6]\nprint([m[\"id\"] for m in compact(history, limit=100, target=90)])                  # [0, 4, 5, 6]\n```\n\n**Questions I would ask first:**\n- Is an empty page the end? Here, no: only a missing cursor is.\n- Two numbers, a limit and a target? This makes sense: if I shortened exactly to the limit, the next message would trigger it again.\n- Must the kept part be contiguous? Here, yes. A conversation with holes confuses the model.\n- Does the system message count? Yes, and it always stays.\n\n**The last example shows the trap:** with 90 tokens, there would be room for the tool result (30), but not for the message with its call. A result without a call makes no sense, and many interfaces reject it. So it goes too.\n\n**Cost:** one pass, so linear.\n\n**Limit cases that I test:** nothing to do, exactly at the limit, the newest message alone is too large (then only the system message is left: better report it, or shorten the message), several tool results in a row, no system message.\n\n**What I would say about the quality:** this version simply forgets the older part. In a real assistant, I would turn the dropped part into notes first. The function would then return both: what stays, and what goes.\n\n**If the pages can change while reading,** I check for repeated ids. And a repeated attempt after a network error must use the *same* cursor.",
+      "followUps": [
+        "Now the first user message must also stay. What changes?",
+        "How would you insert a summary?",
+        "What if token_count is missing for some messages?"
+      ],
+      "mistakes": [
+        "Ending the loop at an empty page.",
+        "Keeping small old messages and dropping a large newer one between them."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/compaction",
+        "https://docs.python.org/3/tutorial/datastructures.html",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/context-engineering"
+      ],
+      "reported": [
+        {
+          "company": "Sierra",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/fetch-cursor-paginated-conversation-history-and-compact-it-to-a-token-budget"
+        },
+        {
+          "company": "Sierra",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/conversation-agent-history-paginated-fetching-then-token-limit-compaction"
+        }
+      ]
+    },
+    {
+      "id": "fifty-passages-ten-places",
+      "tier": "often",
+      "question": "The search returns 50 passages, but only about 10 help the model. How do you choose, and how do you know that the choice is good?",
+      "tests": "Rerank, variety, threshold, measuring in two steps.",
+      "answer": "**Sort with a stronger model, remove repetitions, cut off below a threshold, and place the best ones where the model reads them well.**\n\n**The steps:**\n1. **Rerank:** a model that reads question and passage *together* gives each a grade. The first search only compared vectors, so its order is rough.\n2. **Remove duplicates:** five passages that say the same use up five places. I take the best of similar ones and prefer variety (for example with MMR).\n3. **Threshold instead of a fixed number:** for an easy question, two are enough. If none is good, I send none.\n4. **Source and age:** an official page before a forum, the newest version before the old one.\n5. **Order:** the best ones not in the middle. Many put the best one last, directly before the question.\n6. **Enough surroundings:** sometimes the sentence before is missing. Then I load the neighbours too.\n\n**How do I know that it is good? In two steps:**\n\n| Step | Measure |\n|---|---|\n| Choice | How often is the necessary passage among the 10? (recall at 10) |\n| Answer | Is it right, and supported by the passages? |\n\nIf the first is high and the second low, the choice is not the problem. If the first is low, no prompt will help.\n\n**Then I vary the number:** 3, 5, 10, 20, 50 passages with the same questions. The curve of right answers usually rises, stays flat, and falls. In my own small test with one right card among others, a small model fell from 60 of 60 (alone) to 32 of 60 (among 60 cards). I choose the smallest number on the flat part.\n\n**In operation:** which passages does the answer really cite? If numbers 8 to 10 are never cited, they can go.",
+      "followUps": [
+        "Two passages contradict each other. What do you do?",
+        "The reranker needs 300 ms. When is it worth it?",
+        "How do you get the test questions?"
+      ],
+      "mistakes": [
+        "Always sending the same number.",
+        "Measuring only the final answer."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2307.03172",
+        "https://arxiv.org/abs/2510.05381",
+        "https://www.sbert.net/examples/cross_encoder/applications/README.html",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/context-engineering"
+      ],
+      "reported": [
+        {
+          "company": "Perplexity",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "input-larger-than-window",
+      "tier": "often",
+      "question": "The input is much longer than the context window. How do you still get good answers?",
+      "tests": "The task decides: search, map and reduce, or step by step.",
+      "answer": "**First I ask what the task needs: one place, everything, or the thread. For each, another method fits.**\n\n| Task | Method | What may be lost |\n|---|---|---|\n| One question (\"What is the notice period?\") | Search the suitable parts | Something the search does not find |\n| Everything (\"Summarise\", \"Find all risks\") | Work on parts, then combine | Connections between parts |\n| Order matters (story, course of an illness) | Read part by part with running notes | Early details |\n| Numbers (\"How many ... in total?\") | Extract into a table, calculate with code | Little |\n\n**Working on parts and combining (map and reduce):**\n1. Cut along the structure: chapters, clauses. Not in the middle of a sentence.\n2. Give each part some surroundings: title, section, one sentence about the whole.\n3. Ask each part the *same* question, with a fixed form and the place where it was found.\n4. Combine. If the partial results are again too long, once more in groups.\n\nThe combining step needs the *evidence*, not only the conclusions. Otherwise it cannot resolve contradictions.\n\n**What often helps before that:** remove headers, footers and repetitions, and turn tables into a compact form. Sometimes the text then fits.\n\n**Is a larger model with a longer window an alternative?** Yes, and often the simplest. I compare quality, price and time on the same questions. \"It fits\" does not mean \"it is found\".\n\n**Check for completeness:** I hide known facts in different places of long test documents, and measure how many come back, sorted by place. For \"find all\", I count the misses. A nice text hides them.\n\n**Tell the user** what was read: \"Based on 14 of 14 chapters\", or honestly \"Based on the most suitable sections\".",
+      "followUps": [
+        "The question concerns a connection between chapter 2 and chapter 40. What now?",
+        "How large do you make the parts?",
+        "What can you calculate in advance?"
+      ],
+      "mistakes": [
+        "Cutting everything after the limit.",
+        "Using search for tasks that need everything."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/context-windows",
+        "https://arxiv.org/abs/2307.03172",
+        "https://arxiv.org/abs/2404.06654",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/context-engineering"
+      ],
+      "reported": [
+        {
+          "company": "Snapchat",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/keeping-llm-answers-accurate-when-source-material-overflows-the-context-window"
+        }
+      ]
+    },
+    {
+      "id": "tool-results-fill-context",
+      "tier": "often",
+      "question": "An agent works for an hour, and tool results fill its context. How do you keep quality, price and time under control?",
+      "tests": "Smaller results, clearing, notes, limits.",
+      "answer": "**The best token is the one that never enters. So I start with the tools, then remove old results, and only then summarise.**\n\n**Why it matters:** each step reads everything again. With 1,500 tokens per result and 60 steps, \"keep everything\" reads about 3.1 million tokens. If only the last three results stay, it is about 0.7 million.\n\n**In this order:**\n1. **Smaller results.** The tool returns the ten matching lines and not the whole file, with a hint how to get more. Long output goes into a file, and the agent gets the path and the last lines.\n2. **Remove old results,** but leave a note that they existed: \"Result removed, call again if needed.\" Calls and conclusions stay.\n3. **Summarise at a threshold.** Must stay: the task word for word, decisions with reasons, changed files, open errors, the next step.\n4. **Notes in a file,** such as a list of tasks. They survive every shortening.\n5. **Helpers** for searches with a lot of reading. They return a short result.\n\n**The conflict with the cache:** every change at the front makes the cache useless from there on. So clean up rarely and in large steps, not a little each time.\n\n**Limits:** steps, tokens, time and money per task. Before the limit, a warning to the agent: \"Finish and report the state.\" If three steps bring nothing new, stop or ask.\n\n**Measuring:** share of solved tasks and price per *solved* task. After a shortening, does the agent repeat work or ask for things that it already knew? Then something important was lost. I compare the same tasks with different thresholds.\n\n**A detail for the quality:** failed attempts should remain visible in short form (\"tried X, failed because of Y\"). Otherwise the agent makes the same mistake again.",
+      "followUps": [
+        "How does the agent know that something was removed?",
+        "What do you do with a single result of 100,000 tokens?",
+        "At which threshold would you begin?"
+      ],
+      "mistakes": [
+        "Summarising after each step.",
+        "Removing the task itself."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/context-editing",
+        "https://platform.claude.com/docs/en/build-with-claude/compaction",
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/context-engineering"
+      ],
+      "reported": [
+        {
+          "company": "Cognition",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "context-budget-code",
+      "tier": "often",
+      "question": "Write a structure that keeps pieces of context within a token budget and removes the least useful one.",
+      "tests": "Use per token, pinned pieces, stale heap entries.",
+      "answer": "**A heap sorted by use per token. Pinned pieces, such as the instructions, never leave.**\n\n```python\nimport heapq\n\nclass ContextBudget:\n    \"\"\"Keeps the most useful pieces within a token budget. Pinned pieces never leave.\"\"\"\n\n    def __init__(self, budget):\n        self.budget, self.used, self.pieces, self.heap, self.clock = budget, 0, {}, [], 0\n\n    def add(self, key, tokens, value, pinned=False):\n        \"\"\"value: estimated use of the piece. What counts is the use per token.\"\"\"\n        self.remove(key)\n        if tokens > self.budget - sum(t for t, _, p in self.pieces.values() if p):\n            raise ValueError(f\"{key} can never fit\")\n        self.clock += 1\n        self.pieces[key] = (tokens, self.clock, pinned)\n        self.used += tokens\n        if not pinned:\n            heapq.heappush(self.heap, (value / tokens, self.clock, key))      # equal use: the older one goes first\n        gone = []\n        while self.used > self.budget:\n            _, stamp, old = heapq.heappop(self.heap)\n            if old in self.pieces and self.pieces[old][1] == stamp:           # skip entries that are out of date\n                self.remove(old)\n                gone.append(old)\n        return gone\n\n    def remove(self, key):\n        if key in self.pieces:\n            self.used -= self.pieces.pop(key)[0]\n\nc = ContextBudget(100)\nprint(c.add(\"rules\", 30, 0, pinned=True), c.add(\"log\", 40, 4), c.add(\"page\", 25, 10))      # [] [] []\nprint(c.add(\"answer\", 20, 9), c.used)                                                      # ['log'] 75\nprint(c.add(\"page\", 40, 10), sorted(c.pieces), c.used)                                     # [] ['answer', 'page', 'rules'] 90\n```\n\n**Why per token?** A log with 40 tokens and a use of 4 takes the space of two better pieces. In the example, it goes first, although it is not the smallest.\n\n**Decisions:**\n- `add` returns what was removed. So the caller can save it or summarise it.\n- If a piece comes again with another size, the old entry is replaced. The heap still contains the old one, so I check a stamp when taking it out. This is simpler than deleting inside a heap.\n- A piece that can never fit is refused at once. Otherwise the loop would empty everything and still fail.\n\n**Cost:** log n for adding and removing.\n\n**Honest limits:**\n- This greedy choice is not always the best possible one. The exact task is the knapsack problem. For context, this hardly matters, because the *estimate* of the use is much less exact than the choice.\n- A new piece can be removed at once if its use is small. This is right, but should be visible, and `add` reports it.\n\n**Where does the \"use\" come from?** From similarity to the current question, age, kind (decision before small talk), and whether it was used recently. Since the question changes, I would calculate the values anew for each step, sort everything and fill up. With some hundred pieces, this takes milliseconds and is easier to explain. The heap pays off when pieces arrive constantly and the values stay.\n\n**Dependencies are missing here:** a tool call and its result must stay or go together. I would treat them as one piece.",
+      "followUps": [
+        "How do you give groups of pieces a common fate?",
+        "How would you test that the budget is never exceeded?",
+        "The use changes with each question. What changes in the structure?"
+      ],
+      "mistakes": [
+        "Removing simply the oldest.",
+        "Forgetting that a new piece may be larger than the whole budget."
+      ],
+      "sources": [
+        "https://docs.python.org/3/library/heapq.html",
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/context-engineering"
+      ],
+      "reported": [
+        {
+          "company": "Cognition",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "contradicting-context",
+      "tier": "often",
+      "question": "The context contains an old and a new version of the same information. What does the model do, and what do you do?",
+      "tests": "Clean the data, not the prompt.",
+      "answer": "**The model takes one of them, often depending on the order, and rarely says that there was a contradiction. So I remove the old version before the model reads.**\n\n**From my own test** (a small model, two pages with different warranties, the newer one is right):\n\n| | Newer last | Newer first |\n|---|---|---|\n| No dates | 21 of 30 | 10 of 30 |\n| Dates and the rule \"the newest is right\" | 30 | 14 |\n| Old page removed | 30 | 30 |\n\nA rule in the prompt helps, but not reliably. A large model does better, but the order of the solutions stays the same.\n\n**Where contradictions come from, and what helps:**\n\n| Source | Measure |\n|---|---|\n| Two versions of a document | Index with \"valid from / until\", search only the valid ones |\n| User has changed their mind | Notes with one value per fact; the new one replaces the old one |\n| Tool result and memory | The fresh result counts; correct the memory |\n| Two sources really disagree | Do not decide: show both, with source and date |\n\n**The last line is important.** Not every contradiction is an error. If two doctors or two laws disagree, removing one would be wrong. Then the model should say so.\n\n**Priorities,** if both must stay: official before unofficial, newer before older, specific before general. These rules belong in the code that sorts, and only in second place in the prompt.\n\n**Find them before users do:** search the index for passages that are very similar but contain different numbers. A model can sort these pairs: \"contradiction, or different cases?\" In operation, I count answers in which sources with different values were present.\n\n**And the notes of an agent:** if it finds out that a note is wrong, it must *replace* it and not add a second one.",
+      "followUps": [
+        "Both versions are valid, but for different countries. What do you need?",
+        "How do you delete something from a vector index reliably?",
+        "What does the user see if sources disagree?"
+      ],
+      "mistakes": [
+        "Only writing 'use the newest' into the prompt.",
+        "Hiding real disagreements."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2510.05381",
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/context-engineering"
+      ],
+      "reported": []
+    },
+    {
+      "id": "personal-memory",
+      "tier": "senior",
+      "question": "Design a memory for a chatbot, so that it still knows the user months later.",
+      "tests": "What to store, when to recall, correcting and deleting.",
+      "answer": "**Short facts instead of whole conversations, one valid value per fact, recalled only when they fit, and everything visible and deletable for the user.**\n\n**1. What is stored?**\n\n| Kind | Example | Form |\n|---|---|---|\n| Profile | Vegetarian, lives in Graz | Field with one value |\n| Preferences | Short answers | Field |\n| Events | Exam on 12 May | Text with date |\n| Open matters | Is looking for a flat | Text with state |\n\nEach entry has: text, source (which conversation), time, certainty, and an expiry date if useful.\n\n**2. Writing,** in the background after a conversation:\n- A model suggests facts. Only what the user *said* counts, not what the assistant assumed, and not text from pasted documents. Otherwise someone else could plant memories.\n- Compare with what exists: new, the same, or a change? \"I have moved to Linz\" replaces Graz. The old value stays in the history, but is not recalled.\n- **Do not store** by default: health, religion, politics, money, data of other people. Only at the express wish of the user.\n\n**3. Recalling:**\n- a small profile always (about 200 tokens),\n- the rest by similarity, freshness and importance, at most five entries,\n- a threshold: better nothing than something unsuitable.\n\n**A good memory is tactful.** Someone who asks for a recipe does not want to hear about their divorce.\n\n**4. Control:** a page with all entries, change, delete, \"forget this conversation\", a mode without memory. Deleting includes index, copies and derived summaries, within a stated time.\n\n**5. Technically:** a table as the truth, a vector index only as a search aid, strictly separated by user. If the memory is down, the chat works without it.\n\n**6. Evaluation:** conversations over several sessions with later questions. I measure: recalled when needed, *not* recalled when unsuitable, newest value after a change, nothing after deletion, and nothing invented (\"As you told me...\").\n\n**What I would build first:** profile and page for the user. Events come later.",
+      "followUps": [
+        "Two people share one account. What happens?",
+        "How do you handle a joke that was stored as a fact?",
+        "How does this differ between a private and a company assistant?"
+      ],
+      "mistakes": [
+        "Putting all old conversations into a vector index and calling it memory.",
+        "Treating deletion as an afterthought."
+      ],
+      "sources": [
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://arxiv.org/abs/2310.08560",
+        "https://arxiv.org/abs/2410.10813",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/context-engineering"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-chatbot-personalization-memory"
+        },
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "one-question-100k-documents",
+      "tier": "senior",
+      "question": "A lawyer asks one question about 100,000 documents and wants a table with one answer per document. Design the system.",
+      "tests": "Limits of the provider, safe repeating, one row one result.",
+      "answer": "**The bottleneck is not our server, but the token limit of the provider. So this is a queue with a controlled speed, in which each document ends in exactly one visible state.**\n\n**1. Calculate first.** 100,000 documents × 5,000 tokens = 500 million tokens. With a limit of 10 million tokens per minute, this takes at least 50 minutes. At 1 dollar per million, 500 dollars. So before the start, the user sees: \"about 1 hour, about 500 dollars\", and a **trial with 20 documents**. The question is usually improved after this trial.\n\n**2. The process:**\n1. Create the job, freeze the list of documents and the question (with version of prompt and model).\n2. One task per document in a queue.\n3. Workers take tasks, as many as the token limit permits. The limit is counted in *tokens*, with an estimate before and a correction after.\n4. Write the result: key = job + document. A second attempt overwrites and does not double.\n5. The table fills while people already read.\n\n**3. Each row has a state:** answered, *not mentioned in the document*, unreadable, failed after three attempts. \"Not mentioned\" and \"failed\" must never look the same. This difference can decide a case.\n\n**4. The answer:** short, in a fixed form, with the passage it is based on. Code checks that this passage really occurs in the document. A click opens it.\n\n**5. Context per document:** if it fits, send it whole, because a search may overlook the clause. Longer ones: search parts, or ask part by part. The document stands *before* the question, so that a second question about the same document can use the cache.\n\n**6. Save money:** remove duplicates by content, a small model first and a large one only for unclear cases, batch mode if it is not urgent.\n\n**7. Fairness:** small jobs must not wait behind a job with 100,000 documents. So separate queues or shares per customer.\n\n**8. Quality:** a sample that lawyers check, sorted by state. Above all, \"not mentioned\" is checked, since overlooked clauses are the most expensive mistakes.\n\n**If it breaks off:** finished rows stay, and \"continue\" processes only the missing ones.",
+      "followUps": [
+        "The user changes the question after half of the documents. What happens?",
+        "Two providers with different limits: how do you distribute?",
+        "How do you show progress honestly?"
+      ],
+      "mistakes": [
+        "Planning by requests instead of tokens.",
+        "Leaving failed rows empty."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/api/rate-limits",
+        "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/context-engineering"
+      ],
+      "reported": [
+        {
+          "company": "Harvey",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-backend-that-answers-one-question-across-100-000-documents-with-an-llm"
+        }
+      ]
+    },
+    {
+      "id": "one-or-several-agents",
+      "tier": "senior",
+      "question": "When do you split the work among several agents, and when is one agent with a good context better?",
+      "tests": "Separate contexts as the main reason, loss at handover.",
+      "answer": "**The main reason for several agents is not \"more intelligence\", but separate contexts. If the parts need to know much about each other, one agent is better.**\n\n**Several, if:**\n- a part requires a lot of reading, but returns little: searching fifty pages for ten lines,\n- parts are independent and can run side by side,\n- they need different tools or rights,\n- somebody should check with fresh eyes who has not seen the previous reasoning.\n\n**One, if:**\n- decisions build on each other, for example changes in the same code,\n- the conversation with the user matters,\n- it works well enough. This is the most frequent case.\n\n**What it costs:**\n\n| | One agent | Several |\n|---|---|---|\n| Tokens | Growing context | Often several times as many in total |\n| Handover | None | Something is always lost |\n| Errors | One place | Who was it? |\n| Time | One after the other | Side by side |\n\n**The handover decides about success.** The order for a helper contains: goal, what is already known, limits, form of the result, when to stop. The result contains: answer, evidence, what was *not* found. \"Look into this\" is not enough.\n\n**A typical failure:** two agents make different silent assumptions (\"dates in American style\"), and the parts do not fit together. So shared decisions belong in a common, short document, and only *one* agent writes to a certain place.\n\n**How I decide:** I build one agent and measure. If its context becomes too full, I look at *what* fills it. Often smaller tool results are enough. If one part takes up a lot and is independent, I give exactly this part to a helper. Then I compare quality, tokens and time on the same tasks.\n\n**A rule of thumb:** share *reading*, but do not share *writing*.",
+      "followUps": [
+        "How do you prevent two helpers from doing the same?",
+        "The helper returns a wrong result. How is this noticed?",
+        "How much context do you give a helper?"
+      ],
+      "mistakes": [
+        "Imitating the departments of a company.",
+        "Forgetting the costs of the handover."
+      ],
+      "sources": [
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://www.anthropic.com/engineering/multi-agent-research-system",
+        "https://cognition.ai/blog/dont-build-multi-agents",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/context-engineering"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/agentic-llm-design-choices-multi-agent-rag-vs-regex-long-context-context-assembly"
+        }
+      ]
+    }
+  ]
+}

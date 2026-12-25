@@ -78,6 +78,8 @@ import { CostCalculator } from '@/components/lesson/CostCalculator';
 import { PromptParts } from '@/components/lesson/PromptParts';
 import { VoteReplay } from '@/components/lesson/VoteReplay';
 import { ToolReplay } from '@/components/lesson/ToolReplay';
+import { ContextWays } from '@/components/lesson/ContextWays';
+import { CachePlanner } from '@/components/lesson/CachePlanner';
 import { NerScorer } from '@/components/lesson/NerScorer';
 import type { MDXComponents } from 'mdx/types';
 
@@ -163,6 +165,8 @@ export function getMDXComponents(components?: MDXComponents) {
     PromptParts,
     VoteReplay,
     ToolReplay,
+    ContextWays,
+    CachePlanner,
     NerScorer,
     ...components,
   } satisfies MDXComponents;

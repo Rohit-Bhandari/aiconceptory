@@ -3,10 +3,163 @@ title: "Context engineering"
 description: "Decide what goes into the context window, in what order, and what to leave out."
 id: "11-context-engineering"
 number: "11.4"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 12
+minutes: 24
 difficulty: intermediate
 topics: ["What belongs in context","Ordering and structure","Leaving things out on purpose","Context for agents vs single calls"]
 ---
+
+A travel assistant has talked with a customer for half an hour. Now it no longer knows about the nut allergy. Somebody had decided to send only the last few messages to the model, to save money. A model has no memory: **it knows only what stands in front of it in this moment.** Choosing this well is called **context engineering**.
+
+Character.AI asks what you keep when a conversation gets too long. Sierra lets you write the code for it, and Rogo wants you to divide the space among instructions, history, documents and tool results. By the end of this lesson you will be able to:
+
+- list what competes for the space in the context,
+- shorten a long conversation without losing what matters,
+- order the parts so that the model finds them,
+- explain why more information can make answers worse.
+
+## What belongs in context
+
+The **context window** is everything the model can see for one answer, *including the answer itself*:
+
+| Part | Typical size | Changes? |
+|---|---|---|
+| Instructions | Small | Never |
+| Descriptions of the tools | Medium | Rarely |
+| Knowledge: documents, search results | Large | With each question |
+| Conversation so far | Grows | With each message |
+| Results of tools | Often the largest | With each step |
+| The question | Tiny | Always |
+
+Modern models can take in up to a million tokens or more. So why not simply send everything?
+
+- **Attention:** each additional text distracts. More on this below.
+- **Money:** you pay for every token, in every request.
+- **Time:** the first word comes later.
+
+A good rule from Anthropic's engineers: find the *smallest* set of tokens with a *high signal* that makes the wanted result likely.
+
+**What happens in practice?** Researchers gave current models long conversations with one question at the end, and the same question with only the relevant part:
+
+<VideoEmbed id="TUjQuC4ugak" title="The whole conversation, or only what matters" credit="Chroma" start={139} end={188} />
+
+## Ordering and structure
+
+**Our experiment.** Sixteen customers plan a trip. In each conversation, there are 31 exchanges. In between, the customer mentions the city, an allergy, the budget, the hotel and the number of people. City and budget change later. At the end, we ask for all five facts. What does the model need to see?
+
+<ContextWays />
+
+| What the model sees | Tokens | Right, of 80 |
+|---|---|---|
+| 1. Everything | 959 | **75** |
+| 2. The last 4 exchanges | 134 | 0 |
+| 3. Free summary + last 4 | 197 | 15 |
+| 4. Directed notes + last 4 | 206 | 63 |
+| 5. Own statements + last 4 | 225 | 67 |
+| 6. Last 4 + own statements | 225 | **72** |
+
+**Four lessons from one table:**
+
+- **"Just cut off the old part" loses everything** that was said early. And people say the important things early.
+- **A summary without a goal is dangerous.** "Summarise in 60 words" gave a nice text about tipping and suitcases. Allergy and budget were gone, and *nobody noticed*.
+- **Say what must be kept.** The directed notes list the five facts, and rise from 15 to 63. But they nearly always lost the wish for the hotel. So test each fact on its own.
+- **Order matters.** Number 5 and 6 contain exactly the same words. In 6, the facts stand directly before the question: 72 instead of 67.
+
+**An order that has proven itself:**
+
+1. Instructions and tools: always the same, so that the cache works (lesson 11.5).
+2. Long documents.
+3. The conversation so far, shortened.
+4. **What matters right now:** notes, the current state.
+5. The question.
+
+**Mark the parts,** with headings or tags. Write where something comes from and *from when* it is.
+
+## Leaving things out on purpose
+
+"I'll add these pages too, just in case." In the notebook, one product card contains the answer. We add others that have nothing to do with the question:
+
+| Cards in the context | Right, of 60 |
+|---|---|
+| 1 | **60** |
+| 5 | 58 |
+| 20 | 54 |
+| 60 | **32** |
+
+The right card was *always* there. Our model is small, and large ones stumble later. But the direction is the same for all: things that look similar and are not needed do harm.
+
+**Old and new at the same time are even worse.** Two pages give two warranties for the same product, and the newer one is right:
+
+| | Newer page last | Newer page first |
+|---|---|---|
+| Without a date | 21 of 30 | 10 |
+| With dates and the rule "the newest is right" | 30 | 14 |
+| **Old page removed** | **30** | **30** |
+
+The rule helps only sometimes. Removing always helps. *So clean up before the model reads,* not in the prompt.
+
+**Four ways in which a context goes bad,** and the cure:
+
+| Problem | Example | Cure |
+|---|---|---|
+| **Poisoned** | A wrong assumption was noted as a fact | Check before noting |
+| **Distracted** | The history is so long that the model repeats itself | Shorten |
+| **Confused** | Forty tools, three are needed | Select |
+| **Contradictory** | Old and new address | Remove the old one |
+
+<VideoEmbed id="BwXremQ-i6I" title="Four problems, four cures, one idea" credit="IBM Technology" start={568} end={598} />
+
+**How to choose documents:** search widely, sort strictly, take few. Use a threshold: if nothing fits, send *nothing*, and let the model say that it does not know. Part 5 is about this.
+
+## Context for agents vs single calls
+
+A single call reads its context once. An **agent** works in steps, and *reads everything again in each step*. In our calculation, each step brings a tool result of 1,500 tokens:
+
+| Steps | Keep everything | Only the last 3 results |
+|---|---|---|
+| 5 | 27,000 tokens read | 25,500 |
+| 20 | 363,000 | 159,000 |
+| 60 | **3,129,000** | **735,000** |
+
+Twelve times as many steps, but 116 times as many tokens. The cache makes this cheaper, but it does not make the model more attentive.
+
+**Four tools for long tasks:**
+
+- **Clear old results.** The agent has read the file, and has drawn its conclusion. The full text can go. This is the simplest step, and often the most effective.
+- **Shorten the history** (*compaction*). At a threshold, a model writes a summary, and the work continues with it. Say what must stay: goal, decisions, open problems, exact names. Some providers offer this as a function.
+- **Notes outside.** The agent writes important things into a file and reads them when needed. They survive every shortening.
+- **Helpers with their own context.** A second agent searches through fifty pages, and returns ten lines. The main agent never sees the fifty pages.
+
+And load things *when they are needed*: file names first, contents later. A person also does not learn the whole archive by heart, but knows where to look.
+
+Module 16 goes deeper into agents that work for hours.
+
+**What stays word for word?** Numbers, names, quotes, agreements and error messages. A summary of a summary slowly becomes a rumour.
+
+## Notebook
+
+With a free GPU in Colab, it takes about 4 minutes, plus the download of a model (3 GB):
+
+- Sixteen conversations, and six ways to fill the context.
+- What a summary without a goal forgets.
+- 1, 5, 20 and 60 documents for the same question.
+- Old and new information side by side.
+- How many tokens an agent reads in 60 steps.
+
+<OpenInColab notebook="notebooks/prompting-context/context-engineering.ipynb" />
+
+### Common mistakes
+
+- Filling the window because it is large.
+- Cutting off the beginning of the conversation. There stands what matters.
+- Summarising without saying what must be kept, and never testing it.
+- Leaving old and new facts side by side, and hoping for the right choice.
+- Shortening in the middle, so that a tool result stands there without its call.
+- Forgetting the room for the answer. It counts too.
+- Saving everything about a customer "for later", without asking.
+
+## Interview questions
+
+<InterviewQA lesson="11-context-engineering" />
