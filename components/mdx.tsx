@@ -82,6 +82,8 @@ import { ContextWays } from '@/components/lesson/ContextWays';
 import { ChunkExplorer } from '@/components/lesson/ChunkExplorer';
 import { EmbeddingPicker } from '@/components/lesson/EmbeddingPicker';
 import { FusionExplorer } from '@/components/lesson/FusionExplorer';
+import { PageHeat } from '@/components/lesson/PageHeat';
+import { AgentRun } from '@/components/lesson/AgentRun';
 import { GraphWalk } from '@/components/lesson/GraphWalk';
 import { QueryLab } from '@/components/lesson/QueryLab';
 import { LateInteraction } from '@/components/lesson/LateInteraction';
@@ -182,6 +184,8 @@ export function getMDXComponents(components?: MDXComponents) {
     LateInteraction,
     QueryLab,
     GraphWalk,
+    PageHeat,
+    AgentRun,
     SourceChecker,
     VectorMap,
     CachePlanner,

@@ -3,10 +3,157 @@ title: "Agentic RAG"
 description: "Let the system retrieve iteratively and correct itself."
 id: "13-agentic-rag"
 number: "13.6"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 10
+minutes: 24
 difficulty: advanced
 topics: ["Iterative retrieval","Self-reflective and corrective RAG","Tool-based retrieval","Cost and control trade-offs"]
 ---
+
+A visitor of a zoo asks, "When does the shift of the keeper of the red pandas end?" The answer exists, but it is spread over three notes: The red pandas live in the Cedar House. Mila Torres looks after the Cedar House. Mila Torres works until 14:00. A normal search finds the first note, and then it is over. Our small model even took a time from a completely different note and answered "15:30". A person would simply search again: "Who looks after the Cedar House?"
+
+**Agentic RAG** gives this ability to the system. A language model decides what to search for next, looks at the result, and decides again. Apple asks when you would use this instead of a fixed pipeline. Fireworks gives a take-home task: build such a system for annual reports and a database. Microsoft wants to know how you measure the quality of a research agent. By the end of this lesson you will be able to:
+
+- explain the loop of searching, looking and deciding,
+- let a system check its own search results,
+- combine a document search with a database,
+- set limits, and say when an agent is not worth its price.
+
+## Iterative retrieval
+
+*Iterative* means step by step, where each step uses the result of the last one. The loop is short:
+
+1. The model sees the question and all facts found so far.
+2. It names **one** next lookup, or says "done".
+3. A *program* runs the lookup and adds what is new.
+4. Back to step 1. In the end, the model writes the answer only from the collected facts.
+
+<VideoEmbed id="7ksm1Bj5J8Y" title="Plan, search, check, search again" credit="Machine Learning Pills" start={194} end={254} />
+
+**These are real runs** in our made-up zoo. Choose a question, and decide how many rounds the agent may use:
+
+<AgentRun />
+
+Try "Vet of the wolves", too. There, the agent fails, although the simple search was right. We tested 36 questions:
+
+| Kind of question | One search | Agent |
+|---|---|---|
+| The answer is in one note | 8 of 8 | 7 of 8 |
+| Several notes, one after the other | 3 of 8 | **6 of 8** |
+| Numbers from the database | 0 of 8 | **8 of 8** |
+| Notes *and* database | 0 of 6 | **5 of 6** |
+| There is no answer | 5 of 6 | 5 of 6 |
+
+**When does this help?** If the next search depends on the last result, or if different sources are needed. If the steps are *always the same*, you do not need an agent. A normal program can do them, faster and cheaper.
+
+## Self-reflective and corrective RAG
+
+A normal RAG system believes whatever it finds. If the search brings the wrong page, the answer is wrong, but it has a nice source. Two ideas from research change this:
+
+- **Corrective RAG (CRAG):** a *grader* judges the texts after the search. Good enough? Then answer. Too weak? Then search with other words, or in another source, for example the web.
+- **Self-RAG:** the model was *trained* to write special signs while it works: "I need a search", "this text is relevant", "my sentence is supported".
+
+| | Corrective RAG | Self-RAG |
+|---|---|---|
+| What is it? | A flow around any model | A specially trained model |
+| Works with a model behind an API | Yes | No |
+| Checks | The texts found | Texts *and* its own sentences |
+
+In practice, most teams build the first one:
+
+<VideoEmbed id="pbAd8O1Lvm4" title="Search, grade, correct" credit="LangChain" start={189} end={271} />
+
+**Everything depends on the grader.** And here, one sentence makes a big difference. We gave the same model the same notes for 20 questions, and asked in two ways:
+
+| Question to the grader | Right | Too kind |
+|---|---|---|
+| "Are the notes relevant to the question?" | 75% | 5 times |
+| "Can the question be answered **completely** with these notes alone?" | 100% | never |
+
+A note about red pandas *is* relevant to the question about their keeper. But it does not contain the answer. So do not ask for similarity. Ask whether the answer is there. (Twenty questions are few. Test this with your own data.)
+
+**Also check at the end:** does every sentence of the answer have a source that really says this? And if nothing good was found, the system must be allowed to say, "I did not find this." Without this exit, it will invent something.
+
+## Tool-based retrieval
+
+For an agent, the search is a **tool**: a function with a name and a description. There can be several. Our zoo has two:
+
+- `SEARCH`: a vector search in the notes,
+- `SQL`: a query for the database with food and visitors.
+
+"What did the food of all animals in the Ice Bay cost in March?" needs both. First, the notes: penguins and seals. Then the database, with these two names. The calculation is done by the *database*, not by the language model.
+
+**Four rules that we learned from the mistakes of our agent:**
+
+1. **Describe what a tool does *not* know.** We wrote, "The database knows nothing about houses or people." Still, the agent once invented a table called `staff`. Without this sentence, expect it more often.
+2. **Give errors back as text.** "No such table: staff" helps the model to correct itself. A crash does not.
+3. **Show what was already looked up.** Otherwise, the model repeats itself.
+4. **Only reading.** Our database refuses every change. The limits are in the program, not in the prompt. The same is true for access rights: the *program* adds the user to each call, never the model.
+
+More about good tools comes in the module about [agents](/learn/agents/agent-fundamentals/tool-design).
+
+## Cost and control trade-offs
+
+An agent is not free. In the zoo, it needed **1,475 tokens per question, against 165** for one search. That is nine times as many. Why so many? In every round, the model reads the instruction and all facts *again*.
+
+**1. Set limits.** What happens if we stop the same runs earlier?
+
+| Rounds allowed | Right (of 36) | Tokens |
+|---|---|---|
+| 1 | 16 | 463 |
+| 2 | 24 | 912 |
+| 3 | **30** | 1,226 |
+| 4 | 31 | 1,414 |
+| 6 | 31 | 1,475 |
+
+The first rounds bring almost everything. And one more rule is very useful: **stop if two lookups in a row bring nothing new.** An earlier version of our agent did not have it. It searched "Which house do the elephants live in?" six times in a row, in exactly the same words. There are no elephants.
+
+<VideoEmbed id="DHVnz7lZUuY" title="A loop without a limit" credit="DeepNode" start={373} end={436} />
+
+**2. Try the simple way first.** Most questions are simple. So do one normal search, and start the agent only if the answer is "not found". With 80% simple questions, this costs 422 tokens instead of 1,071, with the same number of right answers. The danger is an answer that is wrong *and* confident, such as "15:30" at the beginning. A good grader helps against it.
+
+**3. Test it with real questions.** Our zoo is small and tidy. So we also took 60 real two-step questions with texts from Wikipedia. The surprise:
+
+| | Both texts found | Right | Tokens |
+|---|---|---|---|
+| One search, 8 texts | 55% | 28% | 884 |
+| Agent | 47% | 25% | 2,354 |
+| The right texts, chosen by people | 100% | **43%** | 277 |
+
+**Here, the agent brought nothing.** The last row explains why: even with the right texts in front of it, our small model answers fewer than half of the questions. *Reading* is the bottleneck, and more searching cannot repair that. A stronger model would help here. With an even smaller model (3 billion parameters), the agent already failed in the zoo: it often had the right note in front of it and answered "not found".
+
+A large comparison from 2026 found no clear winner either. The agent was better at understanding the question and at rewriting the search. A fixed pipeline with a [reranker](/learn/rag/advanced-retrieval/rerankers) was better at choosing the best texts. On average, the agent read about three times as many tokens.
+
+| Situation | Choose |
+|---|---|
+| Simple questions, one source | Fixed pipeline |
+| Always the same steps | Fixed pipeline with several searches |
+| Next step depends on the last one | Agent, 3 to 5 rounds |
+| Several sources: texts, tables, web | Agent, or a [router](/learn/rag/advanced-retrieval/query-transformation) |
+| Must answer in one second | Fixed pipeline |
+
+## Notebook
+
+With a free GPU in Colab, it takes about 12 minutes, including the downloads:
+
+- Give a language model two tools: a search and a database.
+- Write the loop, and read what the agent does step by step.
+- Find out how many rounds are worth their price.
+- Start the agent only if the simple search fails.
+- Test everything with real two-step questions.
+
+<OpenInColab notebook="notebooks/advanced-retrieval/agentic-rag.ipynb" />
+
+### Common mistakes
+
+- **An agent for everything.** Simple questions become slower, more expensive, and sometimes wrong.
+- **No limit.** Set one for rounds, one for tokens, and stop if nothing new arrives.
+- **A grader that asks "Is this relevant?"** Ask whether the answer is there.
+- **No permission to give up.** Then the agent invents an answer.
+- **Testing only with own, tidy examples.** Compare with a simple search on real questions.
+- **More searching although the reading is the problem.** Give the model the right texts by hand, and look at what it can do.
+
+## Interview questions
+
+<InterviewQA lesson="13-agentic-rag" />

@@ -3,10 +3,173 @@ title: "Multimodal RAG"
 description: "Retrieve over images, tables and slides, not just text."
 id: "13-multimodal-rag"
 number: "13.5"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 11
+minutes: 22
 difficulty: intermediate
 topics: ["Images and tables as sources","ColPali-style page retrieval","Captioning vs native multimodal embeddings","Evaluation challenges"]
 ---
+
+A company runs six wind parks. Its yearly report has a chart for each park. Somebody asks the assistant, "In which month did Aldra produce the most energy?" The search works perfectly: it finds the right page, in first place. And the answer is: "not found". Why? The extracted text of this page is only "Jan Feb Mar Apr … 0 5 10 15". **The answer is in the height of the bars, and bars are not text.**
+
+**Multimodal** means: more than one kind of content, for example text *and* images. J.P. Morgan asks you to design such a RAG system. Amazon wants to find protected logos in product pictures. Hebbia asks for a product that searches documents and draws charts from them. By the end of this lesson you will be able to:
+
+- make tables, charts and drawings usable for a RAG system,
+- explain how a search in page *pictures* works,
+- choose between descriptions and image vectors,
+- find out whether the search or the reading is the problem.
+
+## Images and tables as sources
+
+There are **two separate decisions**, and many people mix them up:
+
+1. In what do we **search**? In text, in descriptions, or in pictures?
+2. What does the model **see** when it answers? Text or the picture?
+
+First, only the second one. We made a small report with 24 pages: text, tables, charts and maps. The model gets the *right* page and one of 72 questions. We use a small model that can read images (4 billion parameters):
+
+| The model sees | Tables | Charts | Maps |
+|---|---|---|---|
+| Extracted text | 83% | **0%** | 6% |
+| The picture of the page | 94% | 72% | 94% |
+
+- **Tables** often survive the extraction, because each cell is text. The structure can get lost, but the numbers are exact.
+- **Charts and maps** do not survive. The names are still there, but not the heights, colours and lines.
+- **Pictures are not perfect.** Our model finds the highest bar easily. For "In how many months was it more than 20?", it often counts wrong.
+
+Now both decisions together. This is the important table of this lesson:
+
+| Search in | Answer from | Right |
+|---|---|---|
+| Text | Text | 47% |
+| Text | **Picture** | **90%** |
+| Page pictures | Picture | 82% |
+
+**Keep the page picture, and show it to the model.** This one change nearly doubled the right answers. We did not touch the search. The title of the page, "Aldra: energy per month", is text, and it is enough to find the page. So each text in the index needs a pointer to its picture.
+
+<VideoEmbed id="anLahYrEFiQ" title="Search in text, answer with the picture" credit="IBM Technology" start={425} end={467} />
+
+A picture costs more than text: about 400 tokens for one of our small pages, and often 1,000 or more for a large one. So send only the best 3 to 5.
+
+## ColPali-style page retrieval
+
+Sometimes there is no useful text: scans, slides, infographics. Then we can search in the pictures themselves. **ColPali** made this idea popular in 2024. We use its successor, ColQwen2.
+
+You already know the principle from [late interaction](/learn/rag/advanced-retrieval/rerankers): one vector for each word. Here, the page also gets many vectors:
+
+1. Cut the page into small **squares**, for example 550.
+2. A vision-language model makes one vector for each square.
+3. Each word of the question also gets a vector.
+4. For each word, take the square that fits best. Add up these values.
+
+<VideoEmbed id="rhJJynv47Pw" title="Each word looks for its best square" credit="Prompt Engineering" start={561} end={638} />
+
+There is no text recognition and no layout detection. And we can see *where* the match is. **Try it.** Choose a word and look at the page:
+
+<PageHeat />
+
+How good is it? We tested three public collections with 500 pages each (nDCG@5):
+
+| Search in | Figures from papers | Scans | Infographics |
+|---|---|---|---|
+| Recognised text | 0.37 | 0.37 | 0.67 |
+| One vector per page | 0.21 | 0.10 | 0.32 |
+| Many squares (ColQwen2) | **0.88** | **0.55** | **0.86** |
+
+**This is a big difference.** But be careful with such tables: ColQwen2 was trained with pages of the *same kind*. A study from 2025 compared both ways on other documents. There, good text recognition was the better choice.
+
+Our own report shows a second weak point. For chart questions, ColQwen2 put the right page in first place in only **61%** of the cases. The simple text search: 100%. Choose "Chart" in the tool above to see why. The word "energy" fits the chart page best. But the page with the map wins, because many *other* words fit there a little better. If we search for "Aldra monthly energy production bar chart" instead, the chart page comes first for all six parks. So [changing the question](/learn/rag/advanced-retrieval/query-transformation) can help here, too.
+
+**And it needs space:** 550 vectors instead of one. You can save a lot of it (200 figures from papers):
+
+| Stored per page | Size | nDCG@5 |
+|---|---|---|
+| All squares | 152 KB | 0.91 |
+| All squares, 1 bit per number | 9.5 KB | 0.90 |
+| 3 squares joined, 1 bit | **3.2 KB** | 0.87 |
+| One single vector | 0.3 KB | 0.71 |
+
+*1 bit* means: we only keep whether a number is positive or negative. This needs almost 50 times less space than the first row, if we also join squares, and loses little.
+
+## Captioning vs native multimodal embeddings
+
+There is another way to make pictures searchable: a model **describes** each one. The description (*caption*) is normal text, and everything works as usual.
+
+<VideoEmbed id="anLahYrEFiQ" title="What a description forgets" credit="IBM Technology" start={293} end={344} />
+
+The red and the blue line in this example are the core of the problem. **A description only contains what the describer found important.** So the instruction matters a lot. We tried two:
+
+- *Lazy:* "Describe this page in a few sentences."
+- *Careful:* "… Give all names and numbers. For a chart, name the highest and the lowest value. For lines, say what each colour means and through which points the line goes."
+
+| The model answers from | Tables | Charts | Maps |
+|---|---|---|---|
+| Lazy description | **33%** | 78% | 83% |
+| Careful description | 100% | 67% | 94% |
+| The picture | 94% | 72% | 94% |
+
+The lazy one says, "The table shows five turbines with their heights." True, but useless for the question about turbine T4. The careful one is as good as the picture itself.
+
+The other way is a **native multimodal embedding**: one model gives texts *and* images a vector in the same space. You know this from [CLIP](/learn/deep-learning/architectures-representations/contrastive-metric-learning). It compares *what it looks like*.
+
+| | Description | Image vector |
+|---|---|---|
+| Good for | Tables, charts, documents | Photos, products, "something like this" |
+| Weak at | Things nobody described | Exact words and numbers |
+| Keyword search | Works | Does not work |
+| You can check it | Yes, read it | Hardly |
+| Cost | One long model call per picture | One short pass per picture |
+
+The table above also shows it: *one* vector per page is far too little for a full document page (0.10 to 0.32). For a photo of a shoe, it is fine.
+
+**One trap:** in a common space, a question is usually closer to *texts* than to pictures, because it is a text itself. So search in both groups separately, and combine the places with [RRF](/learn/rag/advanced-retrieval/hybrid-search-rrf). But only combine good lists. On the infographics, adding the weaker text list made the result worse (0.86 → 0.72).
+
+**What should you choose?**
+
+| Your documents | Start with |
+|---|---|
+| Digital PDFs with some charts | Text search, page picture for the answer |
+| Many charts or drawings | The same, plus careful descriptions |
+| Scans, slides, infographics | Page pictures with many vectors |
+| Product photos | Image vectors |
+
+## Evaluation challenges
+
+"Answers about charts are often wrong." This can have two very different reasons: the search did not find the page, or the model cannot read it. **Test both separately.**
+
+1. **Search test:** is the right page among the first five?
+2. **Reading test:** give the model the *right* page by hand. Is the answer right?
+
+In our report, the reading test for text gave 0% on charts. In such a case, you can improve the search for months, and nothing will change.
+
+**Four more rules:**
+
+- **Separate by kind.** 47% on average sounds like "a bit weak everywhere". In truth, it was 100% for text and 0% for charts.
+- **Decide how exact it must be.** A number in a table must be exactly right. A value that someone reads from a bar cannot be. Allow a small difference, for example 5% of the axis, or ask for the highest and lowest bar.
+- **Check that the model really looks.** Give it a *wrong* picture. If the answer stays the same, it was guessed.
+- **Ask questions that the describer did not expect.** If you write the instruction and the test questions together, descriptions look better than they are. Our careful instruction has this problem, too: it names exactly the things that we ask for.
+
+## Notebook
+
+With a free GPU in Colab, it takes about 15 minutes, including the downloads:
+
+- Make a small report with tables, charts and maps.
+- Compare extracted text, descriptions and pictures.
+- Search in page pictures, and draw where the match is.
+- Test it with 200 real figures from papers.
+- Make the storage almost 50 times smaller.
+
+<OpenInColab notebook="notebooks/advanced-retrieval/multimodal-rag.ipynb" />
+
+### Common mistakes
+
+- **Throwing the picture away after the extraction.** Keep it, and show it to the model.
+- **Improving the search although the reading is the problem.** Test with the right page first.
+- **"Describe this image."** Say what matters: names, numbers, colours, lines.
+- **One vector for a full page.** This works for photos, not for documents.
+- **Believing numbers without a test of your own.** One version of a library told our model wrongly where the squares lie on the page. There was no error message, only worse results: 28% instead of 61%. We only noticed it because we compared two versions.
+
+## Interview questions
+
+<InterviewQA lesson="13-multimodal-rag" />

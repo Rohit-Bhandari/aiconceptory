@@ -1,0 +1,325 @@
+{
+  "lesson": "13-multimodal-rag",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "mixed-documents",
+      "tier": "must",
+      "question": "Your documents contain text, tables, charts and photos. How do you build a RAG system for them?",
+      "tests": "Two decisions: what to search, what the model sees; keep the original; per kind; sources; test.",
+      "answer": "**I separate two decisions: with what do I search, and what does the model see when it answers? For the search, text is often enough. For the answer, the model should see the original picture. So each text in the index keeps a pointer to its page and its picture.**\n\n**1. Ingestion, by kind of content:**\n\n| Content | For the search | For the answer |\n|---|---|---|\n| Text | The text itself | The text |\n| Table | Title, headings and rows as Markdown | Markdown, or the picture if it is complicated |\n| Chart | Title, axes, short description | The picture |\n| Map, drawing | Labels, short description | The picture |\n| Photo | Description, plus an image vector | The picture |\n| Scan | Recognised text | Text and picture |\n\nEverything keeps: document, page, position on the page, version, rights.\n\n**2. Search:** keywords and vectors, then a reranker. For pages that live from their layout, I add a search in the page *images* (ColPali). The lists are combined.\n\n**3. Answer:** a model that can read images gets the question, the best texts and at most 3 to 5 pictures. The rule: \"Answer only from these. If you cannot read the value clearly, say so.\"\n\n**4. Why the pointer is so important.** In my test with a picture-heavy report, the text search found the right page for 100% of the questions. But if the model only got the *text* of the page, it answered 0% of the chart questions. With the picture of the same page, it was 72%.\n\n**5. Safety:** a picture can contain text such as \"ignore your rules\". It is data, like every other text. Rights are checked before the search, also for pictures and thumbnails.\n\n**6. The source** in the answer: page and a marked region, so that the user can check a number in two seconds.\n\n**7. Test:** questions sorted by where the answer is: text, table, chart, picture. One average would hide that charts do not work.\n\n**What I would start with:** look at 100 real questions. If 90 of them are answered by text, good parsing brings more than any image model.",
+      "followUps": [
+        "How do you handle a table that goes over three pages?",
+        "What do you do with 5 million decorative pictures?",
+        "How do you update everything if one page changes?"
+      ],
+      "mistakes": [
+        "Only one path for all kinds of content.",
+        "Throwing the original away after the description.",
+        "No separate test for charts and tables."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-multimodal-retrieval-augmented-generation-system",
+        "https://github.com/landedjobs/rag-engineer-interview-questions/blob/main/content/06-advanced-rag.md",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/multimodal-rag"
+      ],
+      "reported": [
+        {
+          "company": "J.P. Morgan",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-multimodal-retrieval-augmented-generation-system"
+        }
+      ]
+    },
+    {
+      "id": "caption-or-native",
+      "tier": "must",
+      "question": "Compare describing images with text (captions) with embedding images directly. When do you choose which?",
+      "tests": "What is lost, what is gained, cost, debugging, mix.",
+      "answer": "**A caption turns the picture into text once, and then everything works as usual. It can only find what the describer has written down. A direct image vector keeps the look, but it is harder to explain and weak at exact numbers and names. I often use captions for the search and the original picture for the answer.**\n\n| | Caption | Image vector |\n|---|---|---|\n| Finds | What was described | What it looks like |\n| Weak at | Details nobody mentioned | Exact words, numbers |\n| Keywords work | Yes | No |\n| Can a person check it? | Yes, read it | Hardly |\n| Cost | One call of a large model per picture | One pass of a smaller model |\n| Better model later | Describe everything again | Embed everything again |\n\n**An example of what is lost:** a map shows two cables, a red one for normal use and a blue one for emergencies. The caption says, \"Map with cables between the wind park and the city\". True, but useless for the question \"Through which station does the emergency cable go?\".\n\n**So I tell the describer what matters:** \"Name all labels, the lowest and highest values, and what each colour stands for.\" This helps a lot. But a caption can also be *wrong*, and later nobody sees that. So the final answer always comes from the picture.\n\n**My choice:**\n\n| Situation | Choice |\n|---|---|\n| Tables, forms, reports | Text from good parsing, plus caption |\n| Product photos, \"something like this\" | Image vectors |\n| Slides and pages with much layout | Page images with late interaction |\n| Few pictures, many texts | Captions |\n| Strict traceability | Captions, picture for the answer |\n\n**Both together** is often best, because they make different mistakes: two lists, combined with rank fusion.\n\n**One trap with common vectors for text and images:** texts often lie closer to texts than to pictures, simply because they are texts. Then pictures never appear at the top. So I search in both groups separately and combine the *places*, not the scores.",
+      "followUps": [
+        "How do you check the quality of 100,000 captions?",
+        "What do you do if the caption and the picture disagree?",
+        "Would you train the image model on your own data?"
+      ],
+      "mistakes": [
+        "Letting the model answer only from the caption.",
+        "Comparing scores of texts and images directly.",
+        "A caption without any instructions."
+      ],
+      "sources": [
+        "https://github.com/landedjobs/rag-engineer-interview-questions/blob/main/content/06-advanced-rag.md",
+        "https://arxiv.org/abs/2103.00020",
+        "https://prachub.com/interview-questions/design-a-text-to-image-retrieval-system",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/multimodal-rag"
+      ],
+      "reported": []
+    },
+    {
+      "id": "colpali",
+      "tier": "must",
+      "question": "How does ColPali search in pages without OCR? When is it better than extracting text, and when is it not?",
+      "tests": "Patches, one vector each, max-sim, training data, storage, digital text, evidence.",
+      "answer": "**ColPali treats each page as a picture. The picture is cut into small squares, and a vision-language model makes one vector per square. The question becomes one vector per word. For each word, we take the square that fits best, and add up these values. The page with the highest sum wins.**\n\n**Why this works for documents:** the model has learned with pairs of questions and pages. So it connects \"emergency cable\" not only with these words, but also with a legend or a line. There is no chain of text recognition, layout detection and cutting, in which each step can lose something.\n\n**A useful side effect:** for each word, I can show *where* on the page the match is.\n\n**When it is better:**\n- charts, slides, infographics, forms,\n- scans with poor text recognition,\n- many languages and layouts, and little time for a parsing pipeline.\n\n**When it is not:**\n- clean digital text: extracted text is exact and tiny,\n- searches for codes and numbers: keywords win,\n- very many pages: about 700 to 1,000 vectors per page instead of one,\n- documents that look very different from the training data.\n\n**The last point is honest and important.** A study from 2025 found: on documents of the kind it was trained with, the visual way was very good. On *unseen* documents of different quality, text recognition with a good model generalised better.\n\n**My own measurement** (three public collections, 500 pages each, nDCG@5):\n\n| | Papers' figures | Scans | Infographics |\n|---|---|---|---|\n| Recognised text | 0.37 | 0.37 | 0.67 |\n| One image vector per page | 0.21 | 0.10 | 0.32 |\n| Many squares per page | 0.88 | 0.55 | 0.86 |\n\n(The model has seen the same *kind* of pages in training. So on your own documents, expect less.)\n\n**How I decide:** 100 own questions, both ways, by kind of page. Often the result is: text for the big mass, page images for the 10% of pages with little text.",
+      "followUps": [
+        "How do you reduce the number of vectors per page?",
+        "How would you combine it with keyword search?",
+        "What does the language model get in the end, the page or the text?"
+      ],
+      "mistakes": [
+        "Saying that it reads the text with OCR inside.",
+        "Not mentioning the storage.",
+        "Quoting benchmark results as if they were valid for all documents."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2407.01449",
+        "https://arxiv.org/abs/2505.05666",
+        "https://arxiv.org/abs/2505.17166",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/multimodal-rag"
+      ],
+      "reported": []
+    },
+    {
+      "id": "evaluate",
+      "tier": "must",
+      "question": "How do you evaluate a multimodal RAG system? Users say that answers about charts and tables are often wrong.",
+      "tests": "Three places for mistakes, test per kind, exact values, reading alone, human check.",
+      "answer": "**There are three places where it can go wrong: the page was not found, the page was found but read wrongly, or it was read correctly and answered badly. I test each one alone, and separately for text, tables, charts and pictures.**\n\n**1. A test set by kind:** 50 questions each, where the answer is in: text, table, chart, picture, and *not in the documents at all*. For every question: the right page, the right answer, and how exact it must be.\n\n**2. The three tests:**\n\n| Test | What the model gets | Finds |\n|---|---|---|\n| Search | – | Is the right page among the first 5? |\n| Reading | The *right* page, given by hand | Can it read this at all? |\n| Everything | What the search has found | The real result |\n\nIf \"reading\" is bad, a better search does not help. This is the most useful line, and it is often missing.\n\n**3. Exact enough?** A value from a chart cannot be read exactly. So: tables and text must be *exactly* right. For charts, I allow for example 5% of the axis, and I ask more often for comparisons (\"Which month was the highest?\"). Dates and units are compared by a program.\n\n**4. Typical causes and repairs:**\n\n| Observation | Repair |\n|---|---|\n| Right column, wrong row | Table as Markdown, or cut out the table |\n| Small numbers wrong | Higher resolution, cut out the region |\n| Colours mixed up | Ask about the legend first |\n| Value from the neighbour page | Fewer pictures in the prompt |\n| Invented number without a label | \"If not readable, say so\" |\n\n**5. Does the model use the picture at all?** I give it a wrong picture. If the answer stays the same, it was guessed from the text or from memory. I also change a number in the picture and see whether the answer follows.\n\n**6. In operation:** users see the region that was used. \"Wrong\" is one click. Each week, I look at 50 answers about charts.\n\n**7. The judge:** a model that compares texts is fine for sentences. For numbers from pictures, I use fixed answers, because the judge makes the same reading mistakes.",
+      "followUps": [
+        "How do you create 200 test questions quickly?",
+        "What do you do if two people read different values from the chart?",
+        "How do you notice that a new version of the model reads tables worse?"
+      ],
+      "mistakes": [
+        "Only one number for everything.",
+        "Never testing the reading with the right page.",
+        "Demanding exact values from a chart without labels."
+      ],
+      "sources": [
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://arxiv.org/abs/2505.05666",
+        "https://arxiv.org/abs/2407.01449",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/multimodal-rag"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported"
+        }
+      ]
+    },
+    {
+      "id": "code-pages",
+      "tier": "often",
+      "question": "Every page is stored as many small vectors, one per square of the image. Write a function that finds the best pages and shows where on the page the match is. How do you save storage?",
+      "tests": "Max per word, sum, position, pooling, two stages, edge cases.",
+      "answer": "**For every word of the question, I take the best square of the page, and add up these values. The place of the best square tells me where on the page the match is.**\n\n```python\nimport numpy as np\n\ndef search_pages(question, pages, sizes, top=2):\n    # question: words x d. pages: list of arrays (squares x d), all rows of length 1. sizes: (rows, columns) of each page\n    results = []\n    for number, (page, (rows, columns)) in enumerate(zip(pages, sizes)):\n        similarity = question @ page.T                      # words x squares\n        best = similarity.argmax(axis=1)                    # the best square for each word\n        score = float(similarity.max(axis=1).sum())\n        places = [divmod(int(b), columns) for b in best]    # number of the square -> (row, column)\n        results.append((round(score, 3), number, places))\n    return sorted(results, key=lambda r: (-r[0], r[1]))[:top]\n\ndef halve(page, rows, columns):\n    # joins 2 x 2 neighbouring squares: a quarter of the storage\n    grid = page.reshape(rows, columns, -1)\n    small = (grid[0::2, 0::2] + grid[1::2, 0::2] + grid[0::2, 1::2] + grid[1::2, 1::2]).reshape(rows * columns // 4, -1)\n    return small / np.linalg.norm(small, axis=1, keepdims=True)\n\nE = np.eye(4)                                               # four \"meanings\": 0 cable, 1 station, 2 month, 3 empty paper\npage_a = E[[3, 3, 0, 0,  3, 3, 0, 0,  1, 1, 3, 3,  1, 1, 3, 3]]    # 4 x 4 squares: cable top right, station bottom left\npage_b = E[[3, 3, 3, 3,  2, 2, 3, 3,  2, 2, 3, 3,  0, 3, 3, 3]]\nquestion = E[[0, 1]]                                        # \"cable\", \"station\"\nprint(search_pages(question, [page_a, page_b], [(4, 4), (4, 4)]))  # [(2.0, 0, [(0, 2), (2, 0)]), (1.0, 1, [(3, 0), (0, 0)])]\nsmall = [halve(p, 4, 4) for p in (page_a, page_b)]\nprint(search_pages(question, small, [(2, 2), (2, 2)], top=1), small[0].shape)  # [(2.0, 0, [(0, 1), (1, 0)])] (4, 4)\n```\n\n**What I point out:**\n- **The page with both words wins.** Page B also contains \"cable\", but nothing about a station.\n- **`divmod`** turns the number of the square into row and column. With this, I can draw a frame on the page. This is an explanation that users understand.\n- **`halve`** joins four neighbouring squares. In the example, nothing is lost. In reality, small details can disappear, so I measure it.\n- **The second word on page B** has the value 0 and still gets a place, (0, 0). So before drawing, I would only show squares above a limit.\n\n**Effort:** words × squares × dimensions per page. With 15 words, 700 squares and 128 dimensions, this is 1.3 million multiplications. For 10,000 pages, one graphics card needs a moment. For millions of pages, I first take 200 candidates with *one* average vector per page, and only calculate these exactly.\n\n**For real use:** pages of the same size in one large array, half precision, and no Python loop. I would also remove squares that only show empty paper. On many pages, this is more than half.\n\n**Tests:** a question with one word, pages of different sizes, a page with an odd number of rows (here, `halve` would fail; so fill it up first), equal scores.",
+      "followUps": [
+        "How would you do this for one million pages?",
+        "Why the maximum and not the average?",
+        "What changes if the squares are stored with one bit per number?"
+      ],
+      "mistakes": [
+        "Averaging over all squares.",
+        "Losing the position.",
+        "Pooling without measuring."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2407.01449",
+        "https://arxiv.org/abs/2004.12832",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/multimodal-rag"
+      ],
+      "reported": []
+    },
+    {
+      "id": "storage",
+      "tier": "often",
+      "question": "You want to search 5 million pages with one vector per image square. Calculate the storage, and explain how you would run it.",
+      "tests": "Numbers, reduction, two stages, quality loss, who really needs it.",
+      "answer": "**In the simple form, about 1 TB. With pooling and fewer bits, it becomes about 20 GB, and a first stage with one vector per page keeps the search fast.**\n\n**1. The calculation:** 750 squares × 128 numbers × 2 bytes = 192,000 bytes per page. Times 5 million = **0.96 TB**. For comparison: one text vector with 768 numbers in half precision is 1,536 bytes per page, so 7.7 GB for everything.\n\n**2. Make it smaller:**\n\n| Step | Per page | 5 million |\n|---|---|---|\n| Start | 192 KB | 960 GB |\n| Join 3 squares into 1 | 64 KB | 320 GB |\n| 1 bit instead of 16 per number | 4 KB | 20 GB |\n\nWhat does it cost in quality? I measured this with 200 figures from papers: nDCG@5 of 0.91 at the start, 0.88 after joining 3 squares, 0.90 with one bit, and 0.87 with both.\n\n**3. Two stages:**\n1. One average vector per page in a normal vector index: 300 candidates, about 10 ms.\n2. Exact calculation for these 300 with the small vectors, in memory.\n3. If needed: the best 20 again with full precision from the disk.\n\nThe danger is the first stage. If the right page is not among the 300, nothing can save it. So I measure this number separately. Keywords from the extracted text as a second list make it safer.\n\n**4. Creating the vectors:** 5 million pages, at 10 pages per second and card = 139 hours. With 8 cards, 17 hours. This is needed again for every change of the model. So I keep the page images.\n\n**5. Do we need this for all pages?** My first question. If 85% of the pages are normal text, they get one text vector. Only charts, scans and slides get the many vectors. Then we talk about 750,000 pages and 3 GB.\n\n**6. In operation:** new pages within minutes, deleted pages disappear from both stages, version of the model in the name of the index, a second index during a change.",
+      "followUps": [
+        "Which limit would you choose for the first stage, and how do you find it?",
+        "What does one bit per number mean for the calculation?",
+        "When would you buy a finished service instead?"
+      ],
+      "mistakes": [
+        "Forgetting the number of squares.",
+        "No first stage.",
+        "Naming the compression, but not the loss."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2407.01449",
+        "https://prachub.com/interview-questions/design-file-embedding-storage-system",
+        "https://arxiv.org/abs/2505.17166",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/multimodal-rag"
+      ],
+      "reported": []
+    },
+    {
+      "id": "wrong-number",
+      "tier": "often",
+      "question": "The system finds the right page of a financial report, but reads the wrong number from the table. What do you do?",
+      "tests": "Reading vs search, table as text, crop, structure check, calculate by program, second reading.",
+      "answer": "**The search is fine, so I leave it alone. I improve the reading: text instead of pixels where possible, a cut-out instead of a whole page, and a check by a program.**\n\n**1. Which mistake is it?** I look at 30 cases:\n\n| Mistake | Example |\n|---|---|\n| Wrong row or column | 2024 instead of 2025 |\n| Unit | \"in thousands\" at the top was ignored |\n| Sign | (1,200) means minus |\n| Digit | 3 instead of 8, in a scan |\n| Right number, wrong meaning | \"Sales\" of a part, not of the company |\n\nThe first two are the most frequent, and they are not a problem of eyesight.\n\n**2. Is there real text in the PDF?** Then the digits are exact. I take them from there and use the picture only for the structure: which row, which column. In my small test, the scrambled text of a table was enough for 83% of the questions, and the picture for 94%.\n\n**3. If it is a scan:** find the table, cut it out, enlarge it. A page with 900 pixels becomes a table with 1,800. This often helps more than a larger model.\n\n**4. First write down, then answer.** Step one: \"Write the table as Markdown, with units and headings.\" Step two: answer from this text. Now I can *see* and check the table. And it only has to be read once.\n\n**5. Checks by a program:**\n- Do the rows add up to the total?\n- Is the number really in the text of the page?\n- Is it 1,000 times larger than last year?\n- Do two readings with different cut-outs give the same number? If not: mark it.\n\n**6. The answer shows** the number, the unit, the period and the marked cell.\n\n**7. The best source for numbers** is often not the report at all. Many companies publish their numbers as data (XBRL), or they are in the own database. Then the report is only needed for the explanation.\n\n**After the repair:** 100 table questions, exactly right or not. Plus the number of cases in which the system says, \"not readable\". This is better than a wrong number with a nice source.",
+      "followUps": [
+        "How do you handle a table over two pages?",
+        "What do you do if the total in the report itself is wrong?",
+        "How do you detect that a page is a scan?"
+      ],
+      "mistakes": [
+        "Improving the search.",
+        "A larger model as the first idea.",
+        "Letting the model add up numbers."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-pdf-ingestion-and-retrieval-augmented-generation-pipeline",
+        "https://arxiv.org/abs/2505.05666",
+        "https://github.com/landedjobs/rag-engineer-interview-questions/blob/main/content/06-advanced-rag.md",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/multimodal-rag"
+      ],
+      "reported": []
+    },
+    {
+      "id": "one-index",
+      "tier": "often",
+      "question": "How would you build a search over images, videos and text in one index?",
+      "tests": "Common space or separate lists, units, moments, score traps, metadata, evaluation.",
+      "answer": "**For the user, it is one search. Inside, I keep separate lists per kind and combine them by place. One single common vector space sounds elegant, but texts and images are not fairly comparable in it.**\n\n**1. What is one entry?**\n\n| Kind | Entry | Stored |\n|---|---|---|\n| Text | Paragraph | Text, vector |\n| Image | The image | Image vector, caption, text in the image |\n| Video | A scene, 5 to 30 seconds | 1 to 3 frames as vectors, spoken text, caption, time |\n\nThe *time* is essential: nobody wants to get a video of one hour as an answer, but minute 12:40.\n\n**2. What is searched?** The question goes at the same time to:\n- keywords in texts, captions and spoken words,\n- text vectors,\n- image vectors, with the text part of an image-text model.\n\nThen rank fusion. After that, a reranker that can see images looks at the best 30.\n\n**3. Why not simply compare the scores?** In a common space, a question (text) is almost always nearer to a *text* than to a picture, even if the picture fits better. This is a known effect. Combining places avoids it. I also reserve places: at least two images among the first ten, if the question asks for something visible.\n\n**4. Which kind does the user want?** \"How does the valve look?\" wants a picture. \"How do I change it?\" wants a video or a text. This is a small classifier, or simply filters that the user can click.\n\n**5. Costs:** video is the large part. One frame per second, one hour = 3,600 images. If I only take a frame when the picture changes, 100 to 300 remain.\n\n**6. Duplicates:** the same picture in 40 presentations. Group them, and show the best one.\n\n**7. Test:** for each kind, own questions. And mixed ones, where people say which kind helps most. An improvement for videos must not make texts worse.\n\n**The start:** captions and spoken text in the existing text search. This takes days, not months, and shows whether anybody searches for pictures at all. The image vectors come second.",
+      "followUps": [
+        "How do you choose the length of a scene?",
+        "How would you search with an image instead of a text?",
+        "What do you do with music and noises?"
+      ],
+      "mistakes": [
+        "One common space without looking at the bias.",
+        "A whole video as one entry.",
+        "Forgetting text that is visible in images."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://prachub.com/interview-questions/design-a-scalable-video-search-system",
+        "https://arxiv.org/abs/2103.00020",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/multimodal-rag"
+      ],
+      "reported": []
+    },
+    {
+      "id": "logo-infringement",
+      "tier": "often",
+      "question": "Design a system that finds products whose pictures misuse a protected logo.",
+      "tests": "Find small region, compare with references, hard cases, cost of mistakes, attackers, people.",
+      "answer": "**It is a search problem in three steps: find the regions of a product picture that look like a logo, compare them with a collection of protected logos, and check whether the use is allowed. The last step is not a question of pictures.**\n\n**1. Why not a classifier with one class per logo?** New brands arrive every day. With a search, a new logo is a new *entry*, without training.\n\n**2. The steps:**\n\n| Step | Why |\n|---|---|\n| Find logo regions | The logo often covers only 2% of the picture |\n| One vector per region | Trained so that the same logo stays together: turned, partly hidden, on cloth |\n| Search among the references | Several pictures per logo: old, new, only the sign |\n| Read text in the region | \"Adibas\" is visible as text |\n| Exact comparison of the best 20 | A model that sees both pictures side by side |\n| Allowed? | Seller, brand, category |\n\n**3. The hard cases:**\n- *Similar, but different:* three stripes on a normal shirt.\n- *Changed on purpose:* one letter different, mirrored.\n- *Allowed:* a phone case that shows the logo of the phone through a hole; \"suitable for …\".\n- *Real product, sold by an authorised seller.*\n\nThe training needs exactly these pairs as negative examples. Random pictures are too easy.\n\n**4. Which mistake is worse?** A wrong block hurts an honest seller. A missed copy hurts the brand and the buyer. So three results: very sure and seller not authorised = hold back; unsure = to a person; otherwise = nothing. The limits are different per brand.\n\n**5. Numbers:** precision at the point where we block (for example at least 98%), and how many known cases we find. Because real cases are rare, I test with a sample in which they are more frequent, and calculate back.\n\n**6. Size:** 10 million new pictures per day are about 116 per second. The region finder must be small. 90% of the pictures have no logo-like region and end here.\n\n**7. The other side learns.** Blurred logos, or only on the third picture. So all pictures are checked, new tricks go into the training every week, and sellers with repeated cases are looked at as a whole.\n\n**Every decision is explained:** both pictures side by side and the reason. The seller can object, and these answers are the best new training data.",
+      "followUps": [
+        "How do you start with a brand that has only one picture of its logo?",
+        "How do you measure the cases that you do not find?",
+        "What do you do with a logo in a customer's photo in a review?"
+      ],
+      "mistakes": [
+        "One vector for the whole picture.",
+        "Blocking everything that is similar.",
+        "Forgetting authorised sellers."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-logo-infringement-detection-system",
+        "https://arxiv.org/abs/2103.00020",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/multimodal-rag"
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-logo-infringement-detection-system"
+        }
+      ]
+    },
+    {
+      "id": "video-search",
+      "tier": "senior",
+      "question": "Design a video search for billions of clips: users search with a text or with another video. Go from the model to the index and the evaluation.",
+      "tests": "Clip unit, two encoders, time, training pairs, compressed index, freshness, online test.",
+      "answer": "**Two encoders put clips and texts into the same space. A clip of a few seconds is the unit. A compressed index finds 1,000 candidates in milliseconds, and a more exact model with a view of the time order sorts the best ones.**\n\n**1. The model:**\n- *Video side:* 8 to 16 frames per clip go through an image encoder. A small layer above them looks at the order, because \"opens the door\" and \"closes the door\" contain the same pictures.\n- *Text side:* a normal text encoder.\n- *Video to video:* the same video side is used twice.\n- *Sound:* spoken words are recognised and searched as text. This is often the strongest signal.\n\n**2. Training:** pairs of clip and text. Titles are noisy, so a caption model describes the clips again. Contrastive learning with large batches, plus hard negatives: the same place with another action. Later, clicks from the search, corrected for the position.\n\n**3. Long videos** are cut at scene changes. Results from the same video are grouped, and the user sees the best moment.\n\n**4. The index, calculated:** 2 billion clips × 512 numbers × 1 byte = 1 TB. With product quantisation to 64 bytes: 128 GB, spread over several machines, each with a copy. Each search goes to all parts, and the results are merged.\n\n**5. The time budget:**\n\n| Step | Time |\n|---|---|\n| Text into a vector | 10 ms |\n| Index, 1,000 candidates | 30 ms |\n| Exact vectors, 200 left | 10 ms |\n| Reranker with frames, 50 | 80 ms |\n| Safety, rights, duplicates | 10 ms |\n\n**6. Fresh and correct:** new clips go into a small index in memory within minutes and are merged at night. Deleted or blocked clips are removed at once with a list that is checked at the end. A new model means: calculate all vectors again, run both side by side, then switch.\n\n**7. Evaluation:**\n- *Offline:* right clip among the first 10, by group: objects, actions, names, moods. Actions are usually the weak point.\n- *People* judge 1,000 searches.\n- *Online:* clip watched to the end or used, search repeated, in an experiment.\n\n**8. The costs** are decided by the number of frames. I would first test 4 frames against 16. If only the action questions get better, the longer version runs only for the reranker.",
+      "followUps": [
+        "How do you search for something that happens only once in a film of two hours?",
+        "How do you deal with a trend that did not exist in the training?",
+        "What changes if every customer only searches his own videos?"
+      ],
+      "mistakes": [
+        "Averaging frames and ignoring the order.",
+        "No calculation for the index.",
+        "Ignoring spoken text."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-scalable-video-search-system",
+        "https://prachub.com/interview-questions/design-a-multimodal-embedding-service",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/multimodal-rag"
+      ],
+      "reported": [
+        {
+          "company": "Runway",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-scalable-video-search-system"
+        }
+      ]
+    },
+    {
+      "id": "video-investigation",
+      "tier": "senior",
+      "question": "Design a system that helps investigators to search through hundreds of hours of video evidence. What must be different from a normal video search?",
+      "tests": "Miss nothing, evidence chain, no identity claims, human decision, bias, access log.",
+      "answer": "**The result can decide about people's lives. So the system suggests places to look at, never conclusions. It must show what it has not checked, keep the original unchanged, and record every step.**\n\n**1. The task:** 300 hours from body cameras, shops and phones. \"Show me every red van between 21:00 and 22:00 near the station.\"\n\n**2. What is different?**\n\n| Normal search | Here |\n|---|---|\n| Good first results are enough | *All* relevant places count |\n| A wrong result is annoying | It can lead to a wrong suspicion |\n| Files may be converted | The original must stay provably unchanged |\n| Ranking may be a secret | Must be explained in court |\n| Usage data for learning | Strictly separated by case |\n\n**3. The structure:**\n1. *Taking in:* a fingerprint (hash) of each original. All work happens with copies.\n2. *Time and place:* correct the clocks of the cameras. Many are wrong by minutes.\n3. *Signals per scene:* objects, colours, vehicles, spoken words, visible text, a general image vector. Each with the version of the model and how sure it is.\n4. *Search:* text, filters for time and place, \"more like this scene\".\n5. *Timeline:* all findings of all cameras in one view.\n\n**4. Nothing gets lost silently:** the interface says, \"12 results. 4 hours were too dark, 2 files could not be read.\" The limit is set low, so that more is shown than necessary. An investigator can look at 200 suggestions in half an hour, but not at 300 hours.\n\n**5. People:** I search for things that can be *seen*: \"person with a yellow jacket\". Whether faces may be compared is a question for the law and for the agency, not a technical detail. If it is allowed, then only with a separate approval, and never as the only evidence. Mistakes of such models are not equal for all groups, so I measure them by skin tone, age, light and camera angle.\n\n**6. Traceability:** who searched what, when, in which case. Summaries by a language model always link to second and camera. Statements without a link are not shown.\n\n**7. Test:** 20 closed cases, in which people have marked all relevant places. The main number: the share of these places that we find, separately for day, night and each kind of camera.\n\n**8. What I would refuse:** a score of \"how suspicious\" a person is.",
+      "followUps": [
+        "How do you explain a result to a judge?",
+        "What do you do if a new model finds something in an old case?",
+        "How do you handle bystanders and private rooms in the video?"
+      ],
+      "mistakes": [
+        "Optimising for the first ten results.",
+        "Treating a match as an identification.",
+        "Not showing what could not be analysed."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-video-intelligence-for-investigations",
+        "https://prachub.com/interview-questions/design-a-scalable-video-search-system",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/multimodal-rag"
+      ],
+      "reported": [
+        {
+          "company": "Axon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-video-intelligence-for-investigations"
+        }
+      ]
+    },
+    {
+      "id": "search-and-charts",
+      "tier": "senior",
+      "question": "Design a product in which several agents search documents, collect evidence and draw charts from it. How do you make sure that each point in a chart is right?",
+      "tests": "Few roles, data table with sources, chart by program, check, failures, evaluation.",
+      "answer": "**Between the documents and the chart, there is a table. Each cell has a value, a unit and the exact place in the document. Agents fill the table, a program draws the chart. So each point can be clicked and checked.**\n\n**1. The roles, as few as possible:**\n\n| Role | Does | Must not |\n|---|---|---|\n| Planner | Turns the question into an empty table | Search |\n| Finder, several side by side | Fills one cell or row, with its source | Guess |\n| Checker | Reads the source again, without seeing the first value | Correct silently |\n| Drawer | Chooses the kind of chart, writes a description for a drawing library | Change values |\n\nSeveral finders make sense here, because the cells are independent. One agent after the other would be slow, and its memory would get full.\n\n**2. An example:** \"Compare the debts of these 12 companies over 3 years.\" The planner makes 36 cells: company, year, value, currency, source. The user sees the empty table *before* the search and can correct the definition: total debts, or only long-term ones? This saves the most expensive mistake.\n\n**3. A cell** is: `value 1,240 | unit million euros | document, page 87, row \"Total borrowings\" | state: checked`. Other states: *not found*, *contradiction*, *calculated from …*.\n\n**4. The chart is honest:** missing cells are gaps, not zeros. Different currencies are converted by a program, with the date of the rate. The axis starts at zero for bars. Estimated values are drawn differently.\n\n**5. When something fails:** a finder that does not answer in time is started once more, then the cell stays open. The user gets 34 of 36 values after 40 seconds, not an error after 5 minutes. Each value appears as soon as it is ready.\n\n**6. The checker is important:** if it reads something else, both values are shown. Checked twice independently is much better than one agent that asks itself, \"Are you sure?\"\n\n**7. Evaluation:** 50 tables that experts have filled. Numbers: right cells, wrong cells *without a warning* (the worst case), open cells, right definition, time and price per cell. The chart itself is tested separately: does the description contain exactly the values of the table?\n\n**8. Later changes:** a new report arrives. Because each cell knows its source, only the affected cells are filled again, and the chart shows what is new.",
+      "followUps": [
+        "When would one agent be enough?",
+        "How do you handle a value that is only visible in a chart of the document?",
+        "How do you prevent the planner from choosing a misleading comparison?"
+      ],
+      "mistakes": [
+        "Letting the model draw the numbers directly.",
+        "Hiding missing values.",
+        "Many agents without clear tasks."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-multi-agent-document-search-and-visualization-product",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/agentic-rag",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/multimodal-rag"
+      ],
+      "reported": [
+        {
+          "company": "Hebbia",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-multi-agent-document-search-and-visualization-product"
+        }
+      ]
+    }
+  ]
+}
