@@ -3,10 +3,161 @@ title: "Query transformation"
 description: "Rewrite and route queries to get better retrieval."
 id: "13-query-transformation"
 number: "13.3"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 13
+minutes: 22
 difficulty: intermediate
 topics: ["Query rewriting and multi-query","HyDE","Decomposition and routing","When these help"]
 ---
+
+A health site gets the search "Diabetics should take their pulses". The search finds good texts about **beans and lentils**, because this is what "pulses" means here. Then the team adds a language model that "improves" every question before the search. The model writes: "Diabetes patients: how often should they take their *blood pressure* readings?" The right texts are gone. This is a real result from our notebook. **A rewritten question is not automatically a better question.**
+
+Still, sometimes you must change the question. Nobody can search for "And on Sunday?". Anthropic asks what is wrong with sending the raw question to the search. Yahoo wants to know how the system finds out what a user really means. Yahoo also asks where language models help in a search engine, and what each idea costs. By the end of this lesson you will be able to:
+
+- make a complete question out of a conversation,
+- explain multi-query, HyDE and decomposition with an example,
+- send each question to the right place,
+- say when all of this makes the search worse.
+
+## Query rewriting and multi-query
+
+**Case one: a conversation.** Someone asks, "When does Alder Pool open on weekdays?" and then, "And on Sunday?". The second question is useless for a search. So a language model gets the last messages and writes a complete question: "When does Alder Pool open on Sundays?".
+
+We tested this with 24 short conversations about a made-up town. How often is the right page in first place?
+
+| We search with | All | If the topic changes |
+|---|---|---|
+| Only the last question | 54% | 100% |
+| The whole conversation | **8%** | 0% |
+| The question, rewritten by a small model | 71% | 100% |
+| The question, rewritten by a person | 88% | 100% |
+
+**The surprise is the second row.** The obvious idea is to put the whole conversation into the search. But then the search finds the page of the *earlier* answer again. So: rewrite, do not paste.
+
+And tell the model what it must not do: *add only what is missing; if the question is already complete, repeat it unchanged.*
+
+**Case two: the question is complete, but uses other words than the texts.** Here are two ideas:
+
+- **Rewriting:** the model writes one clearer question.
+- **Multi-query:** it writes three or more versions. Each one is searched, and the lists are combined with [RRF](/learn/rag/advanced-retrieval/hybrid-search-rrf).
+
+Both sound good. Whether they are, you will see below.
+
+## HyDE
+
+A question and its answer often look very different. The question: "Why do the tips of my lily go crunchy?" The page: "Leaf scorch: dry, brown edges, caused by salt." **HyDE** (*hypothetical document embeddings*) has a funny idea: let the model **invent an answer**, and search with the invented text. It may be wrong. It only has to *sound* like the page that we are looking for.
+
+<VideoEmbed id="k55u6VFYii4" title="Search with a guess, then throw the guess away" credit="LeevaExplains" start={38} end={113} />
+
+The risk is in the last sentence of every HyDE explanation: "It may be wrong". We asked how many episodes the film "Ordeal by Innocence" has. (It has three.) Our model invented an *anime series with 24 episodes*. This text leads the search to a completely different place.
+
+**Try it with real examples.** Choose what is sent to the search. You can also combine:
+
+<QueryLab />
+
+Look closely at the first example. The right text jumps from place 20 to place 1. But not because of a clever rewriting. **The only thing that matters is the added question mark.** So before you pay for a language model, try the cheap things: clean up signs, spelling and spaces.
+
+## Decomposition and routing
+
+**Decomposition** means: split one question into several.
+
+- *Side by side:* "Is a swim cheaper than the museum?" needs two prices. You can search for both at the same time.
+- *One after the other:* "When did military instruction start at the place where Larry Alcala was educated?" You must first find the place. Only then can you ask the second question.
+
+<VideoEmbed id="z7bAHKWeA3A" title="Four questions that pretend to be one" credit="DiamantAI" start={187} end={241} />
+
+For the second kind, we took 120 real questions, for which two texts are needed. How often are *both* among the first ten?
+
+| | Both found |
+|---|---|
+| One normal search | 52% |
+| Two steps, written by a small model | 48% |
+| Both together | **58%** |
+| Two steps, written by people | 92% |
+
+**The idea is excellent, as the last row shows.** But our small model often splits badly, or answers the first step wrong. Then the second step searches for the wrong thing. A larger model comes closer to the last row. If the system decides by itself after each step what to search for next, we call it [agentic RAG](/learn/rag/advanced-retrieval/agentic-rag).
+
+**Routing** means: send each question to the right place. "What does a ticket cost?" is in the documents. "How many visitors did we have in May?" is in a table. "Is the ferry late?" needs a live service. "Thank you!" needs nothing.
+
+There are two ways to decide. You can ask a language model. Or you write some example questions for each place, and compare the vectors:
+
+<VideoEmbed id="XL1n7awSMf8" title="Routing with example questions" credit="SkillAgents AI" start={125} end={195} />
+
+| Router, 32 test messages | Right | Time |
+|---|---|---|
+| Most similar of 20 examples | **75%** | 0.5 ms |
+| Small language model | 62% | 88 ms |
+
+The simple way was better *and* more than 100 times as fast. Both make too many mistakes for a real product. With examples, you know what to do: add the questions that went wrong. And if the router is not sure, ask two places.
+
+## When these help
+
+Now the most important test. We took 349 complete questions from seven collections, and changed them in all these ways. The number is the average nDCG@10, first with vector search:
+
+| Sent to the vector search | Quality | Change |
+|---|---|---|
+| The question | 0.594 | – |
+| A better question *instead* | 0.578 | −0.016 |
+| Three versions *instead* | 0.557 | **−0.037** |
+| An invented answer *instead* | 0.555 | **−0.038** |
+| Question **and** three versions | 0.576 | −0.018 |
+| Question **and** invented answer | 0.603 | +0.010 |
+
+And with keyword search:
+
+| Sent to the keyword search | Quality | Change |
+|---|---|---|
+| The question | 0.551 | – |
+| An invented answer *instead* | 0.489 | **−0.062** |
+| Question five times, **and** invented answer | 0.589 | **+0.038** |
+
+(In bold: more than chance. Most collections have only 50 questions, so do not trust the small differences.)
+
+**What do we learn?**
+
+1. **Replacing the question makes the search worse, on average.** You lose the words of the person who asked.
+2. **Adding is safer.** The original question must always be part of the search.
+3. **Keyword search gains most.** The invented answer brings the missing words with it: synonyms, technical terms.
+4. **A good vector search gains little.** It already understands other words. A study from September 2026 with a strong system comes to the same result: rewriting alone hardly helps. Several *different* ways together can help, or hurt, depending on the data.
+
+**Every change costs time.** The search must wait for a language model, often 300 ms or more. So do not do it for every question:
+
+| Situation | What to do |
+|---|---|
+| Follow-up question | Rewrite. There is no alternative |
+| Two questions in one | Split, search side by side |
+| Second part depends on the first | Step by step |
+| Weak results (low score of the reranker) | Try versions or HyDE, *plus* the question |
+| Code, name, number | Do not touch it |
+| The search already finds the right text | Do nothing |
+
+The fourth row is a good pattern: **search first, and transform only if the result looks weak.** In the study, this cost less than half, and brought about half of the gain.
+
+And whatever you do to the question for the *search*: the language model that writes the answer must see the **original** question.
+
+## Notebook
+
+With a free GPU in Colab, it takes about 12 minutes, including the downloads:
+
+- Repair follow-up questions, and see why pasting the conversation fails.
+- Let a model rewrite 349 questions and invent answers.
+- Measure when this helps, and when it does harm.
+- Solve questions in two steps.
+- Build two routers and compare them.
+
+<OpenInColab notebook="notebooks/advanced-retrieval/query-transformation.ipynb" />
+
+### Common mistakes
+
+- Rewriting every question, because it sounds clever.
+- Throwing the original question away.
+- Searching with the whole conversation.
+- Showing the invented answer of HyDE to the user, or using it as a source.
+- Rewriting product codes and names.
+- Splitting into ten parts. Each one is an additional search.
+- Writing the final answer to the rewritten question instead of the real one.
+
+## Interview questions
+
+<InterviewQA lesson="13-query-transformation" />

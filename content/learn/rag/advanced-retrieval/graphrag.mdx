@@ -3,10 +3,169 @@ title: "GraphRAG and knowledge graphs"
 description: "Explain when graph-based retrieval beats vector search."
 id: "13-graphrag"
 number: "13.4"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 12
+minutes: 23
 difficulty: advanced
 topics: ["Entity and relation extraction","Graph traversal for retrieval","Summaries over graph communities","Cost and when graphs are worth it"]
 ---
+
+A bicycle company hears that the port of Veldt will close for three weeks. The boss asks the company's assistant: "Which of our bikes are affected?" The answer is in the documents, but in eight different ones. One says which company ships through Veldt. Another one says which part comes from this company. A third one says which bike uses the part. A normal search finds three of the eight. Even when we gave our assistant *all* documents, it named only two bikes, and one of them was wrong. **No single text contains the answer. It is in the connections.**
+
+A **knowledge graph** stores such connections. **GraphRAG** uses them to answer questions. Glean asks in interviews how you would build a graph of people, documents and activity, and what it adds to similarity. Cohere wants answers that connect internal and external sources. By the end of this lesson you will be able to:
+
+- turn texts into a graph, and check the result,
+- answer questions over several steps,
+- explain what "communities" and their summaries are for,
+- say when a graph is worth the effort, and when it is not.
+
+## Entity and relation extraction
+
+A graph has two things:
+
+- **Entities** (points): *Oru Motors*, *Brisk motor*, *Veldt*.
+- **Relations** (links): Oru Motors **supplies** the Brisk motor. Oru Motors **ships through** Veldt.
+
+How do they get out of the texts? The usual way: a language model reads each piece of text, and writes down the facts.
+
+**We tried it** with 48 short notes of a made-up company. They contain 33 facts. A small model (3 billion parameters) wrote 59 "facts". Only **22 were right**. Look at three of its mistakes:
+
+| It wrote | What happened |
+|---|---|
+| Meyer Drives **owns** the Nordhav Group | The direction is wrong. The group owns Meyer |
+| Lark **uses** the Arvo motor | This was the *example in our prompt* |
+| Meyer Drives **AG** supplies the Torva gearbox | True, but now there are two "Meyer Drives" |
+
+A large model makes far fewer mistakes, but the same kinds of mistakes.
+
+**The third one is the most dangerous.** For a computer, "Meyer Drives" and "Meyer Drives AG" are two different points. Every way ends at the wrong one. Bringing names together is called **entity resolution**, and it is often more work than everything else:
+
+<VideoEmbed id="HOx7M4wvINo" title="Three names for one company" credit="Sam Arden AI" start={149} end={192} />
+
+**What helped: do not let the model write. Let it choose.** A company knows its own bikes, parts and suppliers. So a program finds these names in each note, and builds all pairs that make sense. The model only answers: "According to this note, is it correct that the Pell battery comes from Volta Cells? Yes or no."
+
+| | Facts found | Of these, right |
+|---|---|---|
+| Free writing | 67% | 37% |
+| Yes or no, with own lists | **97%** | **100%** |
+
+The wording of the question was important, too. With "Does the note *say* that …?", the model was much stricter and missed true facts. We chose the wording on 14 practice notes of *another* company, not on our test notes.
+
+**And always store the source.** Each link needs the number of its text. Without it, nobody can check an answer.
+
+## Graph traversal for retrieval
+
+Now the question about the port. Start at *Veldt*, and follow the links: which companies? Which parts? Which bikes?
+
+<VideoEmbed id="zZswoghDF3k" title="Following the links, step by step" credit="10 Minutes of AI" start={205} end={290} />
+
+**Walk through it yourself.** Then tick the box, and see what a single missing fact does:
+
+<GraphWalk />
+
+We asked ten such questions that connect several notes, and eight simple ones. How many were answered *completely* right?
+
+| | Simple | Connected |
+|---|---|---|
+| Vector search, 5 notes | **100%** | 10% |
+| All 48 notes in the prompt | **100%** | 20% |
+| Graph: facts go to the language model | 75% | 40% |
+| Graph: a *program* walks | 88% | **80%** |
+| … after a person has added one missing fact | 88% | **100%** |
+
+There are four lessons in this table:
+
+1. **For connected questions, the graph wins clearly.** Even all notes together did not help our small model. It had everything in front of it, and still lost the thread.
+2. **For simple questions, it is worse.** "Who leads the purchasing department?" is in a note, but we had not planned a relation for it. **A graph only knows what you have planned.** The text knows everything.
+3. **Let a program walk, not the model.** Following links is simple and exact. Use the language model for understanding the question and for writing the answer.
+4. **One missing fact costs a lot.** The model had overlooked that Oru Motors ships through Veldt. So two of four bikes were missing, and *nothing* warned us.
+
+How bad is that in general? We removed facts by chance:
+
+| Facts that are missing | Connected questions completely right |
+|---|---|
+| 0% | 100% |
+| 5% | 71% |
+| 10% | 53% |
+| 20% | 27% |
+
+A way of three steps needs three right links, and a complete answer needs several ways. So small mistakes add up quickly.
+
+**In practice, combine both:** search with vectors for texts, take the names in them as a starting point, walk one or two steps in the graph, and give the model the facts *and* the texts behind them.
+
+## Summaries over graph communities
+
+Some questions have no starting point at all: "What are the biggest risks for our deliveries?" There is no name in it, and the answer is spread over everything.
+
+This is what Microsoft's **GraphRAG** (2024) was made for:
+
+1. Build the graph.
+2. Find **communities**: groups of points with many links between them.
+3. Let a language model write a **summary** for each group. In advance.
+4. For a question, ask every summary, and combine the partial answers.
+
+<VideoEmbed id="HOx7M4wvINo" title="Finding the groups, and writing a report about each one" credit="Sam Arden AI" start={192} end={258} />
+
+In our notes, there are six risks: a closed port, a strike, a fire, noisy brakes, a group with debts, and a higher price. We asked for all of them:
+
+| The model reads | Risks in these texts | Risks in the answer |
+|---|---|---|
+| 5 most similar notes | 0 of 6 | 1 of 6 |
+| 10 most similar notes | 1 of 6 | 1 of 6 |
+| Summaries of the groups | **6 of 6** | 4 of 6 |
+| All 48 notes | **6 of 6** | **5 of 6** |
+
+Vector search fails completely here. No note says "this is a risk". The summaries contain everything. But look at the last row: **if everything fits into the prompt, you do not need a graph for this.** With 48 notes, that is easy. With 48,000, it is not.
+
+(One detail: with 5 notes, the model names a risk that is not in its texts. It guessed.)
+
+## Cost and when graphs are worth it
+
+**Building is expensive.** Our notes have 877 tokens. Reading the facts by free writing took 10,933, twelve times as many, because each small text needs the long instruction. And they went through a model that is 90 times as large as the one for vectors. With longer pieces of text, the factor is smaller, but the large model remains.
+
+**Changing is difficult.** A supplier changes its port. Which link must go? Which summaries are now wrong? With vectors, you simply replace one text.
+
+Newer versions try to avoid the costs. Microsoft's *LazyGraphRAG* builds only a simple graph without a language model, and does the expensive work when a question comes. Microsoft says that building it costs 0.1% of the full version, the same as for vectors.
+
+**What do large comparisons say?** A study of 2025, revised in 2026, reports that GraphRAG is often *worse* than normal RAG in real tasks. Another one is more precise: normal RAG is better for single facts and details, GraphRAG for questions over several steps, and for overviews. So the question is not "which is better?", but "**which questions do your users ask?**"
+
+| Worth it | Not worth it |
+|---|---|
+| Many questions over several steps | Mostly single facts |
+| Relations are the topic: suppliers, contracts, ownership, code | Explanations, instructions, opinions |
+| The same names again and again | Many names that appear once |
+| Mistakes are checked by people | Nobody has time to check |
+| Data changes slowly | Data changes every hour |
+
+**Three cheaper ideas to try first:**
+
+1. **You may already have the graph.** Suppliers, parts and orders are usually in a database. Then a normal database query is better than any reading of texts.
+2. **Search step by step,** as in [lesson 13.3](/learn/rag/advanced-retrieval/query-transformation).
+3. **Collect 100 real questions,** and count how many need several steps. If it is 5%, build something for these 5%, not for all.
+
+## Notebook
+
+With a free GPU in Colab, it takes about 6 minutes, including the downloads:
+
+- Let a model read facts out of texts, and count its mistakes.
+- Get from 37% to 100% right facts with closed questions.
+- Compare vector search and the graph on 18 questions.
+- Measure what missing facts cost.
+- Find groups, and answer a question about everything.
+
+<OpenInColab notebook="notebooks/advanced-retrieval/graphrag.ipynb" />
+
+### Common mistakes
+
+- Building a graph before counting which questions users ask.
+- Trusting the extracted facts without checking a sample.
+- Forgetting that one company can have three names.
+- Allowing any relation. Then the graph contains "supplies", "delivers" and "is supplier of".
+- No source at each link.
+- Walking too many steps. After four steps, almost everything is connected with everything.
+- Showing a complete-looking list without saying that something may be missing.
+
+## Interview questions
+
+<InterviewQA lesson="13-graphrag" />
