@@ -3,10 +3,151 @@ title: "Embedding models"
 description: "Pick, use and evaluate an embedding model for retrieval."
 id: "12-embedding-models"
 number: "12.4"
-status: planned
+status: published
 hot: false
 lab: true
-minutes: 25
+minutes: 26
 difficulty: intermediate
 topics: ["Choosing an embedding model","Multilingual and Matryoshka embeddings","Fine-tuning embeddings","Lab: compare two embedding models on your data"]
 ---
+
+A company in Mumbai builds a search for its help pages. The team takes the most downloaded free embedding model. In English, everything looks good. In Hindi, the right page comes first in **1 of 70 cases**. There is no error message. A different model with vectors of exactly the same size would have found it in 90% of the cases. **The embedding model decides what your search can understand.**
+
+Cohere asks how you test a search in which people ask in French and Korean, but the documents are in English. OpenAI wants to know how you adapt an embedding model to a customer, and LinkedIn gives you a search with poor results to repair. In this lab lesson you will learn to:
+
+- choose a model from the needs of your data, not from a ranking,
+- use multilingual models and shorten vectors,
+- decide whether fine-tuning is worth it, and do it,
+- compare two models on your own texts, and say whether the difference is real.
+
+What embeddings are, and how they are trained, is explained in lessons [6.3](/learn/deep-learning/architectures-representations/embeddings) and [7.6](/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders).
+
+## Choosing an embedding model
+
+An embedding model turns a text into a list of numbers. Texts with a similar meaning get similar lists. For RAG, one thing counts: **is the right passage near its question?**
+
+There is a public ranking, **MTEB**, with many models and many tests. Use it to find *candidates*, not to choose the winner:
+
+<VideoEmbed id="0KUHkwkThyc" title="Look for the test that is closest to your case" credit="Hamel Husain" start={104} end={151} />
+
+A model can also have seen the public tests during its training. Then its place is too good. Nobody has seen *your* questions.
+
+**Ask in this order:**
+
+| Question | Why |
+|---|---|
+| Which languages? | Excludes most models at once |
+| How long are the chunks? | Some read only 256 or 512 tokens |
+| May the texts leave the company? | Own model or paid service |
+| How many texts, how fast? | Speed and price |
+| How many numbers per vector? | Memory and search time |
+| Which licence? | Not every free model is free for companies |
+
+**Our measurement.** Four free models, real questions. Choose what you search, and move the slider:
+
+<EmbeddingPicker />
+
+What stands out:
+
+- **There is no best model.** The multilingual one wins in every language here, but loses on scientific papers.
+- **Bigger is not automatically better.** Qwen3 has 18 times as many parameters as BGE small. On the papers both reach 77.3. But BGE is more than ten times as fast.
+- **English models fail silently** in other languages.
+
+*One caution:* we cut all texts after 256 tokens. Hindi needs more tokens per sentence, so this costs Qwen some points. With 512 tokens, it reached 79% instead of 67%.
+
+**Follow the instructions of the model.** Some want a prefix, such as "query: " and "passage: ". In our test, leaving it out changed almost nothing. But never mix: *all* documents and questions must be embedded in the same way, with the same model and version. Vectors from two models cannot be compared.
+
+**Free or paid service?** A service is quick to start with, and needs no GPU. An own model keeps the data in the house, and nobody can switch it off. If a provider retires a model, you must embed everything again.
+
+## Multilingual and Matryoshka embeddings
+
+**Multilingual** models place texts with the same meaning close together, in any language. So a Hindi question can find an English page. In our test, E5 managed this in 81% of the cases.
+
+<VideoEmbed id="Axk4NIk3edg" title="An Arabic question finds an English page" credit="Cohere" start={342} end={385} />
+
+Test each language separately. An average of 85% can hide 95% in English and 60% in Tamil. Also test names, mixed languages, and other scripts, such as Hindi written in Latin letters. If the same text exists in several languages, check which version comes first.
+
+**Matryoshka** embeddings are named after the Russian dolls: a small vector is inside the large one. The model was trained so that the *first* numbers carry the most information. You can cut off the end.
+
+<VideoEmbed id="ZvnKlUtMOkQ" title="Trained so that the first numbers count most" credit="Weaviate vector database" start={52} end={114} />
+
+| Numbers kept | Qwen3 (trained for it) | E5 (not trained for it) | Memory, 10 million |
+|---|---|---|---|
+| 1,024 | 77.3 | – | 41 GB |
+| 384 | 75.0 | 72.6 | 15 GB |
+| 256 | 73.7 | 68.6 | 10 GB |
+| 128 | 69.4 | 57.6 | 5 GB |
+
+With a quarter of the numbers, Qwen loses 3.6 points. E5 falls much faster. After cutting, bring each vector back to length 1.
+
+A common trick: search quickly with short vectors, then sort the best 100 with the long ones.
+
+You can also store each number with fewer bits. One byte instead of four makes the memory four times smaller. The [next lesson](/learn/rag/rag-foundations/vector-search) shows this.
+
+## Fine-tuning embeddings
+
+A general model does not know that "Falcon" is your payment system, or that two words mean the same in your field. And *similar* is not the same as *helpful*:
+
+<VideoEmbed id="hOLBrIjRAj4" title="Similar does not mean helpful" credit="Shaw Talebi" start={151} end={216} />
+
+In **fine-tuning**, the model learns from pairs: a question and the passage that answers it. In a group of 32 pairs, each question must find its own passage among all 32. The other 31 serve as wrong answers. This is the [contrastive loss](/learn/deep-learning/architectures-representations/contrastive-metric-learning) from lesson 6.4.
+
+**Our result:** the smallest model trained with 917 pairs of claims and papers for **26 seconds**:
+
+| | Before | After |
+|---|---|---|
+| Scientific papers | 73.5 | **77.6** |
+| Wikipedia | 88.5 | 87.6 |
+
+It is now as good as the much larger models *on this subject*. On other texts, it became slightly worse. It is a specialist now.
+
+**Where do the pairs come from?**
+
+- Real questions with the page that helped. These are the best.
+- Titles and their sections, questions and their official answers.
+- Questions written by a language model for each passage. Check a sample. They often repeat the words of the passage, and are then too easy.
+- *Hard negatives:* passages that look right but are wrong. They help a lot. But make sure that they really are wrong.
+
+**Is it worth it?** Try the cheaper things first: better chunks with titles, an additional keyword search, a [reranker](/learn/rag/advanced-retrieval/rerankers), a different model. Fine-tune if the right passage is still not among the first 50, and you have a few hundred real pairs. Afterwards, all documents must be embedded again.
+
+## Lab: compare two embedding models on your data
+
+You need no big project for this. An afternoon is enough:
+
+1. **Collect 50 to 100 real questions.** From the search log, from emails, from colleagues. *In the words of the users,* not of the documents.
+2. **Mark the right passage** for each question. Sometimes there are several.
+3. **Embed** documents and questions with both models, each by its own rules.
+4. **Measure.** Is the right passage in first place? Among the first five? (More in the lesson on [evaluation](/learn/rag/enterprise-rag/evaluating-rag).)
+5. **Ask whether the difference is real.** See below.
+6. **Read the failures** of both models. This is where you learn the most.
+
+**Is the difference real?** Your questions are a sample. With others, the result would be a little different. The notebook draws new samples from the questions 2,000 times and looks at the difference each time (a [bootstrap](/learn/foundations/math/statistics-ab-testing)):
+
+| Comparison, 300 questions | Difference | 95% range | |
+|---|---|---|---|
+| BGE – MiniLM | +3.8 | +1.3 to +6.4 | Clear |
+| E5 – MiniLM | –0.9 | –4.2 to +2.3 | Not clear |
+| Qwen3 – BGE | 0.0 | –2.4 to +2.6 | Not clear |
+
+If zero lies inside the range, you cannot tell which one is better. Then decide by speed, price, languages and licence.
+
+**Do not compare the raw scores of two models.** In the notebook, E5 gives 0.79 even to wrong answers. MiniLM gives 0.33 to a right one. A limit such as "from 0.8 on, it is similar" must be found again for each model.
+
+The notebook runs on a free GPU in Colab in about 4 minutes, plus the download of the models (2 GB). At the end, you replace the example with your own texts.
+
+<OpenInColab notebook="notebooks/rag-foundations/embedding-models.ipynb" />
+
+### Common mistakes
+
+- Taking first place in the ranking without a test of your own.
+- Testing in English, and launching in ten languages.
+- Embedding documents and questions with different models or rules.
+- Writing the test questions yourself, with the words of the documents.
+- Celebrating a difference of one point with 50 questions.
+- Shortening vectors of a model that was not trained for it, without measuring.
+- Fine-tuning before looking at the chunks.
+- Forgetting that a new model means embedding everything again.
+
+## Interview questions
+
+<InterviewQA lesson="12-embedding-models" />

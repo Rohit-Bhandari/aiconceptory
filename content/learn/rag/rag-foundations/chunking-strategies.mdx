@@ -3,10 +3,171 @@ title: "Chunking strategies"
 description: "Choose a chunking strategy that fits your documents."
 id: "12-chunking-strategies"
 number: "12.3"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 13
+minutes: 24
 difficulty: intermediate
 topics: ["Fixed-size and recursive chunking","Structure-aware and semantic chunking","Late chunking and contextual retrieval","How chunk size affects quality"]
 ---
+
+A customer asks: "How long is the warranty of the Aurora 300?" The answer stands in the manual. The search returns: "The machine comes with a warranty of 3 years." That sounds right. But it is from the manual of a *different* machine. The passage only says "the machine", because its title was cut off. **How you cut a document decides what can be found, and what it still means.**
+
+This is one of the most common RAG topics in interviews. Snapchat asks how you decide where to cut. Sierra has you write a program that splits a document at its headings. Harvey wants legal texts cut so that no clause is ever torn apart, and Glean mixes chats, tickets and PDFs. By the end of this lesson you will be able to:
+
+- cut documents in several ways, and say what each one costs,
+- repair chunks that have lost their context,
+- choose a chunk size with a *fair* measurement,
+- explain why "always 512 tokens" is not an answer.
+
+## Fixed-size and recursive chunking
+
+A **chunk** is a piece of a document. It is what the search finds, and what the model reads. Why cut at all?
+
+- One [vector](/learn/rag/rag-foundations/embedding-models) for 50 pages is an average of everything, so it stands for nothing in particular.
+- The model should read half a page, not 50 pages. This is cheaper, and distracts less.
+
+But each cut can separate things that belong together.
+
+<VideoEmbed id="ZTOtxiWb2bE" title="Short pieces are precise, long ones have context" credit="Redis" start={113} end={165} />
+
+**Fixed size** is the simplest way: cut after every 200 tokens, wherever that is. Even in the middle of a sentence.
+
+**Overlap** softens this: the last part of a chunk is repeated at the beginning of the next. A cut sentence is then complete in one of the two. The price: more chunks to store.
+
+**Recursive** cutting respects the text. It tries large borders first, and smaller ones only if necessary:
+
+1. Cut at paragraphs.
+2. Is a paragraph too long? Cut it at sentences.
+3. Join neighbours as long as they fit together.
+
+This is a good first choice for ordinary text. Most libraries offer it.
+
+**Try it.** Four questions about a rental shop. Find a way of cutting so that each one can be answered from a *single* chunk:
+
+<ChunkExplorer />
+
+Did you notice? With fixed cuts, even 80 words are not enough for all four. With headings, 20 words are.
+
+## Structure-aware and semantic chunking
+
+**Structure-aware** means: use the borders that the author has already drawn.
+
+| Content | Cut at | Keep with each chunk |
+|---|---|---|
+| Manual, wiki | Headings | Title and headings |
+| Contract | Clauses | Number, defined terms |
+| Program code | Functions | File and class name |
+| Chat | Threads | Date, participants |
+| Ticket | Description, solution | Number, status |
+| Table | Rows | Column names |
+| Question and answer | Each pair | Topic |
+
+There are three simple rules:
+
+- Never join two sections in one chunk.
+- A section that is too long is cut inside, at sentences.
+- **Write the title and the headings in front of every chunk.**
+
+**Semantic chunking** lets a model find the borders. Each sentence becomes a vector. Where two neighbours are least similar, a new topic probably begins, so cut there.
+
+It sounds clever. In our experiment it was better than fixed cuts at putting the right chunk first, but not better than simply respecting sentences and paragraphs. A study from 2024 also finds that the additional computing is often not worth it. Use it for texts without paragraphs, for example transcripts.
+
+## Late chunking and contextual retrieval
+
+**Our experiment.** Ten manuals for coffee machines, each with the same eight sections. The text says only "the machine" or "it". We ask 80 questions, such as "How loud is the Brisa?":
+
+| What becomes a vector | Right, of 80 |
+|---|---|
+| Only the text | 7 |
+| Heading + text | 10 |
+| **Title + heading + text** | **80** |
+| Late chunking | 80 |
+| LLM sentence + text | 53 |
+
+With only the text, the search found the right *section* 72 times, but usually from the wrong machine. The title repairs this completely, and it costs nothing.
+
+Two methods help when there is no good title:
+
+**Late chunking** turns the order around. Normally we cut first, and then embed each piece alone. Here, the model reads the *whole* document first, and gives one vector for each token. Only then do we cut, and take the average of the token vectors of each piece. So the word "it" already knows what it refers to.
+
+<VideoEmbed id="buzWGXOydD8" title="First read everything, then cut" credit="Weaviate vector database" start={84} end={142} />
+
+You need an embedding model that can read long texts and works with averages of tokens.
+
+**Contextual retrieval** comes from Anthropic. A language model reads the document and writes a short sentence for each chunk: what it is about, and where it comes from. This is put in front of the chunk.
+
+<VideoEmbed id="tmiBae2goJM" title="Which company, which quarter? The missing context" credit="Prompt Engineering" start={118} end={207} />
+
+Anthropic reports that the share of failed searches fell from 5.7% to 3.7%, and to 2.9% together with a keyword search. But you need one model call per chunk. The [prompt cache](/learn/llms/prompting-context/long-context-caching) makes this much cheaper, because the document stays the same.
+
+Our small model shows the risk. In 22 of 80 sentences, it forgot the name of the machine. **All 22 of these searches failed.** So say exactly what must be in the sentence, and check some of them.
+
+**More context is not always better.** On Wikipedia, late chunking lowered the first-place hits from 67% to about 50%, when the model read long stretches at once. Those paragraphs can already stand alone. If each of them absorbs the whole article, they all become similar.
+
+A simple test for your own data: read ten random chunks. *Do you know what each one is about?* If not, add context.
+
+## How chunk size affects quality
+
+We cut 16 Wikipedia articles in many ways, and asked 400 real questions. For each one, we know where the answer stands. Is the whole answer in a chunk that was found?
+
+| Cut | Top 5 chunks | Best 1,000 tokens |
+|---|---|---|
+| Fixed, 128 | 82% | 87% |
+| Fixed, 512 | 84% | 50% |
+| Sentences, 64 | 85% | **94%** |
+| Sentences, 128 | 86% | 93% |
+| Sentences, 256 | 88% | 86% |
+| Sentences, 512 | 85% | 71% |
+
+Look at the middle column: the size seems not to matter. Now the right one: small chunks win clearly. Both columns are correct. But five chunks of 512 tokens are *ten times as much text* as five of 50. **So compare sizes with the same amount of text, never by "top 5".** This mistake is in many blog posts.
+
+And at every size, whole sentences beat fixed cuts.
+
+**Does small always win?** No. These questions ask for one fact in one place. A study of several data sets found the same: 64 to 128 tokens were best for short facts, 512 to 1,024 for questions that need a wider view.
+
+| Small chunks | Large chunks |
+|---|---|
+| Find single facts precisely | Keep explanations together |
+| Lose context | Mix several topics |
+| Many vectors | Few vectors |
+
+**Search small, read big** combines both: search with small chunks, but give the model the larger section around the hit (its *parent*). In our test, this gave the best first place: 71% instead of 67%. The price is more text in the prompt.
+
+**How to decide for your own documents:**
+
+1. Look at your documents and at real questions. How much text does an answer need?
+2. Start simple: cut at headings and sentences, about 200 to 400 tokens, title in front.
+3. Collect 50 to 100 questions with the place of the answer.
+4. Compare two or three sizes, with the same amount of text in the prompt.
+5. Read the failures. They tell you more than the average.
+
+Do not forget the limit of your embedding model. Some read only 256 or 512 tokens, and *silently ignore* the rest.
+
+**And when do you not cut?** If a document is short, for example a support answer with 150 words, it is already a good chunk.
+
+## Notebook
+
+With a free GPU in Colab, it takes about 3 minutes, plus the download of the models (4 GB):
+
+- Cut real articles in many ways, and measure with 400 questions.
+- See why "top 5" is an unfair comparison.
+- Semantic cuts, and "search small, read big".
+- Repair chunks without context in three ways.
+- See when late chunking helps, and when it hurts.
+
+<OpenInColab notebook="notebooks/rag-foundations/chunking-strategies.ipynb" />
+
+### Common mistakes
+
+- Taking 512 tokens because everyone does.
+- Cutting off titles and headings.
+- Comparing chunk sizes by "top 5".
+- Cutting tables and lists in the middle.
+- Making chunks longer than the embedding model can read.
+- Starting with the most complicated method.
+- Changing the way of cutting without building the whole index again.
+
+## Interview questions
+
+<InterviewQA lesson="12-chunking-strategies" />

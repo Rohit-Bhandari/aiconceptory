@@ -1,0 +1,352 @@
+{
+  "lesson": "12-embedding-models",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "choose-an-embedding-model",
+      "tier": "must",
+      "question": "How do you choose an embedding model for a RAG system?",
+      "tests": "Needs first, candidates, own test, total cost.",
+      "answer": "**First I write down what the model must be able to do. This leaves three or four candidates. Then I let them compete on my own questions. A public ranking helps to find candidates, but does not decide.**\n\n**1. Requirements that exclude models:**\n- Languages of the documents *and* of the questions.\n- Length: does it read a whole chunk? Some stop at 256 or 512 tokens, without a message.\n- May the texts leave the house?\n- Licence for commercial use.\n- Text only, or pictures too?\n\n**2. Candidates.** From the public benchmark MTEB, I look at the part that is close to my case, not at the total. Always include a small, cheap model as a comparison.\n\n**3. My own test.** 100 real questions with the right passages. Each model with its own rules (prefix, kind of averaging). I measure whether the right passage is among the first 5 or 10.\n\n**What I found in such a test** (four free models):\n\n| Model | English | Hindi | Papers | Texts/s |\n|---|---|---|---|---|\n| MiniLM | 88 | 1 | 73.5 | 1,350 |\n| BGE small | 90 | 7 | 77.3 | 750 |\n| E5 multilingual | 94 | 90 | 72.6 | 750 |\n| Qwen3 0.6B | 93 | 67 | 77.3 | 45 |\n\nThe first two would have failed silently in Hindi. And the largest one brought no gain on the papers.\n\n**4. Total costs:** embedding everything once, each question, memory for the vectors (it grows with their length), and the *change* later.\n\n**5. Is the difference real?** If two models are within chance, the cheaper one wins.\n\n**What I say at the end:** the model is replaceable, if I plan for it. Clean text, chunks and test questions last longer.",
+      "followUps": [
+        "Service or own model?",
+        "What if your test set has only 30 questions?",
+        "Why can a model be too good in a public ranking?"
+      ],
+      "mistakes": [
+        "Taking first place in the ranking.",
+        "Testing only in English.",
+        "Ignoring speed and memory."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2210.07316",
+        "https://arxiv.org/abs/2506.05176",
+        "https://prachub.com/interview-questions/design-file-embedding-storage-system",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/embedding-models"
+      ],
+      "reported": [
+        {
+          "company": "Adobe",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-file-embedding-storage-system"
+        }
+      ]
+    },
+    {
+      "id": "cosine-dot-euclidean",
+      "tier": "must",
+      "question": "Cosine similarity, dot product or Euclidean distance: how are they related, and which one do you use for embeddings?",
+      "tests": "Formulas in words, equal for length 1, model decides.",
+      "answer": "**For vectors of length 1, all three give the same order. So I usually bring the vectors to length 1 and use the dot product, because it is the fastest. If the vectors keep their length, I use the measure with which the model was trained.**\n\n**In words:**\n- **Dot product:** multiply number by number, add up. Depends on direction *and* length.\n- **Cosine:** dot product divided by both lengths. Only the direction counts.\n- **Euclidean distance:** the straight line between the two points. Small means similar.\n\n**Why the same order?** For length 1: distance squared = 2 - 2 × cosine. If the cosine grows, the distance shrinks. So the best hit stays the best hit.\n\n```python\nimport numpy as np\nrng = np.random.default_rng(0)\ndocs, query = rng.normal(size=(1000, 64)), rng.normal(size=64)\ndocs *= rng.uniform(0.5, 2, size=(1000, 1))                  # different lengths\norder = lambda scores: list(np.argsort(-scores)[:10])\nunit = docs / np.linalg.norm(docs, axis=1, keepdims=True)\nq = query / np.linalg.norm(query)\nprint(order(unit @ q) == order(-np.linalg.norm(unit - q, axis=1)))  # True\nprint(order(docs @ query) == order(unit @ q))  # False\n```\n\nThe second line shows: without equal lengths, the dot product prefers *long* vectors.\n\n**When may length count?** Some models are trained with the dot product, and the length carries information, for example how important a product is in recommendations. Then normalising throws something away.\n\n**In practice:**\n1. Read the model card.\n2. Set the same measure in the index. A wrong setting gives *no error*, only worse hits.\n3. After shortening a vector, normalise again.\n4. Compare the first 10 hits of the index with an exact calculation for 100 questions.\n\n**For quality,** I do not look at the scores, but at recall@k with marked questions. 0.8 means something different in each model.",
+      "followUps": [
+        "What happens with a vector full of zeros?",
+        "Why is the dot product faster?",
+        "Can you use a fixed limit of 0.8?"
+      ],
+      "mistakes": [
+        "Calling them completely the same.",
+        "Choosing by habit instead of by model.",
+        "Comparing scores of two models."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/embedding-retrieval-with-cosine-similarity-in-a-notebook-and-choosing-the-metric",
+        "https://arxiv.org/abs/1908.10084",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/embedding-models"
+      ],
+      "reported": [
+        {
+          "company": "Harvey",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/embedding-retrieval-with-cosine-similarity-in-a-notebook-and-choosing-the-metric"
+        }
+      ]
+    },
+    {
+      "id": "dimension-memory-quality",
+      "tier": "must",
+      "question": "How does the length of the embedding vectors affect quality and cost? Calculate it for 10 million texts with 768 and with 3,072 numbers.",
+      "tests": "Calculation, diminishing gain, shortening, measurement.",
+      "answer": "**Longer vectors can hold more detail, but the gain gets smaller and smaller, while memory and search time grow in proportion. So I take the shortest length that is still good enough in my test.**\n\n**The calculation,** 4 bytes per number:\n- 768 numbers: 10,000,000 × 768 × 4 = about 31 GB.\n- 3,072 numbers: about 123 GB. Four times as much.\n\nOn top come the index around the vectors, copies for safety, and space for changes. In practice, I plan for one and a half to two times as much.\n\n**Speed:** each comparison multiplies all numbers. Four times the length means about four times the work per comparison, and more data that must come from memory.\n\n**Quality, from my own test** with a model that was trained for shortening (score of 100):\n\n| Numbers | 1,024 | 512 | 256 | 128 | 64 |\n|---|---|---|---|---|---|\n| Score | 77.3 | 76.4 | 73.7 | 69.4 | 63.0 |\n\nHalf the length costs less than one point.\n\n**Two ways to save:**\n1. **Shorten,** if the model was trained as a *Matryoshka* model. Then the first numbers carry the most. Another model without this training fell from 72.6 to 57.6 with 128 numbers.\n2. **Fewer bits per number:** one byte instead of four. Memory divided by four, usually with a small loss.\n\nOften the best is a mixture: a rough search with short vectors, then sorting the best 100 with the full ones.\n\n**A misunderstanding:** length is not quality. A good model with 384 numbers beats a weak one with 3,072. Training data and language matter more.\n\n**My answer to \"how long?\":** measure 256, 512 and full length on my own questions, and take the shortest one within one point of the best.",
+      "followUps": [
+        "Why must you normalise after shortening?",
+        "What is the memory with one bit per number?",
+        "When is it worth paying for the full length?"
+      ],
+      "mistakes": [
+        "Longer is always better.",
+        "Forgetting the index and copies.",
+        "Shortening any model."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2205.13147",
+        "https://arxiv.org/abs/2506.05176",
+        "https://prachub.com/interview-questions/evaluate-rag-system-accuracy-and-cost-control-strategies",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/embedding-models"
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/evaluate-rag-system-accuracy-and-cost-control-strategies"
+        }
+      ]
+    },
+    {
+      "id": "multilingual-retrieval-quality",
+      "tier": "must",
+      "question": "Employees ask in French and Korean, but the documents are mostly in English. How do you evaluate the quality of the search?",
+      "tests": "Same questions in all languages, gap to English, per language, special cases.",
+      "answer": "**I ask the same questions in all three languages. Then the difference between the languages shows the weakness of the search, and not the difficulty of the questions.**\n\n**1. The test set**\n- 150 real questions, also some that were originally asked in French or Korean. If all come from English, they sound translated.\n- Native speakers translate them *as they would ask*, not word by word. With technical words mixed in, as people really write.\n- The right passages are marked once. They are the same for all languages.\n\n**2. The measurement**\n\n| | English | French | Korean |\n|---|---|---|---|\n| Right passage in the first 10 | reference | ? | ? |\n| Gap to English | – | ? | ? |\n\nI report each language separately. An average hides the weakest one.\n\n**3. Special tests**\n- *Language preference:* if there is a poor French page and a good English one, which one comes first? Many models favour the language of the question.\n- Product names, abbreviations, numbers.\n- Korean: endings attached to words, and mixed Latin letters.\n- Short questions with two words.\n\n**4. Compare solutions**\n- (a) A multilingual model.\n- (b) Translate the question into English, then search. Often strong, but slower, and it can translate product names wrongly.\n- (c) Both together.\n- Keyword search helps across languages only with names and numbers.\n\nIn my own test, an English model found the English text for a Hindi question in 2% of the cases, a multilingual one in 81%.\n\n**5. The whole answer:** is it in the language of the question? Is it supported by the English source? Do quotes stay in the original? Native speakers judge a sample.\n\n**6. In operation:** per language, watch \"I don't know\", repeated questions and ratings. Low use in Korean can also mean: they have given up.",
+      "followUps": [
+        "How many questions per language do you need?",
+        "When would you translate all documents?",
+        "What do you do if only Korean is weak?"
+      ],
+      "mistakes": [
+        "Reporting only an average.",
+        "Testing with machine translation only.",
+        "Overlooking the preferred language."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2402.03216",
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://github.com/google-deepmind/xquad",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/embedding-models"
+      ],
+      "reported": [
+        {
+          "company": "Cohere",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "when-to-fine-tune-embeddings",
+      "tier": "often",
+      "question": "When do you fine-tune an embedding model for retrieval, and how do you do it?",
+      "tests": "Rule out cheaper causes, pairs, loss, evaluation, price of the change.",
+      "answer": "**When the right passage is often not even among the first 50, although the text and the chunks are fine, and I have at least a few hundred real pairs. Before that, there are cheaper repairs.**\n\n**First check:**\n\n| Finding | Better than fine-tuning |\n|---|---|\n| Right text is broken or cut | Parsing, chunks |\n| Right passage at place 12 | Second sorting (reranker) |\n| Exact numbers or names missed | Keyword search in addition |\n| Other language | Multilingual model |\n| Company words not understood | **Now fine-tuning** |\n\n**How:**\n1. **Pairs:** question and the passage that helped. From search logs, solved tickets, official questions and answers. Generated questions as an addition, checked in samples.\n2. **Wrong answers:** in a group of 32 to 256 pairs, the other passages serve as wrong ones. In addition, hard ones: hits of the present search that are wrong. I check a sample, because some of them are actually right.\n3. **Loss:** each question must find its own passage among all.\n4. **Little training:** small steps, one to four rounds.\n\n**From my own test:** 917 pairs, 26 seconds on a small graphics card. On the subject from 73.5 to 77.6. On general texts from 88.5 to 87.6. A specialist pays with general knowledge.\n\n**Measure cleanly:**\n- Split by *document and time,* so that no test question was seen in training.\n- Measure the old, general task as well.\n- Is the gain larger than chance?\n\n**The price afterwards:** *all* documents must be embedded again, and the reranker and limits checked. For 50 million chunks, this is a project.\n\n**A cheaper option:** train only a small layer for the *questions*, and leave the document vectors as they are. It brings less, but nothing has to be embedded again.",
+      "followUps": [
+        "How do you find hard wrong answers?",
+        "How often do you train again?",
+        "What do you do without any search logs?"
+      ],
+      "mistakes": [
+        "Fine-tuning as the first step.",
+        "Test questions in the training data.",
+        "Forgetting to embed the documents again."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1908.10084",
+        "https://sbert.net/docs/sentence_transformer/training_overview.html",
+        "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/embedding-models"
+      ],
+      "reported": [
+        {
+          "company": "Cohere",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        },
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-multi-tenant-enterprise-rag-assistant-hybrid-retrieval-reranking-acls"
+        }
+      ]
+    },
+    {
+      "id": "embedding-batcher",
+      "tier": "often",
+      "question": "You must embed millions of texts. The service accepts a limited number of texts and a limited number of tokens per batch. Write the batcher and make it fast.",
+      "tests": "Sort by length, two limits, original order, parallel, errors.",
+      "answer": "**I sort the texts by length, fill each batch up to one of the two limits, and put the results back in their original places. Sorting matters because in a batch, all texts are padded to the length of the longest one.**\n\n```python\ndef make_batches(lengths, max_items, max_tokens):\n    \"\"\"Returns lists of positions. `lengths` holds the number of tokens of each text.\"\"\"\n    for i, n in enumerate(lengths):\n        if n > max_tokens:\n            raise ValueError(f\"text {i} has {n} tokens, more than one batch allows\")\n    order = sorted(range(len(lengths)), key=lambda i: -lengths[i])\n    batches, current, longest = [], [], 0\n    for i in order:\n        size = max(longest, lengths[i]) * (len(current) + 1)      # with padding, all are as long as the longest\n        if current and (len(current) == max_items or size > max_tokens):\n            batches.append(current)\n            current, longest = [], 0\n        current.append(i)\n        longest = max(longest, lengths[i])\n    if current:\n        batches.append(current)\n    return batches\n\ndef embed_all(texts, count, send, max_items, max_tokens):\n    lengths = [count(t) for t in texts]\n    result = [None] * len(texts)\n    for batch in make_batches(lengths, max_items, max_tokens):\n        for i, vector in zip(batch, send([texts[i] for i in batch])):\n            result[i] = vector                                     # back to the original place\n    return result\n\nprint(make_batches([10, 90, 20, 80, 15], 3, 200))  # [[1, 3], [2, 4, 0]]\nfake = lambda batch: [len(t) for t in batch]\nprint(embed_all([\"aa\", \"a\", \"aaaa\"], len, fake, 2, 8))  # [2, 1, 4]\n```\n\n**Why sort?** Without sorting, one text with 500 tokens makes 31 short ones equally long. Most of the work is then for nothing.\n\n**Ask first:** does the service count the *real* tokens, or those *after padding*? I assume after padding, which is the safe case. If it counts the real ones, `size` is simply the sum.\n\n**Is it optimal?** Not in every case. Packing in the best possible way is hard to calculate. For millions of texts, the difference to this simple solution is small.\n\n**Make it fast:**\n1. Several batches at the same time, as many as the service allows.\n2. Do not sort millions at once: read 50,000, sort, send, next ones. This saves memory.\n3. The same text only once, via a fingerprint. In company data, there is much repetition.\n4. Counting tokens can become the bottleneck. So several processes.\n\n**Make it robust:**\n- Save after each batch. After a crash, continue instead of starting again.\n- \"Too many requests\": wait, with increasing times and a random part.\n- If a batch fails because of *one* text, split it in half until the text is found.\n- Texts that are too long are reported, not silently cut.\n\n**Example of time:** 5 million texts with 200 tokens are a billion tokens. At 500,000 tokens per second, that is a good half hour.\n\n**Test:** each text appears exactly once, no batch breaks a limit, the order is right.",
+      "followUps": [
+        "How do you handle live questions at the same time?",
+        "What changes if the tokens are not padded?",
+        "How do you choose how many batches run at once?"
+      ],
+      "mistakes": [
+        "Mixing up the order of the results.",
+        "Checking only one of the two limits.",
+        "Starting from zero after an error."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://prachub.com/interview-questions/batch-llm-document-enrichment-pipeline-with-fleet-wide-429-backoff-dedup-and-replay",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/embedding-models"
+      ],
+      "reported": [
+        {
+          "company": "Perplexity",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "embed-and-upsert",
+      "tier": "often",
+      "question": "Describe the program that creates embeddings for documents and writes them into a vector database, and the filtered search on it. What must hold in production?",
+      "tests": "Stable identity, idempotent, delete, same rules, filter.",
+      "answer": "**Three properties matter: each chunk has a stable identity, each step can be repeated without damage, and documents and questions go through exactly the same rules.**\n\n**Writing:**\n```text\nfor each changed document:\n    chunks = split(clean text)\n    for each chunk:\n        id   = document + place\n        hash = fingerprint(text + model + version of the cut)\n    unchanged (same id, same hash)  -> skip\n    new or changed                  -> embed in batches, write with details\n    ids that no longer exist        -> delete\n    finally: mark the version of the document as complete\n```\n\n**Searching:**\n```text\nvector = embed(question, kind = \"question\")      same model and version\nhits   = search(vector, top 50,\n                filter: customer = from login, groups contain user, valid today)\nkeep the best, load their text, return with source\n```\n\n**What must hold:**\n1. **Repeatable:** run twice, same result. No duplicates, because the identity is fixed.\n2. **Deleting is part of it.** A document that becomes shorter leaves old pieces behind otherwise. This is the most frequent error.\n3. **No mixing of models.** The model and its version are stored with each vector. The search uses only matching ones.\n4. **Normalise at one place in the code,** used by both paths.\n5. **The filter comes from the login,** never from the question.\n6. **Check:** does each vector have the right length, no empty values, no zeros? One faulty batch is hard to find later.\n\n**Errors:** a batch that fails three times goes into a list with the reason. The other documents continue.\n\n**Watch:** number of chunks per document (0 is suspicious), delay from change to searchable, share of skipped ones. And every hour a known question: does the right passage still come first?",
+      "followUps": [
+        "What happens if deleting fails?",
+        "Why does the model belong in the fingerprint?",
+        "How do you make the update visible in one step?"
+      ],
+      "mistakes": [
+        "Random identities for each run.",
+        "Never deleting old pieces.",
+        "Taking the customer from the question."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/write-pseudocode-for-embedding-creation-and-vector-search",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/embedding-models"
+      ],
+      "reported": [
+        {
+          "company": "Nike",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/write-pseudocode-for-embedding-creation-and-vector-search"
+        }
+      ]
+    },
+    {
+      "id": "two-stage-retrieval-is-poor",
+      "tier": "often",
+      "question": "A system finds similar résumés in two stages: first a rough search over the whole database, then a precise sorting. The results are poor. How do you find out why, and how do you improve it?",
+      "tests": "Define right, separate stages, causes, fix in order.",
+      "answer": "**First I clarify what \"similar\" should mean here. Then I measure both stages separately: did the right candidate arrive in the second stage at all? If not, the best sorting cannot help.**\n\n**1. What is right?** Same profession? Suitable for the same jobs? This decides everything. I take a signal from use, for example \"a recruiter contacted both for the same job\", and have 100 pairs judged by experts.\n\n**2. Separate the stages:**\n\n| Right one in the first 500? | At the top after sorting? | Problem |\n|---|---|---|\n| No | – | Rough search |\n| Yes | No | Sorting |\n| Yes | Yes | Our idea of \"right\", or the display |\n\n**3. Causes in the rough search:**\n- A whole résumé in *one* vector: ten years of nursing and a hobby in photography become an average. Better: separate vectors for experience, skills, education.\n- The model reads only the first 512 tokens. The newest job may be missing.\n- A general model finds \"well-written résumé\" similar to \"well-written résumé\". The form drowns out the content.\n- Limits that are set too low. An exact search on a sample shows it.\n- Important fields (country, language, permit) should be *filters*.\n\n**4. Causes in the sorting:** trained on clicks that depend on the place; other text length than in training; too few candidates.\n\n**5. Improve, in this order:**\n1. Clean extraction: job titles and skills in a uniform form.\n2. Keyword search for skills in addition.\n3. More candidates (500 instead of 100), if time allows.\n4. Then train: the rough model with pairs from use, and with hard wrong ones.\n\n**6. Fairness:** name, photo, age and address must not influence the similarity. I check whether results change when only the name is exchanged.\n\n**7. Online:** comparison with real recruiters, measured by contacts, not by clicks.",
+      "followUps": [
+        "How do you get hard wrong examples here?",
+        "What if there is no signal from use?",
+        "How do you handle several languages?"
+      ],
+      "mistakes": [
+        "Improving the sorting first.",
+        "Leaving \"similar\" undefined.",
+        "Ignoring fairness."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/improve-a-two-stage-resume-retrieval-system-with-poor-results",
+        "https://arxiv.org/abs/1908.10084",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/embedding-models"
+      ],
+      "reported": [
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/improve-a-two-stage-resume-retrieval-system-with-poor-results"
+        }
+      ]
+    },
+    {
+      "id": "training-pairs-without-logs",
+      "tier": "often",
+      "question": "You want to adapt an embedding model to a new subject, but you have no search logs. Where do you get training data, and how do you keep it honest?",
+      "tests": "Free pairs, generated questions, filters, separate test.",
+      "answer": "**I use pairs that already exist in the documents, add generated questions, filter strictly, and test only with questions written by people.**\n\n**1. Pairs that are already there:**\n- Heading and section.\n- Official question and answer.\n- Title of a ticket and its solution.\n- Summary and full text.\n- Two documents that link to each other.\n\nThey are free and from the subject, but do not sound like users.\n\n**2. Generated questions.** For each passage, a model writes three: one short, one as a complete question, one in the words of a beginner. I give it five real examples of questions, so that it hits the tone.\n\n**3. Filter.** Most of the quality comes from here:\n\n| Test | Throw away if |\n|---|---|\n| Answerable? | The passage does not contain the answer |\n| Too general? | The question fits 20 other passages |\n| Too easy? | It repeats the words of the passage |\n| Twice? | Almost the same question exists |\n\nFor the second test: search with the present model, and let a stronger one judge the first ten hits. If several are right, they must not serve as wrong answers.\n\n**4. Hard wrong answers:** hits at places 5 to 30 that a strong model or a person judges to be wrong. Do not use places 1 to 4 without checking.\n\n**5. Test set, separate from the beginning:** 100 questions from people of the department, *before* anything is generated. Never generated questions as a test: they show only how well the model imitates the generator.\n\n**6. Compare** with the unchanged model and with a different ready-made model. If a ready-made one is just as good, I do not train.\n\n**Rough effort:** 2,000 passages with 3 questions are 6,000 calls to a small model. Usually a few euros. Expensive is the time of the people, and there I would not save.\n\n**After the launch,** real questions arrive. They replace the generated ones step by step.",
+      "followUps": [
+        "How many pairs are enough?",
+        "How do you notice that training has damaged the model?",
+        "May you use the output of a commercial model for training?"
+      ],
+      "mistakes": [
+        "Testing with generated questions.",
+        "Unchecked wrong answers.",
+        "Skipping the comparison with a ready-made model."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2401.00368",
+        "https://sbert.net/docs/sentence_transformer/training_overview.html",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/embedding-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "compress-100m-documents",
+      "tier": "senior",
+      "question": "A customer wants semantic search over 100 million documents, but the vector index is too expensive. Which ways of compression do you suggest? Show the calculation.",
+      "tests": "Baseline, options with numbers, two stages, test.",
+      "answer": "**I would search roughly with strongly compressed vectors in memory, and sort the best few hundred again with precise vectors from disk. This saves more than 90% of the memory, and costs little quality. But first I check how many vectors are needed at all.**\n\n**1. Starting point.** 100 million documents with 3 chunks are 300 million vectors. With 1,024 numbers of 4 bytes: 300,000,000 × 1,024 × 4 = **1.2 TB**, without index and copies.\n\n**2. The options:**\n\n| Way | Per vector | Total |\n|---|---|---|\n| Full | 4,096 bytes | 1,229 GB |\n| 1 byte per number | 1,024 bytes | 307 GB |\n| First 512 numbers, 1 byte | 512 bytes | 154 GB |\n| 1 bit per number | 128 bytes | 38 GB |\n| Product quantisation, e.g. 64 bytes | 64 bytes | 19 GB |\n\n**3. What each one costs:**\n- *1 byte:* usually hardly noticeable. The first step.\n- *Shortening:* only with models trained for it.\n- *1 bit:* depends strongly on the model. In my test, one model kept almost everything (70.0 to 67.4), another collapsed (68.1 to 15.2).\n- *Product quantisation:* must be learned from the data, and refreshed when the data changes.\n\n**4. The two-stage search:**\n1. With 1 bit per number in memory: the best 500. The comparison is very fast.\n2. Load their 1-byte vectors from disk: 500 × 1 KB. Sort precisely.\n3. If necessary, a reranker for the best 50.\n\nMemory: 38 GB plus index, instead of 1.2 TB.\n\n**5. Fewer vectors:** remove duplicates and old versions, do not embed empty or automatic pages. Often 20 to 40% disappear. Rarely used documents go into a cheaper index on disk.\n\n**6. Prove it:** 500 questions. How many of the ten best hits of the *full* search are still found (goal: over 95%)? And does the right answer change?\n\n**What I tell the customer:** three offers with price, time and quality, measured on their own data.",
+      "followUps": [
+        "Why does the 1-bit version need a second stage?",
+        "Why do some models collapse with 1 bit?",
+        "How do you compute the price of the disk accesses?"
+      ],
+      "mistakes": [
+        "Naming methods without numbers.",
+        "Compressing without measuring.",
+        "Overlooking that fewer vectors are the cheapest way."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2205.13147",
+        "https://arxiv.org/abs/2401.08281",
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/embedding-models"
+      ],
+      "reported": [
+        {
+          "company": "Cohere",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "cross-lingual-hinglish",
+      "tier": "senior",
+      "question": "Design a RAG system whose documents are in English and Hindi, while users ask in Tamil, Telugu or Hindi written in Latin letters.",
+      "tests": "Script and language, two paths, test per language, answer language.",
+      "answer": "**One multilingual index for all documents, and for each question two paths: as it was asked, and translated. The difficult part is not Tamil. It is Hindi in Latin letters, because it has no fixed spelling.**\n\n**1. Understand the question**\n- Recognise script and language. \"mera ration card kab aayega\" is Hindi, although it looks Latin.\n- Spellings vary: \"kab\", \"kub\". A model converts it into normal Hindi *and* into English.\n- Names, numbers and names of programmes stay unchanged. A list of official names with their variants helps here.\n\n**2. Search on two paths:**\n\n| Path | Strength |\n|---|---|\n| Original question, multilingual model | Fast, no translation errors |\n| Translated into Hindi and English | Strong with rare languages |\n| Keyword search | Names, forms, numbers |\n\nCombine the hits, then sort with a multilingual reranker.\n\n**3. Documents:** one index, language as a field. If a page exists in both languages, link the versions, so that one does not push out the other. If they contradict each other, the officially valid one counts.\n\n**4. Answer** in the language *and script* of the question. Someone who writes in Latin letters often cannot read the other script fluently. Quote the source in the original, with a translation. Do not invent translations of official terms.\n\n**5. Test for each language:** 100 questions each, written by native speakers, also spoken ones, because many speak instead of typing. Reported individually. Rule: a language goes live only when it reaches its goal. Otherwise: a person, or an honest note.\n\n**6. If one language is weak:** collect pairs from this language and fine-tune. Generated translations help, but do not replace real questions.\n\n**Cost and time:** scripts such as Tamil often need several times as many tokens. So plan limits, prices and chunk sizes per language.\n\n**Fallback:** if the search is unsure, ask back in the same language, with two suggestions.",
+      "followUps": [
+        "How do you recognise mixed languages within one sentence?",
+        "When is translating everything the better way?",
+        "How do you check answers in a language that you do not speak?"
+      ],
+      "mistakes": [
+        "Forgetting Hindi in Latin letters.",
+        "Reporting one number for all languages.",
+        "Answering in the wrong script."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2402.03216",
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://arxiv.org/abs/2210.07316",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/embedding-models"
+      ],
+      "reported": [
+        {
+          "company": "Sarvam AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "embedding-drift",
+      "tier": "senior",
+      "question": "The quality of your semantic search is slowly getting worse, although nobody has changed the model. What can be behind it, and how do you notice it early?",
+      "tests": "What changes without a release, fixed probes, separate causes.",
+      "answer": "**The model stays the same, but the world around it changes: new documents, new words, new questions. I notice it with fixed test questions and a look at the distribution, before users complain.**\n\n**What can change:**\n\n| Change | Example |\n|---|---|\n| Questions | New product \"Falcon\"; the model thinks of the bird |\n| Documents | Ten times as many similar pages |\n| Mixture | Suddenly many PDFs with tables |\n| Language | A new country |\n| The service itself | The provider silently changed the version |\n| Index | Many deletions make the search imprecise |\n\n**Notice it early:**\n1. **Fixed questions, every night:** 200 questions with known passages. If this falls, the *documents or the index* are the cause, because the questions are the same.\n2. **New questions, every week:** 50 fresh ones, judged by people or a checked model. If only this falls, the *questions* have changed.\n3. **Fingerprint of the service:** embed the same 20 sentences daily. If the vectors change, the provider has changed something.\n4. **Signals:** average score of the best hit, share of questions without a good hit, repeated questions, new words that do not occur in the documents.\n\n**Separate the causes with three quick tests:**\n- Search exactly instead of approximately. Better? Then the index.\n- Search only in the documents of last year. Better? Then the new documents interfere.\n- Replace the new word with a description. Better? Then the model lacks the word.\n\n**Repairs:**\n- Index: rebuild or clean up.\n- Documents: remove duplicates and old versions, filter by source.\n- Words: keyword search, list of synonyms, a short explanation in front of the chunk. Only then fine-tuning.\n- Service: always name a fixed version.\n\n**A caution:** an average score that falls is a *hint*, not proof. It also falls when people ask longer questions. What counts are marked questions.",
+      "followUps": [
+        "Which alarm would you set first?",
+        "How large may a daily variation be?",
+        "How do you find new words automatically?"
+      ],
+      "mistakes": [
+        "Training a new model at once.",
+        "Watching only average scores.",
+        "Not fixing the version of the service."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/embedding-models"
+      ],
+      "reported": []
+    }
+  ]
+}

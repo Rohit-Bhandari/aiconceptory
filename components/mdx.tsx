@@ -79,6 +79,8 @@ import { PromptParts } from '@/components/lesson/PromptParts';
 import { VoteReplay } from '@/components/lesson/VoteReplay';
 import { ToolReplay } from '@/components/lesson/ToolReplay';
 import { ContextWays } from '@/components/lesson/ContextWays';
+import { ChunkExplorer } from '@/components/lesson/ChunkExplorer';
+import { EmbeddingPicker } from '@/components/lesson/EmbeddingPicker';
 import { CachePlanner } from '@/components/lesson/CachePlanner';
 import { ParseCompare } from '@/components/lesson/ParseCompare';
 import { RagTrace } from '@/components/lesson/RagTrace';
@@ -168,6 +170,8 @@ export function getMDXComponents(components?: MDXComponents) {
     VoteReplay,
     ToolReplay,
     ContextWays,
+    ChunkExplorer,
+    EmbeddingPicker,
     CachePlanner,
     ParseCompare,
     RagTrace,
