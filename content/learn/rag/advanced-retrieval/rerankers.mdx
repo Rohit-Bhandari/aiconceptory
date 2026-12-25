@@ -3,10 +3,165 @@ title: "Rerankers"
 description: "Add a reranker to improve results and weigh its latency cost."
 id: "13-rerankers"
 number: "13.2"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 14
+minutes: 23
 difficulty: intermediate
 topics: ["Cross-encoder rerankers","ColBERT-style late interaction","LLM rerankers","Latency vs quality"]
 ---
+
+A team adds a reranker to its search for finance questions. It takes the most popular free model, with tens of millions of downloads a month. Every guide says: "a reranker gives you a quick win." They measure, and the result is... 0.383 before, 0.380 after. **Nothing gained, and every question now takes longer.** With another model, the same change brings a real improvement. This lesson shows how to tell the two cases apart.
+
+The topic is popular in interviews. Cohere sells an embedding model and a reranker, and asks: why both, and when is the reranker worth its time? Perplexity wants you to compare three kinds of rerankers. Glean asks for the time of every step. By the end of this lesson you will be able to:
+
+- explain three kinds of rerankers, and what each one costs,
+- see how late interaction compares single words,
+- use a language model as a reranker without falling into its traps,
+- decide with numbers whether you need one.
+
+## Cross-encoder rerankers
+
+A short reminder from [lesson 7.6](/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders). Vector search turns the question and each text into a vector *separately*. This is fast, but rough. A **cross-encoder** reads the question and one text *together*, and gives one number. This is more accurate, but it must run again for every pair. So it only sorts a short list.
+
+This story shows why it matters. A hotel guest asks, "Can I bring my dog?":
+
+<VideoEmbed id="69y-4XQZoKA" title="Three dog pages, and only one is right" credit="LeevaExplains" start={14} end={108} />
+
+**Now the test.** Our notebook takes 300 real questions about money and 57,638 answers written by people. A vector search finds candidates, and the reranker sorts the best 20 again:
+
+| | Quality (nDCG@10) | Time for 50 candidates |
+|---|---|---|
+| No reranker | 0.383 | – |
+| Small cross-encoder | 0.380 | 28 ms |
+| Large cross-encoder | **0.409** | 356 ms |
+
+(On a laptop graphics card.) Why does the small one not help? **It was trained on short web questions.** So it is excellent at those. Look at the same two models on three other tasks:
+
+| Task | None | Small | Large |
+|---|---|---|---|
+| Web questions | 0.594 | **0.748** | **0.759** |
+| Scientific claims | **0.755** | 0.725 | 0.731 |
+| Find the counter-argument | 0.631 | **0.491** | 0.632 |
+
+For web questions, both are great. For the last task, the small one does serious harm. It looks for texts that *say the same*. But here, the right text says the opposite.
+
+**A reranker is not a magic step. It is a model with an opinion about what "fitting" means.** If its opinion is not yours, your results get worse.
+
+**How many candidates?** More is not always better:
+
+| Sort the first | 5 | 20 | 50 | 100 |
+|---|---|---|---|---|
+| Small cross-encoder | 0.379 | 0.380 | 0.370 | 0.360 |
+
+Each additional candidate is one more chance for a confident mistake.
+
+And remember the limit: among the first 20 candidates are only 52% of the right answers. **What the first stage has not found, no reranker can bring back.**
+
+## ColBERT-style late interaction
+
+There is something between the two. **Late interaction** (the best-known model is ColBERT) keeps one vector for **each word**, not one for the whole text. They are computed in advance. When a question comes, each question word looks for its best partner in the text. The best values are added up. This rule is called **MaxSim**.
+
+<VideoEmbed id="GZgFtVP3rhY" title="MaxSim: each word keeps its best match" credit="True Positive Labs" start={149} end={205} />
+
+**See it for yourself.** Choose a word of the question, and see what it finds in each text:
+
+<LateInteraction />
+
+"Permit" finds "licence". "Lift" finds "elevator". "Breakfast" finds "morning". The model understands words well. But look at the totals: the wrong text often wins, because it contains the *same* words. Only the large cross-encoder gets four of the five right, and none gets all.
+
+In our finance test, late interaction reached 0.386. That is no clear gain over the first stage. (Our model is a very small one, with 34 million numbers.) Its strength is speed:
+
+- **In advance:** 10,935 texts in 8 seconds.
+- **For each question:** 6 ms for 50 candidates.
+
+**The price is storage.** Our texts have 142 vectors on average, instead of one:
+
+| 1 million texts | Storage |
+|---|---|
+| One vector per text | 0.8 GB |
+| Late interaction | 27 GB |
+| Late interaction, compressed | 4.5 GB |
+
+It is a good choice if you have many questions per second and little time for each. The same idea also works for *pictures* of pages. You will meet it again in [lesson 13.5](/learn/rag/advanced-retrieval/multimodal-rag).
+
+## LLM rerankers
+
+A language model can also sort. There are two very different ways.
+
+**Way one: "Here are ten texts. Sort them."** The model sees all texts at once and writes an order such as `[3] > [1] > [2]`. This is called *listwise*. A long list does not fit into the prompt, so you move a window over it, from the back to the front:
+
+<VideoEmbed id="_AYLJhv7M7Q" title="A window that carries the best text to the front" credit="Jonathan Aaron" start={506} end={572} />
+
+Large models are very good at this. **A small one can fail in a way that looks perfect.** We asked a model with 1.5 billion parameters, and gave it an example of the format:
+
+| Example in the prompt | Most frequent beginning | Quality |
+|---|---|---|
+| `[3] > [1] > [2]` | 3, 1, 4 … (23 of 40) | 0.392 → 0.333 |
+| `[2] > [3] > [1]` | 2, 3, 1 … (17 of 40) | 0.392 → 0.299 |
+
+**The model copied our example.** Each answer was complete and in the right format. No error, no warning. It simply had not read the texts.
+
+So test this: change the example, or mix the order of the texts. If the result follows the example and not the content, the model is too weak for this task.
+
+**Way two: "Does this text answer the question? Yes or no."** The model judges each text alone. We do not let it write, but only look at *how sure* it is of "yes". This is called *pointwise*. There are small language models that were trained for exactly this. One of them, Qwen3-Reranker with 0.6 billion parameters, was as good as the large cross-encoder in our test (0.401 against 0.403, on 150 questions). But it needed 1.3 seconds for 50 candidates.
+
+| | Listwise | Pointwise |
+|---|---|---|
+| Sees | All texts together | One text at a time |
+| Calls for 50 texts | A few long ones | 50 short ones, at the same time |
+| Gives | An order | A number for each text |
+| Danger | Position in the list, copied format | "Yes" to everything |
+
+**The best use of a large language model is often not in the live system.** Let it judge some thousand pairs overnight, and train a small cross-encoder with them. You pay once, and get a fast model that knows *your* idea of "fitting". This is [distillation](/learn/llms/post-training-fine-tuning/distillation-synthetic-data).
+
+## Latency vs quality
+
+Here are all of them together, on the first 150 questions:
+
+| Reranker | Quality | Time | Good for |
+|---|---|---|---|
+| None | 0.368 | 0 | Clear questions, small collections |
+| Small cross-encoder | 0.369 | 28 ms | Web-like questions |
+| Late interaction | 0.383 | 6 ms | High load, much storage |
+| Large cross-encoder | 0.403 | 356 ms | A good default with a graphics card |
+| Language model, yes/no | 0.401 | 1,291 ms | Special rules in words |
+
+Do not read too much into small differences. For all 300 questions, the gain of the large cross-encoder was 0.026, and the true value may lie between 0.003 and 0.050. It made 32% of the questions better, and **23% worse**.
+
+**Is it worth it? Ask four questions:**
+
+1. **Is the right text among the candidates, but too low?** Only then can a reranker help. Compare "found among 50" with "found among 5".
+2. **What comes next?** If your language model reads 10 texts anyway, places 3 and 6 make little difference. If it reads 3, they do.
+3. **How much time do you have?** If the answer takes 3 seconds, 350 ms are fine. In a search that shows results while typing, they are not.
+4. **Does it understand your kind of question?** Test with 200 of your own.
+
+**To make it faster,** in this order: fewer candidates, shorter texts, a smaller model, more texts at the same time. And always set a **time limit**. If the reranker is too slow, use the order of the first stage. It is not bad.
+
+**One cheap trick against bad surprises:** do not throw the first order away. Combine both orders with [RRF](/learn/rag/advanced-retrieval/hybrid-search-rrf). In a separate test with 150 questions, this was as good as the reranker alone (0.409 against 0.404 with the large one), and a single confident mistake does less damage.
+
+## Notebook
+
+With a free GPU in Colab, it takes about 9 minutes, including the downloads:
+
+- Search 57,638 real answers and sort them with four kinds of rerankers.
+- Build late interaction yourself, and look at the pairs of words.
+- See a language model copy your example.
+- Measure quality and time for each one.
+- Find a task on which the popular reranker does harm.
+
+<OpenInColab notebook="notebooks/advanced-retrieval/rerankers.ipynb" />
+
+### Common mistakes
+
+- Adding a reranker because every guide says so, without measuring.
+- Sorting 100 candidates when 20 are better and five times as fast.
+- Using a reranker to repair a first stage that finds too little.
+- Trusting a listwise answer because its format is right.
+- Comparing the scores of two different rerankers.
+- Cutting off long texts without noticing.
+- No plan for the moment when the reranker is slow or not available.
+
+## Interview questions
+
+<InterviewQA lesson="13-rerankers" />

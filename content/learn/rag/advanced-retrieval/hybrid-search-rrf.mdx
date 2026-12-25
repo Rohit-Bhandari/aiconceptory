@@ -3,10 +3,172 @@ title: "Hybrid search and RRF"
 description: "Combine keyword and vector search with reciprocal rank fusion."
 id: "13-hybrid-search-rrf"
 number: "13.1"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 15
+minutes: 22
 difficulty: intermediate
 topics: ["BM25 refresher","Dense plus sparse retrieval","Reciprocal rank fusion","When hybrid beats pure vectors"]
 ---
+
+A shop for spare parts switches to vector search. Customers love it: "my pump is leaking around the axle" finally finds the shaft seal. Two days later, the first complaint arrives. A mechanic typed the code **TA-7650**. The shop showed nine *other* parts first. **A search that understands meaning can be bad at codes. A search that knows codes does not understand meaning.** So why not use both?
+
+Interviewers like this topic, because the simple answer ("hybrid is always better") is wrong. Glean asks when keyword search wins, when vectors win, and why neither is enough. C3 AI adds how texts are cut into words. Perplexity wants a ranking that combines several searches. By the end of this lesson you will be able to:
+
+- explain how keyword search gives points,
+- combine two result lists with reciprocal rank fusion, by hand,
+- say when hybrid search helps, and when it does harm,
+- measure it on your own data.
+
+## BM25 refresher
+
+You know the comparison of keywords and vectors from [lesson 7.6](/learn/deep-learning/nlp-transformers/bi-vs-cross-encoders). Here is how the keyword side works inside.
+
+**BM25** is the standard formula for keyword search. It is more than 30 years old and still very hard to beat. A text gets points for each word that it shares with the question. Three rules decide how many:
+
+1. **Rare words count more.** "Pump" is in 300 articles, "TA-7650" in one. The code is worth far more.
+2. **Repetition counts less and less.** The second "pump" in a text adds something, the tenth almost nothing. The setting is called `k1`.
+3. **Long texts get fewer points.** They contain many words by chance. This setting is called `b`.
+
+<VideoEmbed id="lD3_VF5bmWg" title="What BM25 rewards and punishes" credit="Tejas Kumar" start={4} end={56} />
+
+**Before any points are given, the text must be cut into words.** This step looks boring, and it causes many real failures. In our shop, we asked for 60 codes:
+
+| The customer types | Cut at the hyphen | Codes kept whole |
+|---|---|---|
+| TA-7650 | 100% | 100% |
+| ta7650 | **0%** | 100% |
+
+(Right article in first place.) In the first version, the index knows only "ta" and "7650". The customer's "ta7650" is a third, unknown word. The repair is one line: keep the code whole, and also store it without the hyphen. **No better model and no better mixing can repair a word that never reached the index.**
+
+## Dense plus sparse retrieval
+
+You will often hear these two words:
+
+- **Dense:** vector search. Each text is a list of some hundred numbers, and all of them are used.
+- **Sparse:** keyword search. You can also see it as a list of numbers, with one place for every word of the language. Almost all places are zero.
+
+(There are also models that *learn* the sparse numbers, such as SPLADE. They add related words: a text about a "lift" also gets some points for "elevator".)
+
+They fail in different places:
+
+<VideoEmbed id="BwOK2--OkKg" title="The error code that vector search put in ninth place" credit="Tested, Not Hyped" start={153} end={191} />
+
+Our shop shows the same picture. The numbers say how often the right article is in first place:
+
+| Question | Keywords | Vectors |
+|---|---|---|
+| With the code | **100%** | 70% |
+| Code without hyphen | **100%** | 30% |
+| Described in own words | 38% | **94%** |
+
+**Hybrid search** runs both at the same time, and then combines the two lists. The second search costs little: a keyword index is small, and a search in it takes a few milliseconds.
+
+But how do you combine them? BM25 says 14.2, the vector search says 0.81. You cannot simply add these numbers. They have different scales, and the larger one would always win.
+
+## Reciprocal rank fusion
+
+The most popular answer: **forget the points and look only at the places.** For each list, a text gets
+
+$$
+\frac{1}{60 + \text{place}}
+$$
+
+and the results are added up. A text that is missing in a list gets nothing from it. This is **reciprocal rank fusion**, or RRF.
+
+<VideoEmbed id="2uBcjEecr38" title="RRF calculated by hand" credit="Abhishek Thakur" start={251} end={375} />
+
+**Try it.** Start with the code. Then look at the three other questions, and change `k`:
+
+<FusionExplorer />
+
+What you can see there:
+
+- **Agreement wins.** For the question about fennel, the right text is not first in any list. But both lists know it. (It wins with `k` = 10. With 60, it comes second.)
+- **`k` decides how much agreement counts.** With a small `k`, first places are very strong. With a large one, places 1 and 10 are almost worth the same, so being in *both* lists matters more. Most systems use 60, a value from the first paper in 2009.
+- **One list alone gives a tie.** In the question with the typo, keyword search finds only nonsense. Its first place still counts as much as the first place of the vector search.
+
+The last point is the weakness of RRF: **it does not know how good a list is.** A first place is a first place, even if the search was only guessing.
+
+**The alternative: add the points, but bring them to the same scale first.** Take the best 100 of each search. The best one becomes 1, the last one 0. Then mix, for example 60% vectors and 40% keywords.
+
+| | RRF | Weighted points |
+|---|---|---|
+| Uses | Places | Points |
+| Settings | Almost none | One weight, must be measured |
+| Notices a clear winner | No | Yes |
+| Three or more lists | Easy | More weights |
+| Good start | Without test questions | With 100 or more of them |
+
+**The points of RRF say nothing about quality.** If all texts are useless, one of them is still in first place. So never use an RRF value to decide "we found nothing".
+
+## When hybrid beats pure vectors
+
+We tested on 13 real collections with 649 questions: web questions, medicine, finance, arguments and more. The number is nDCG@10 from [lesson 2.5](/learn/classical-ml/ml-fundamentals/regression-ranking-metrics); higher is better.
+
+| | Average | Beats the better single search |
+|---|---|---|
+| Keywords | 0.557 | – |
+| Vectors | 0.620 | – |
+| RRF | 0.624 | in 7 of 13 |
+| Weighted, 60% vectors | **0.648** | in 9 of 13 |
+
+**RRF was hardly better than vectors alone.** It improved 33% of the questions, and made 25% worse. The weighted mix was clearly better.
+
+Now sort the collections by one number: how far apart are the two searches?
+
+| Collection | Keywords | Vectors | RRF |
+|---|---|---|---|
+| HotpotQA | 0.838 | 0.840 | **0.880** |
+| ClimateFEVER | 0.328 | 0.348 | **0.375** |
+| FEVER | 0.815 | **0.928** | 0.876 |
+| ArguAna | 0.459 | **0.631** | 0.560 |
+| Touche2020 | **0.687** | 0.531 | 0.621 |
+
+**The pattern: two equally good searches help each other. If one is much weaker, it pulls the other down.** A large study from October 2026 found the same with bigger collections, and gave the damage a name: the *fusion tax*. Even the best mix ranked right texts lower than the vector search alone for 8 to 21% of the questions.
+
+The study's advice, in short:
+
+1. **Measure both searches alone first,** with 200 to 400 real questions.
+2. **About equal?** Use RRF.
+3. **One clearly better?** Use weighted points, with 60 to 70% for the better one.
+4. **"No hybrid" is a real option.** Compare with it.
+
+Where do you get the weight? In our test, we chose it on 12 collections and used it on the 13th. The result was just as good (0.648). So 60% is a fair first guess, until you have your own questions.
+
+**Different kinds of questions?** Look at the shop again:
+
+| Question | RRF | Weighted | Best single one |
+|---|---|---|---|
+| Code without hyphen | 100% | 80% | 100% |
+| Described | 62% | 94% | 94% |
+
+No fixed mix is best for both. Here, a simple rule beats every formula: if the question contains a code, ask only the keyword search. Codes are easy to recognise.
+
+**And if a reranker follows?** Then the order is less important, and you only ask: is the right text among the 50 candidates? Vectors alone found 79% of the right texts, both together 81%. This is a small gain on average. For codes and names, it can be the difference between finding and not finding. The [next lesson](/learn/rag/advanced-retrieval/rerankers) continues here.
+
+## Notebook
+
+With a free GPU in Colab, it takes about 3 minutes:
+
+- Build keyword search in 25 lines, and break it with a hyphen.
+- Combine two lists with RRF and with weights.
+- Test on 13 collections where hybrid search wins.
+- Find a weight without cheating.
+- Compare your keyword search with a library.
+
+<OpenInColab notebook="notebooks/advanced-retrieval/hybrid-search-rrf.ipynb" />
+
+### Common mistakes
+
+- Turning on hybrid search without comparing it with each search alone.
+- Adding BM25 points and cosine similarities directly.
+- Changing weights, when the real problem is how words are cut.
+- Choosing the weight on the same questions that you report.
+- Using the RRF value as a sign of quality.
+- Looking only at the average. Check codes, names and long questions separately.
+- Different filters or access rights in the two searches.
+
+## Interview questions
+
+<InterviewQA lesson="13-hybrid-search-rrf" />

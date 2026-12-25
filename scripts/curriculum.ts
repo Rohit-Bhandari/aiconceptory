@@ -233,8 +233,8 @@ export const curriculum: Tab[] = [
         ['minimal-rag-lab', 'Lab: minimal RAG from scratch', 'l', 'Build a working RAG system without any framework.', ['Chunk and embed a small corpus', 'Retrieve top results with a simple index', 'Prompt the model with retrieved text', 'Check answers against sources'], 25],
       ]),
       mod(13, 'advanced-retrieval', 'Advanced retrieval', true, 'intermediate', [
-        ['hybrid-search-rrf', 'Hybrid search and RRF', 'h', 'Combine keyword and vector search with reciprocal rank fusion.', ['BM25 refresher', 'Dense plus sparse retrieval', 'Reciprocal rank fusion', 'When hybrid beats pure vectors']],
-        ['rerankers', 'Rerankers', 'h', 'Add a reranker to improve results and weigh its latency cost.', ['Cross-encoder rerankers', 'ColBERT-style late interaction', 'LLM rerankers', 'Latency vs quality']],
+        ['hybrid-search-rrf', 'Hybrid search and RRF', 'h', 'Combine keyword and vector search with reciprocal rank fusion.', ['BM25 refresher', 'Dense plus sparse retrieval', 'Reciprocal rank fusion', 'When hybrid beats pure vectors'], 22],
+        ['rerankers', 'Rerankers', 'h', 'Add a reranker to improve results and weigh its latency cost.', ['Cross-encoder rerankers', 'ColBERT-style late interaction', 'LLM rerankers', 'Latency vs quality'], 23],
         ['query-transformation', 'Query transformation', '', 'Rewrite and route queries to get better retrieval.', ['Query rewriting and multi-query', 'HyDE', 'Decomposition and routing', 'When these help']],
         ['graphrag', 'GraphRAG and knowledge graphs', 'a', 'Explain when graph-based retrieval beats vector search.', ['Entity and relation extraction', 'Graph traversal for retrieval', 'Summaries over graph communities', 'Cost and when graphs are worth it']],
         ['multimodal-rag', 'Multimodal RAG', '', 'Retrieve over images, tables and slides, not just text.', ['Images and tables as sources', 'ColPali-style page retrieval', 'Captioning vs native multimodal embeddings', 'Evaluation challenges']],

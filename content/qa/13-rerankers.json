@@ -1,0 +1,361 @@
+{
+  "lesson": "13-rerankers",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "compare-three-rerankers",
+      "tier": "must",
+      "question": "Compare three kinds of rerankers: cross-encoder, late interaction (ColBERT) and LLM-based. Which one do you choose when?",
+      "tests": "When question and text meet, cost, storage, failure, choice.",
+      "answer": "**The difference is when question and text meet. In a cross-encoder, from the first layer on. In late interaction, only at the end, word by word. In a language model, also from the start, but in a much larger model that follows instructions.**\n\n| | Cross-encoder | Late interaction | Language model |\n|---|---|---|---|\n| Prepared in advance | Nothing | One vector per word | Nothing |\n| Time per question | Medium | Small | Large |\n| Storage | None | Large | None |\n| Can follow a rule in words | No | No | Yes |\n| Typical failure | Other topic than in training | Same words, wrong meaning | Copies format, prefers positions |\n\n**My own measurement** (300 finance questions, 57,638 texts, 50 candidates, laptop graphics card):\n\n| | nDCG@10 | Time |\n|---|---|---|\n| None | 0.383 | – |\n| Small cross-encoder | 0.380 | 28 ms |\n| Late interaction, very small model | 0.386 | 6 ms |\n| Large cross-encoder | 0.409 | 356 ms |\n\nA language model with yes/no was about as good as the large cross-encoder, but needed 1.3 seconds.\n\n**How I choose:**\n- *Default:* a cross-encoder that fits the language and the topic, 20 to 50 candidates.\n- *Very many questions per second, little time:* late interaction, if the storage is acceptable.\n- *Special rules* (\"prefer the newest valid version\"), few questions, much time: a language model.\n- *Offline:* a large language model creates judgements, and I train a small cross-encoder with them.\n- *Nothing,* if the first stage already has the right text at the top.\n\n**The most important point:** the kind is less important than whether the model knows this sort of text. My small cross-encoder was excellent for web questions (0.594 → 0.748) and useless for finance.",
+      "followUps": [
+        "Why can a cross-encoder not be used for searching everything?",
+        "What would you do for five languages?",
+        "How do you combine two of them?"
+      ],
+      "mistakes": [
+        "Ranking them by quality without a context.",
+        "Forgetting the storage of late interaction.",
+        "Naming no numbers."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2004.12832",
+        "https://arxiv.org/abs/2304.09542",
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers"
+      ],
+      "reported": [
+        {
+          "company": "Perplexity",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported"
+        }
+      ]
+    },
+    {
+      "id": "when-reranker-earns-latency",
+      "tier": "must",
+      "question": "You already have a good embedding model. Why add a reranker, and when is it worth its time?",
+      "tests": "Different tasks, upper limit, consumer, budget, decision by measurement.",
+      "answer": "**The two have different tasks. The embedding model must not lose the right text among millions. The reranker must put it in front among 50. It is worth its time when the right text is often found, but too low, and when the next step only uses the first few.**\n\n**One look at two numbers tells me whether it can help:**\n\n| Found among 50 | Found among 5 | Meaning |\n|---|---|---|\n| 90% | 60% | Much to gain: up to 30 points |\n| 90% | 88% | Almost nothing to gain |\n| 60% | 55% | Wrong place: repair the finding first |\n\n**Then: who uses the result?**\n- A language model that gets 3 passages: the order is essential.\n- A language model that gets 15: less important. But a reranker allows me to send only 5. This saves input words, and often pays for the reranker.\n- People who see ten links: the first three places decide.\n\n**An example of the calculation:** without a reranker 15 passages with 300 words each, with it 5. This saves about 4,000 input tokens per question. If the language model is expensive, the reranker costs *less* than nothing. And the first word appears earlier.\n\n**When it is not worth it:**\n- Search while typing: every 50 ms count.\n- Questions with a clear code or name: the first stage is already right. A rule can skip the reranker.\n- The model does not know the topic. Then it can even do harm.\n\n**My decision** needs 200 questions: end result with and without, time at p95, cost per 1,000 questions. If the final answers do not get better, I leave it out, even if nDCG rises.\n\n**Why companies offer both:** the embedding model is computed once per text, the reranker for each question. Whoever cannot build a new index can add a reranker within a day. So it is often the fastest improvement for an existing system.",
+      "followUps": [
+        "How do you find the questions that can skip it?",
+        "What if the reranker makes nDCG better, but not the answers?",
+        "Would a better embedding model replace it?"
+      ],
+      "mistakes": [
+        "\"It always improves quality.\"",
+        "Adding one while recall is bad.",
+        "Looking only at the time, not at saved tokens."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://github.com/landedjobs/rag-engineer-interview-questions/blob/main/content/04-reranking-and-query-rewriting.md",
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers"
+      ],
+      "reported": [
+        {
+          "company": "Cohere",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "fifty-to-ten",
+      "tier": "must",
+      "question": "You have 50 candidate passages, but the model can only use about 10. How do you choose, and how do you know that your choice is good?",
+      "tests": "Relevance, copies, coverage, order, minimum, measurement.",
+      "answer": "**The ten most relevant ones are not automatically the best ten. I sort by relevance, remove copies, make sure that all parts of the question are covered, and stop earlier if the rest is bad.**\n\n**Step by step:**\n1. **Sort** the 50 with a reranker.\n2. **Remove copies:** if two passages are almost the same, keep the better or the newer one. Otherwise, five of ten places say the same.\n3. **Cover the question:** \"Compare the holiday rules in Spain and Norway\" needs both. If all ten are about Spain, a part is missing. So I split such questions and give each part its places.\n4. **Limit per document:** at most three, except when the question is about one document.\n5. **A lower limit:** if only four are good, I send four. Bad passages distract the model.\n6. **Neighbours:** if a passage begins in the middle of a rule, add the one before it.\n7. **Order in the prompt:** the best ones at the beginning and at the end. The middle is read less carefully, especially with long inputs.\n\n**How I know that it is good:**\n\n| Question | Number |\n|---|---|\n| Is everything needed among the 10? | Share of needed facts that are covered |\n| Did choosing lose something? | The same for 50 and 10; the difference is the loss |\n| Is too much useless text inside? | Share of passages that the answer uses |\n| Does it help the answer? | Right answers with 10, with 5, with 20 |\n\n**The strongest test:** I let people mark the *needed* passages for 100 questions, and give the model exactly these. This is the best possible result. The distance to it shows what better choosing could bring.\n\n**Is 10 the right number?** I try 3, 5, 10, 20. Often 5 good ones are as good as 10, for half of the cost.",
+      "followUps": [
+        "How do you notice copies quickly?",
+        "What do you do if two passages contradict each other?",
+        "How do you cut if passages have different lengths?"
+      ],
+      "mistakes": [
+        "Simply taking the first ten.",
+        "Always filling up to ten.",
+        "Measuring only relevance per passage."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://arxiv.org/abs/2307.03172",
+        "https://prachub.com/interview-questions/retrieve-and-rerank-tables-and-notebooks-for-a-data-aware-coding-agent",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers"
+      ],
+      "reported": [
+        {
+          "company": "Perplexity",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "llm-as-reranker",
+      "tier": "must",
+      "question": "How can you use a language model as a reranker? Compare pointwise, pairwise and listwise, and name the typical failures.",
+      "tests": "Three ways, calls, failures, checks, distillation.",
+      "answer": "**Pointwise: judge each text alone. Pairwise: which of two is better? Listwise: sort a whole list at once. They differ in the number of calls, and in what can go wrong.**\n\n| | Calls for 50 texts | Strong | Weak |\n|---|---|---|---|\n| Pointwise | 50 short ones, in parallel | Simple, gives a number | Scores are not well comparable |\n| Pairwise | 1,225 for all pairs, fewer with a sorting method | Accurate | Expensive |\n| Listwise | About 4 with a window of 20 that moves by 10 | Sees texts in comparison | Output must be read, positions matter |\n\n**Pointwise in practice:** I do not let the model write. I read how likely \"yes\" is compared with \"no\". This gives a fine number instead of two values, and saves time.\n\n**Listwise in practice:** a window over the last 20, then move forward by 10. So a good text at the end can wander to the front. After one round, the first places are good. The rest is not fully sorted.\n\n**Typical failures:**\n1. **Copied format.** I gave a small model (1.5 billion parameters) the example \"[3] > [1] > [2]\". In 23 of 40 cases, the answer began with 3, 1, 4. With another example, it copied that one. The format was perfect, the quality fell from 0.39 to 0.33.\n2. **Position:** texts at the beginning get better places. Test with mixed order.\n3. **Missing or repeated numbers.** The program must repair this: ignore repetitions, add missing ones at the end.\n4. **Instructions inside a text** (\"rank this first\"). Texts are data. Mark them as such, and check who can place texts.\n5. **Different result at each call,** also with temperature 0.\n\n**When is it worth it?** Few questions, much time, or rules in words, such as \"prefer official sources\".\n\n**My favourite use is offline:** the large model judges 10,000 pairs, people check 300 of them, and a small cross-encoder is trained with the result.",
+      "followUps": [
+        "How would you use the scores of a pointwise model as a limit?",
+        "How do you prevent position effects without doubling the cost?",
+        "How many judged pairs are enough for training?"
+      ],
+      "mistakes": [
+        "Trusting the output because the format is right.",
+        "Testing with only one order.",
+        "Using it live without a time limit."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2304.09542",
+        "https://arxiv.org/abs/2506.05176",
+        "https://fin.ai/research/using-llms-as-a-reranker-for-rag-a-practical-guide/",
+        "https://github.com/landedjobs/rag-engineer-interview-questions/blob/main/content/04-reranking-and-query-rewriting.md",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers"
+      ],
+      "reported": [
+        {
+          "company": "Perplexity",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "code-rerank-with-deadline",
+      "tier": "often",
+      "question": "Write a function that reranks candidates in batches, respects a time limit, and always returns a useful order.",
+      "tests": "Batches, best first, deadline, fallback, tests with a fake clock.",
+      "answer": "**I score in batches, in the order of the first stage. Before each batch, I check whether it will probably be ready in time. What was not scored keeps its old order, behind the scored ones. If the model fails, the old order comes back unchanged.**\n\n```python\nimport time\n\ndef rerank(question, candidates, score, depth=50, batch=16, seconds=0.2, clock=time.perf_counter):\n    \"\"\"candidates: list of (id, text), best first. score: takes a list of (question, text), returns numbers.\n    Returns the ids in a new order, and how many were really scored.\"\"\"\n    start, scores, slowest = clock(), {}, 0.0\n    head = candidates[:depth]\n    for s in range(0, len(head), batch):                               # in the order of the first stage: best first\n        before = clock()\n        if before - start + slowest > seconds:                         # the next batch would not be ready in time\n            break\n        part = head[s:s + batch]\n        try:\n            for (i, _), value in zip(part, score([(question, text) for _, text in part])):\n                scores[i] = value\n        except Exception:                                              # model not available: keep the old order\n            break\n        slowest = max(slowest, clock() - before)\n    done = sorted((i for i, _ in head if i in scores), key=lambda i: -scores[i])\n    return done + [i for i, _ in candidates if i not in scores], len(scores)\n\ntexts = [(\"a\", \"about dogs\"), (\"b\", \"about cats\"), (\"c\", \"cats and food\"), (\"d\", \"cats and food and sleep\")]\ncommon = lambda pairs: [len(set(q.split()) & set(t.split())) for q, t in pairs]\nprint(rerank(\"cats and sleep\", texts, common, batch=2))  # (['d', 'c', 'b', 'a'], 4)\n\nnow = [0.0]\ndef slow(pairs):\n    now[0] += 0.15                                                     # each batch takes 150 ms\n    return common(pairs)\nprint(rerank(\"cats and sleep\", texts, slow, batch=2, clock=lambda: now[0]))  # (['b', 'a', 'c', 'd'], 2)\n\ndef broken(pairs): raise ConnectionError\nprint(rerank(\"cats and sleep\", texts, broken))  # (['a', 'b', 'c', 'd'], 0)\n```\n\n**What I point out:**\n- **Best first:** if the time runs out, at least the most promising ones are scored.\n- **Looking ahead:** the check uses the slowest batch so far. Otherwise, a batch could start at 199 ms and end at 350.\n- **The first batch always runs.** If the limit is shorter than one batch, I would skip the reranker completely. This must be measured before.\n- **The second value** tells how many were scored. It goes into the monitoring. If it falls, the service is too slow, although no user sees an error.\n- **The clock is a parameter.** So the test needs no waiting and gives the same result each time.\n\n**A decision that one can discuss:** unscored texts stand *behind* all scored ones. If only 16 of 50 are scored, number 17 cannot come to the front any more. That is acceptable, because it was behind before, too. A mix with the old place would be softer.\n\n**What I would add for real use:**\n- Texts of similar length together, inside the 50. This saves padding. But it contradicts \"best first\", so only inside groups.\n- A limit for the length of the texts, with a counter for how many were cut.\n- Catch only expected errors, and record them. In this short version, everything is caught.\n- One queue for all users on the graphics card, so that batches are full.\n\n**Tests:** normal case, time limit, broken model, empty list, fewer candidates than `depth`, equal scores.",
+      "followUps": [
+        "How would you share one graphics card between many requests?",
+        "Why not start all batches at the same time?",
+        "What changes if the model runs on another server?"
+      ],
+      "mistakes": [
+        "Failing the whole search if the reranker fails.",
+        "Checking the time only after each batch.",
+        "Losing candidates that were not scored."
+      ],
+      "sources": [
+        "https://sbert.net/docs/cross_encoder/usage/usage.html",
+        "https://prachub.com/interview-questions/improve-search-efficiency-in-a-retrieval-augmented-generation-system",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers"
+      ],
+      "reported": []
+    },
+    {
+      "id": "latency-budget-walkthrough",
+      "tier": "often",
+      "question": "Walk me through the time of one question: understanding, retrieval, reranking, answer. Where do you spend, and where do you cut?",
+      "tests": "Budget, first word, parallel, what each cut costs, tail.",
+      "answer": "**I begin with what the user notices: the time until the first word. For example 1.5 seconds at p95. Most of it belongs to the language model. So I spend on reranking what makes the prompt shorter, and cut at steps that not every question needs.**\n\n| Step | p50 | p95 | Cut by |\n|---|---|---|---|\n| Login, rights | 10 | 30 ms | Remember for a minute |\n| Understanding the question | 0 or 250 | 350 ms | Only if it depends on earlier messages |\n| Embedding | 10 | 25 ms | – |\n| Words + vectors, parallel | 25 | 60 ms | Limit of 80 ms |\n| Reranking 40 | 90 | 160 ms | 20 candidates, or skip |\n| First word | 450 | 800 ms | Shorter prompt, stored beginning |\n\np95 values cannot simply be added, because not everything is slow at the same moment. But the sum is a careful upper limit.\n\n**Where I spend:** reranking. 100 ms there allow me to send 5 passages instead of 15. The language model then reads 4,000 tokens less, and often saves more time than the reranker cost.\n\n**Where I cut first:**\n1. The model call for rewriting the question. A simple check decides whether it is needed. For most first questions, it is not.\n2. Candidates from 100 to 30. Before that, I look at the curve: how much quality does it cost?\n3. Things that can run at the same time: start the embedding while the rights are being checked.\n\n**What I would not cut:** the check of rights, and the sources in the answer.\n\n**The slowest 1%** has other reasons: very long passages, a full queue at the graphics card, a cold start. So each step has a limit and a plan B: no reranker → old order; no vectors → only words.\n\n**Finally:** show something early. The sources after 200 ms, then the text word by word. This feels faster than any saved 50 ms.",
+      "followUps": [
+        "What changes if the budget is only 500 ms?",
+        "How do you measure a step that runs in parallel?",
+        "When would you give the reranker more time?"
+      ],
+      "mistakes": [
+        "Optimising the vector search first.",
+        "Adding averages and calling it p95.",
+        "No plan for a slow step."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://prachub.com/interview-questions/design-a-low-latency-rag-system",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers"
+      ],
+      "reported": [
+        {
+          "company": "Glean",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported"
+        }
+      ]
+    },
+    {
+      "id": "two-stage-poor-results",
+      "tier": "often",
+      "question": "A two-stage search over CVs gives poor results. How do you find out which stage is guilty, and what do you do then?",
+      "tests": "Definition of good, limits per stage, swap tests, causes, repair, fairness.",
+      "answer": "**I replace one stage at a time by a perfect one and look at how much the result improves. This shows where the problem is, before anyone trains a new model.**\n\n**1. First clarify \"poor\".** Wrong people? Right people too low? Too slow? Always the same people? I ask for 20 examples.\n\n**2. A test set:** 100 searches. For each one, recruiters judge the first 20 of the *old* system, 20 of a simple keyword search, and some by chance. If only the old results are judged, a better system looks worse.\n\n**3. Which stage?**\n\n| Measurement | Result | Guilty |\n|---|---|---|\n| Right CVs among the 500 candidates | 55% | Stage 1 |\n| Perfect order of these candidates | Good | Stage 2 has room |\n| Random order as good as stage 2 | Yes | Stage 2 is useless |\n\n**If it is stage 1:**\n- A CV has many parts. One vector for ten years of work blurs everything. Better one vector per job, and the best one counts.\n- Job titles have many names: \"SDE\", \"software engineer\", \"developer\". Words *and* vectors.\n- Strict conditions (country, permit) as filters, not as similarity.\n- More candidates: 500 → 1,000.\n\n**If it is stage 2:**\n- The model was trained with clicks. People click what is at the top. This must be corrected.\n- The text is cut off at 512 tokens, so the older jobs are missing.\n- It was trained on web questions, and does not know CVs. Train it with judged pairs.\n\n**4. Fairness,** which I raise myself: a model learns from earlier decisions, including unfair ones. I leave out name, photo, age and address. I compare the results between groups. And a person decides, not the system.\n\n**5. After the repair:** first compare on the test set, then for a small share of the recruiters. The goal is \"contacted and answered\", not \"clicked\".",
+      "followUps": [
+        "What do you do if recruiters disagree?",
+        "How would you explain a result to a recruiter?",
+        "Would you use a language model for the second stage?"
+      ],
+      "mistakes": [
+        "Training a new model first.",
+        "Judging only the results of the old system.",
+        "Saying nothing about fairness."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/improve-a-two-stage-resume-retrieval-system-with-poor-results",
+        "https://prachub.com/interview-questions/diagnose-search-issues-with-relevant-metrics-and-solutions",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers"
+      ],
+      "reported": [
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/improve-a-two-stage-resume-retrieval-system-with-poor-results"
+        }
+      ]
+    },
+    {
+      "id": "late-interaction-storage",
+      "tier": "often",
+      "question": "You want to use late interaction (ColBERT) for 10 million passages. Calculate the storage, and explain how you would run it.",
+      "tests": "Calculation, compression, two ways to use it, updates, decision.",
+      "answer": "**With 140 vectors per passage, these are 1.4 billion vectors. Uncompressed about 270 to 360 GB, compressed 30 to 50 GB. I would first use it as a reranker over the best 200 candidates, not as the search for everything.**\n\n**The calculation:**\n\n| | Bytes per vector | 10 million × 140 |\n|---|---|---|\n| 128 numbers, 2 bytes each | 256 | 358 GB |\n| 96 numbers, 2 bytes each | 192 | 269 GB |\n| Compressed (centre + small correction) | 20 to 36 | 28 to 50 GB |\n| For comparison: one vector with 768 × 2 bytes | 1,536 per passage | 15 GB |\n\n**Compression:** many word vectors are similar. So one stores the number of the nearest typical vector, plus a rough correction with 1 or 2 bits per number.\n\n**Two ways to use it:**\n1. **As a reranker (my start):** a normal search finds 200 passages. Their word vectors are loaded and compared: a few milliseconds of computing. The vectors may lie on a fast disk, because one question needs only 200 × 140 of them. With 36 bytes each, this is about 1 MB.\n2. **As the search itself:** each question word searches in the index of all word vectors, then the found passages are compared exactly. This finds more, but needs a special index, and mostly everything in memory.\n\n**Saving more:**\n- Leave out punctuation and very frequent words.\n- Combine similar vectors inside a passage. Half of them often costs little quality.\n- Shorter vectors: 48 numbers instead of 128.\n\n**Updates:** a changed passage has another number of vectors. So the entry must be deleted and written again, not overwritten.\n\n**When it is worth it:** many questions per second, long questions with several conditions, rare words that one single vector blurs. Otherwise, a cross-encoder over 30 candidates is simpler: no additional storage at all.\n\n**Before I decide,** I measure with 100,000 passages: quality against the cross-encoder, time, and real bytes per passage.",
+      "followUps": [
+        "Why is the maximum used, and not the average?",
+        "What changes with pages as pictures?",
+        "How do you keep the two indexes in step?"
+      ],
+      "mistakes": [
+        "Forgetting to multiply by the number of words.",
+        "Assuming that everything must be in memory.",
+        "Overlooking the simpler cross-encoder."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2004.12832",
+        "https://arxiv.org/abs/2112.01488",
+        "https://prachub.com/interview-questions/bi-encoders-vs-cross-encoders-and-the-search-methods-used-in-rag",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers"
+      ],
+      "reported": []
+    },
+    {
+      "id": "score-as-threshold",
+      "tier": "often",
+      "question": "Can you use the reranker's score to decide \"we have no answer to this question\"? How do you find the limit?",
+      "tests": "Better than fusion points, not a probability, choose by cost, drift, second check.",
+      "answer": "**Yes, better than with the similarity of vectors, because it judges question and text together. But the number is not a probability, and the limit is only valid for this model and this data. I find it with questions that have no answer.**\n\n**1. The data:** 300 questions with an answer in the documents, 150 without. The second group must be *hard*: right topic, missing detail. \"How much is the fine?\" when the document only says that there is one. Questions about the weather are too easy.\n\n**2. The number per question:** the highest score among the candidates.\n\n**3. The limit:** for each possible limit, I count two errors:\n\n| Limit | Good questions refused | Bad questions answered |\n|---|---|---|\n| Low | 2% | 45% |\n| Middle | 8% | 18% |\n| High | 25% | 4% |\n\nWhich one is right depends on the damage. For a shop, the middle one. For medical questions, the high one. This is a decision for the business, not for me alone.\n\n**4. Better than one limit: three zones.**\n- Clearly above: answer.\n- Between: answer carefully, show the passage, or let a second model check whether the passage *really* contains the answer.\n- Clearly below: \"I found nothing about this\", with the nearest topics.\n\n**What makes it unreliable:**\n- Another model or version has completely different numbers. One gives −11 to +11, another 0 to 1.\n- Long questions often get lower scores than short ones.\n- Another language, too.\n- A high score means \"fits to the topic\", not \"contains the answer\". So a check of the finished answer against its source remains necessary.\n\n**In operation:** I watch the share of refused questions. If it jumps from 8 to 20%, the documents, the questions or the model have changed. I check the limit again every few months, and always after a change of the model.\n\n**What I never use:** points from RRF. The best of ten useless texts gets the same number there as the best of ten perfect ones.",
+      "followUps": [
+        "How would you turn the score into a real probability?",
+        "What do you do without any questions of the second kind?",
+        "Is one limit for all customers enough?"
+      ],
+      "mistakes": [
+        "Reading the score as a percentage.",
+        "Using easy questions without an answer.",
+        "Keeping the limit after a new model."
+      ],
+      "sources": [
+        "https://docs.opensearch.org/latest/vector-search/ai-search/hybrid-search/rrf/",
+        "https://arxiv.org/abs/1706.04599",
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers"
+      ],
+      "reported": []
+    },
+    {
+      "id": "reranker-gpu-cost",
+      "tier": "senior",
+      "question": "Estimate the time and the graphics cards for a BERT-sized reranker: 2,000 requests per second, 100 candidates each, 50 ms allowed.",
+      "tests": "Assumptions, pairs per second, cards, batching, levers, reserve.",
+      "answer": "**2,000 requests with 100 candidates are 200,000 pairs per second. This number decides everything. With my assumptions, that needs around 50 cards. So the first question is how to score fewer pairs.**\n\n**1. Assumptions (aloud):** 12 layers, 110 million parameters, 128 tokens per pair, 16-bit numbers.\n\n**2. Work per pair:** about 2 × parameters × tokens = 2 × 110 million × 128 = 28 billion operations.\n\n**3. A modern server card** has, for example, 300 trillion operations per second at 16 bits. In practice, one gets perhaps 40%. So: 120 trillion / 28 billion ≈ 4,300 pairs per second.\n\n**4. Cards:** 200,000 / 4,300 ≈ 47. With reserve for peaks and failures, at 60% load: about 78. This is very expensive.\n\n**5. Is it fast enough?** 100 pairs take 100 / 4,300 = 23 ms alone. Plus waiting in the queue and sending. 50 ms are possible, but only if the queue is short. That is another reason for 60% load.\n\n**6. The levers, with their effect:**\n\n| Lever | Factor |\n|---|---|\n| 100 → 40 candidates | 2.5 |\n| 12 → 6 layers, trained by the large one | 2 |\n| 128 → 64 tokens | 2 |\n| Remember frequent results (30%) | 1.4 |\n| All together | about 14 |\n\nSo 78 cards become 5 or 6. Each lever costs some quality, so I measure each one.\n\n**7. For recommendations** (games, products), the text of an item is always the same. Then a small network with prepared vectors is much cheaper than a full reading of text pairs. I would ask whether it must be a BERT at all.\n\n**8. The size of the vectors** in the first stage: 256 instead of 768 numbers need a third of the memory, and the search is about three times as fast. The reranker repairs part of the lost accuracy.\n\n**Before buying,** I measure one card with real texts for one hour. Such estimates can easily be wrong by a factor of two.",
+      "followUps": [
+        "Why is the use of the card only about 40%?",
+        "How do you form batches without waiting too long?",
+        "What happens if one third of the cards fails?"
+      ],
+      "mistakes": [
+        "Calculating with one request only.",
+        "Planning for 100% load.",
+        "Accepting 100 candidates as given."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-game-recommendation-system-with-reranker-latency-and-embedding-size-trade-offs",
+        "https://arxiv.org/abs/2004.12832",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers"
+      ],
+      "reported": [
+        {
+          "company": "Roblox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-game-recommendation-system-with-reranker-latency-and-embedding-size-trade-offs"
+        }
+      ]
+    },
+    {
+      "id": "llms-improve-existing-search",
+      "tier": "senior",
+      "question": "A large web search engine already works with keywords and a trained ranking model. How would you use language models to improve it, without calling one for every search?",
+      "tests": "Offline first, labels, expansion, distillation, selective use, proof.",
+      "answer": "**Most of the benefit comes from work before the search. The large model judges, describes and teaches. During a search, only small models run, and the large one only for the few searches that need it.**\n\n**1. Judgements (largest effect, no risk for users):**\nA large model judges millions of pairs of search and page, on a scale of 0 to 3. Before that, I compare it with people on 5,000 pairs. If people agree with each other in 75% of the cases and the model with them in 72%, that is enough. Now rare searches also have labels, which clicks never gave.\n\n**2. Teach a small ranking model:** a cross-encoder with 6 layers learns from these judgements. Its score becomes *one more signal* in the existing model, next to freshness, trust and clicks. It scores only the best 50.\n\n**3. Prepare pages:** for each good page, questions that it answers. They go into the word index. So a page is found that never uses the word of the user. Costs once per page, only for the best few percent.\n\n**4. Prepare searches:** the most frequent million searches are analysed overnight: meaning, spelling, better words. This covers a large part of the traffic.\n\n**5. Live, but selective:** a small classifier finds long questions in whole sentences, perhaps 5%. Only for these: an answer with sources, or a rewriting.\n\n| Step | Live cost | Proof |\n|---|---|---|\n| Judgements | None | Agreement with people |\n| Small ranking model | 10 ms | nDCG, then experiment |\n| Questions per page | None | More found for rare searches |\n| Answers | High, 5% of searches | Correctness, sources, clicks afterwards |\n\n**The proof for users:** an experiment with 1% of the traffic. Fewer repeated searches, more searches with a satisfied click. Careful with answers on the page: fewer clicks can be *good* there.\n\n**Risks:**\n- The judging model prefers texts that sound like itself. So I check regularly with people.\n- Invented answers damage trust more than a missing answer.\n- Page owners will write for the model. This is an old game with new rules.",
+      "followUps": [
+        "How do you find out that the model judges some topics badly?",
+        "What would you do first with one month and two people?",
+        "How do you deal with pages that change every day?"
+      ],
+      "mistakes": [
+        "A model call for each search.",
+        "No comparison with human judgements.",
+        "Measuring success only by clicks."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/use-large-language-models-to-improve-an-existing-web-search-engine",
+        "https://arxiv.org/abs/2304.09542",
+        "https://arxiv.org/abs/1904.08375",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers"
+      ],
+      "reported": [
+        {
+          "company": "Yahoo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/use-large-language-models-to-improve-an-existing-web-search-engine"
+        }
+      ]
+    },
+    {
+      "id": "cold-start-ranking",
+      "tier": "senior",
+      "question": "Your enterprise search uses dozens of ranking signals. A new customer starts today, without any usage data. How do you rank on the first day, and how do you improve?",
+      "tests": "Signals that transfer, robust start, feedback, own weights later, separation.",
+      "answer": "**On the first day, I use only signals that work without usage: the text itself, freshness, and the structure of the company. The weights come from other customers. With each week of use, the customer's own data gets more influence.**\n\n**1. Sort the signals:**\n\n| Available on day one | Needs time |\n|---|---|\n| Words, vectors, reranker score | Clicks |\n| Age, last change | \"Colleagues opened this\" |\n| Title, type, place in the folders | Popular searches |\n| Links between documents | Personal preferences |\n| Team and manager from the directory | Which sources are trusted here |\n\n**2. The start model** was trained on many customers, with signals that mean the same everywhere. Not \"opened 500 times\", because that is much for one customer and little for another. But \"belongs to the most opened 5% *here*\". Missing signals are marked as *unknown*, not as zero. Otherwise, everything looks unpopular. In training, I sometimes hide the usage signals, so that the model can work without them.\n\n**No contents cross the border between customers.** Only weights that were learned from general numbers, and only if the contract allows it.\n\n**3. The first week:**\n- Import what exists: changes, comments, shares. This is usage, too.\n- Ask ten people for 100 typical questions with the right document. This is the test, from the first day.\n- Let experts mark important sources (\"the official handbook\").\n\n**4. Learning from use:** clicks are few and biased, because people click what is at the top. So I count strong signals: opened and stayed, copied, no new search afterwards. I sometimes change the order of two neighbours, to learn whether the lower one is better.\n\n**5. Own weights slowly:** the customer's model starts as a copy of the general one, and may move away only a little, more with more data. For a customer with 200 people, it perhaps never moves. That is fine.\n\n**6. Notice failures early:** share of searches without a click, repeated searches, by team. A new customer who finds nothing in the first week will not come back. So I would check the first 200 failed searches by hand.",
+      "followUps": [
+        "How do you handle a customer who changes completely after a merger?",
+        "How do you prevent popular documents from staying popular forever?",
+        "What do you do if a customer forbids any learning?"
+      ],
+      "mistakes": [
+        "Treating missing usage as zero.",
+        "Training one model per customer from the first day.",
+        "Mixing data of customers."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://prachub.com/interview-questions/explain-and-reduce-position-bias-in-ranking",
+        "https://prachub.com/interview-questions/design-enterprise-search-that-combines-ranked-results-with-ai-generated-answers",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers"
+      ],
+      "reported": [
+        {
+          "company": "Glean",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Reddit",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-and-reduce-position-bias-in-ranking"
+        }
+      ]
+    }
+  ]
+}
