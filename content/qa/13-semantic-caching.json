@@ -1,0 +1,332 @@
+{
+  "lesson": "13-semantic-caching",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "kinds-of-cache",
+      "tier": "must",
+      "question": "Compare an exact cache, a semantic cache and a prompt cache for an LLM application. What does each one save, and what can go wrong?",
+      "tests": "What is stored, key, saving, risk, order of use.",
+      "answer": "**An exact cache stores finished answers under the exact question. A semantic cache stores finished answers too, but also finds them for a similar question. A prompt cache stores no answers at all. It keeps the calculation for the beginning of a prompt, and the model still writes a new answer.**\n\n| | Exact cache | Semantic cache | Prompt cache |\n|---|---|---|---|\n| Stored | Answer | Answer and vector of the question | State of the model for a text |\n| Found by | Same text | Similar meaning | Same beginning |\n| Saves | The whole call | The whole call | Reading, not writing |\n| Can give a wrong answer | Only an old one | **Yes: an answer to another question** | No |\n| Typical time | 1 ms | 10 to 30 ms | Normal call, but starts faster |\n\n**The important row is the fourth one.** An exact cache and a prompt cache do not change the content. A semantic cache makes a *decision*: \"these two questions are the same\". This decision can be wrong. So I treat it like a classifier, with a test set, and not like a normal cache.\n\n**How I combine them:**\n1. Exact cache, after simple cleaning (small letters, spaces, signs).\n2. Semantic cache, only for general questions, with a check.\n3. Otherwise the normal way, with a prompt cache for the fixed beginning.\n\n**How much does it bring?** This depends on how often questions repeat. In support, many people ask the same 200 things. In a coding assistant, hardly anything repeats. So before building it, I take one week of logs and count.\n\n**A frequent mistake in interviews** is to mix up semantic cache and prompt cache. The test question is: does the model run or not?",
+      "followUps": [
+        "Which one would you build first?",
+        "Can you use the prompt cache and the semantic cache together?",
+        "What happens with streaming answers?"
+      ],
+      "mistakes": [
+        "Mixing up prompt cache and semantic cache.",
+        "Saying that a semantic cache is only a faster exact cache.",
+        "Not mentioning wrong answers."
+      ],
+      "sources": [
+        "https://openreview.net/pdf?id=ivwM8NwM4Z",
+        "https://arxiv.org/abs/2502.03771",
+        "https://aiconceptory.vercel.app/learn/llms/prompting-context/long-context-caching",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/semantic-caching"
+      ],
+      "reported": []
+    },
+    {
+      "id": "threshold",
+      "tier": "must",
+      "question": "How do you choose the similarity limit of a semantic cache?",
+      "tests": "Labelled pairs, hard negatives, cost of errors, no universal value, second check, per entry.",
+      "answer": "**Not with a number from a blog. I collect real pairs of questions, mark whether the same answer fits, and look at two curves: how many questions are answered from the cache, and how many of these answers are wrong. Often I find that no single limit is good enough. Then I need a second check.**\n\n**1. The test set.** 500 pairs from the logs, marked by people. It must contain the *difficult* ones:\n\n| Question 1 | Question 2 | Same answer? |\n|---|---|---|\n| Parcel *to* Germany | Parcel *from* Germany | No |\n| Under 2 kg | Over 2 kg | No |\n| Shop opens | Shop closes | No |\n| Follow my shipment | Track my parcel | Yes |\n\n**2. What I measured** with 24 stored questions, 46 other ways to ask them, and 45 questions that need another answer:\n\n| Limit | Right answers from the cache | Wrong answers |\n|---|---|---|\n| 0.80 | 32 | 31 |\n| 0.85 | 20 | 23 |\n| 0.90 | 7 | 10 |\n| 0.94 | 1 | 2 |\n\n\"To Germany\" and \"from Germany\" had a similarity of 0.996. This is higher than *all* real rephrasings. So a stricter limit throws away the good ones first. (My set is difficult on purpose. In real traffic, there are fewer traps.)\n\n**3. The solution: two steps.** The limit only makes a *preselection* (for example 0.75). Then a small model checks: \"Is this answer correct and complete for the new question?\" In my test, 38 right and 34 wrong answers became 34 right and only 1 wrong.\n\n**4. What does an error cost?** For film tips, 3% wrong answers may be fine. For medicine or money, not a single one is. Then I leave out the semantic part.\n\n**5. The limit belongs to the embedding model.** 0.9 means something different in each model. After a change of the model, I measure again.\n\n**6. Research goes further:** vCache learns a separate limit for each stored question, and keeps a promised error rate. The reason: the values of right and wrong pairs overlap strongly.",
+      "followUps": [
+        "How do you find difficult pairs in the logs?",
+        "What do you do if you only have 50 marked pairs?",
+        "Would you train the embedding model for this?"
+      ],
+      "mistakes": [
+        "\"0.95 is safe.\"",
+        "A test set with only easy pairs.",
+        "Looking only at the hit rate."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2502.03771",
+        "https://openreview.net/pdf?id=ivwM8NwM4Z",
+        "https://arxiv.org/abs/2411.05276",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/semantic-caching"
+      ],
+      "reported": []
+    },
+    {
+      "id": "layers-without-errors",
+      "tier": "must",
+      "question": "How do you use caching in a RAG system with a strict time limit, without giving wrong or old answers?",
+      "tests": "Layers, honest keys, index version, personal data, invalidation, high limit only for public content.",
+      "answer": "**I cache in layers, and each layer has a key that contains everything the result depends on. If something in the key changes, the old entry is simply not found any more. The answer itself is the last and most dangerous layer.**\n\n| Layer | Key | Risk |\n|---|---|---|\n| Vector of the question | Cleaned question + embedding model | None |\n| Search result | Question + filters + rights + version of the index | Old results |\n| Beginning of the prompt | The text itself | None |\n| Finished answer | Question + language + group of users + versions of the texts used + prompt version + model | Old or foreign answers |\n\n**The trick is the version.** If a text changes, its version changes. So all answers that used it are no longer found. I do not have to search for them.\n\n**What it brings, for a limit of 1.5 seconds:** embedding (20 ms), search and reranking (180 ms), first word (450 ms) and writing (700 ms) become 10 ms for a hit. But a cache helps the *average*. The slowest 1% are the questions that are *not* in the cache. So the normal way must also stay under the limit. This is often forgotten.\n\n**What I never store as an answer:** account data, prices for a single customer, \"today\", \"my\", and answers of the kind \"I did not find anything\". The last one could be right in five minutes.\n\n**Similar questions** are only allowed for public content, with a second check.\n\n**If a source changes:**\n1. New version in the index.\n2. Message: these answers used text 812.\n3. Remove them. As a safety net, every answer ends after 24 hours.\n\n**Test:** change a text, ask at once. The old answer must not appear. This test runs with every release.",
+      "followUps": [
+        "What do you do if the cache itself is down?",
+        "How do you warm up the cache after a new index?",
+        "Why does the cache not help the slowest 1%?"
+      ],
+      "mistakes": [
+        "The key is only the question.",
+        "Caching answers with personal data.",
+        "Hoping that the cache keeps the time limit."
+      ],
+      "sources": [
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://prachub.com/interview-questions/design-a-low-latency-rag-system",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/rerankers",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/semantic-caching"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-low-latency-rag-system"
+        }
+      ]
+    },
+    {
+      "id": "when-not",
+      "tier": "must",
+      "question": "When would you not use a semantic cache?",
+      "tests": "Repetition, personal, time, conversation, creative, risk, cheap calls.",
+      "answer": "**If questions hardly repeat, if the right answer depends on the person or the moment, or if one wrong answer costs more than thousands of calls. Then I leave it out.**\n\n| Situation | Why not |\n|---|---|\n| \"Where is *my* parcel?\" | Same words, other answer for each person |\n| \"What is the weather?\" | Correct for ten minutes |\n| \"And on Sunday?\" | Only makes sense with the conversation |\n| Code, long texts, analyses | Almost never repeated |\n| Creative texts | Everybody would get the same poem |\n| Medicine, law, money | One mix-up is too expensive |\n| Tools that *do* something | The action would not happen |\n\n**The last row is dangerous.** \"Cancel my order\" from the cache answers, \"Your order is cancelled\", and nothing was cancelled. So I only store pure information.\n\n**How I check before building it:**\n1. One week of logs. Group similar questions. What share repeats within 24 hours?\n2. How many of these are general, and not personal?\n3. What does one call cost, and how long do users wait?\n\nAn example: 100,000 calls per month, half a cent each = 500 dollars. If 15% are found, I save 75 dollars. The engineer who looks after it costs more. But if users wait 4 seconds, and 40% repeat, the *time* can be the reason, not the money.\n\n**What I would try first:**\n- an exact cache: no wrong answers, one afternoon of work,\n- a prompt cache: only switch it on,\n- a page with the 50 most frequent questions, written by people,\n- a smaller model for simple questions.\n\n**A middle way:** the cache does not answer, it *suggests*: \"Did you mean: How do I track a parcel?\" The user decides. Then a mix-up is not a mistake any more.",
+      "followUps": [
+        "How do you recognise personal questions automatically?",
+        "What share of repeated questions would convince you?",
+        "How do you handle follow-up questions?"
+      ],
+      "mistakes": [
+        "Caching everything.",
+        "Ignoring actions.",
+        "Not calculating the saving first."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2502.03771",
+        "https://openreview.net/pdf?id=ivwM8NwM4Z",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/query-transformation",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/semantic-caching"
+      ],
+      "reported": []
+    },
+    {
+      "id": "code-semantic-cache",
+      "tier": "often",
+      "question": "Implement a semantic cache. Think about different customers, changed documents and old entries, not only about the similarity.",
+      "tests": "Area per customer, versions, end time, second check, testable clock.",
+      "answer": "**The cache needs more than a similarity: a separate area per customer, the versions of the sources, an end time and a second check. All of these are passed in, so that I can test them without a model.**\n\n```python\nimport math, time\n\nclass SemanticCache:\n    def __init__(self, embed, fits, limit=0.75, seconds=3600, clock=time.time):\n        # embed(text) -> vector of length 1; fits(new question, old question, answer) -> True or False\n        self.embed, self.fits, self.limit, self.seconds, self.clock = embed, fits, limit, seconds, clock\n        self.areas, self.versions = {}, {}                              # one list of entries per customer; source -> version\n\n    def changed(self, source):\n        self.versions[source] = self.versions.get(source, 0) + 1\n\n    def put(self, area, question, answer, sources=()):\n        used = {s: self.versions.get(s, 0) for s in sources}\n        self.areas.setdefault(area, []).append((self.embed(question), question, answer, used, self.clock() + self.seconds))\n\n    def get(self, area, question):\n        vector, now, best = self.embed(question), self.clock(), None\n        fresh = [e for e in self.areas.get(area, []) if e[4] > now and all(self.versions.get(s, 0) == v for s, v in e[3].items())]\n        self.areas[area] = fresh                                        # old entries disappear here\n        for v, old, answer, _, _ in fresh:\n            score = sum(x * y for x, y in zip(v, vector))\n            if score >= self.limit and (best is None or score > best[0]):\n                best = (score, old, answer)\n        if best and self.fits(question, best[1], best[2]):              # the most similar question must also really fit\n            return best[2]\n        return None\n\nWORDS = [\"parcel\", \"germany\", \"to\", \"from\", \"long\", \"cost\"]\ndef embed(text):\n    v = [float(w in text.lower().split()) for w in WORDS]\n    n = math.sqrt(sum(x * x for x in v)) or 1.0\n    return [x / n for x in v]\ndef fits(new, old, answer): return (\"from\" in new.split()) == (\"from\" in old.split())\n\nnow = [0.0]\ncache = SemanticCache(embed, fits, limit=0.7, seconds=100, clock=lambda: now[0])\ncache.put(\"shop A\", \"how long to germany\", \"2 to 3 days\", sources=[\"times.pdf\"])\nprint(cache.get(\"shop A\", \"parcel to germany how long please\"))  # 2 to 3 days\nprint(cache.get(\"shop A\", \"how long from germany to us\"))  # None\nprint(cache.get(\"shop B\", \"how long to germany\"))  # None\ncache.changed(\"times.pdf\")\nprint(cache.get(\"shop A\", \"how long to germany\"))  # None\ncache.put(\"shop A\", \"how long to germany\", \"4 days\", sources=[\"times.pdf\"]); now[0] = 101.0\nprint(cache.get(\"shop A\", \"how long to germany\"))  # None\n```\n\n**What the five lines show:** another way to ask is found. \"From\" instead of \"to\" is stopped by the check. Another customer finds nothing. A changed source removes the answer. After the end time, it is gone, too.\n\n**What I point out:**\n- **The limit only preselects.** The decision is made by `fits`. In real use, this is a small model.\n- **The area is a separate list,** not a filter after the search. So nobody can forget it.\n- **Versions instead of deleting:** I do not need to know which answers used a source.\n- **`clock` is passed in.** So the test does not have to wait for an hour.\n\n**What is missing for real use:** a vector index instead of the loop, a maximum size (remove what was not used for the longest time), protection against many equal requests at the same time, and a record of every hit, so that people can check a sample.\n\n**One more idea:** if the best entry does not fit, look at the second and third one. This costs little and finds a few more.",
+      "followUps": [
+        "How would you limit the size?",
+        "What do you change for a million entries?",
+        "How do you test `fits`?"
+      ],
+      "mistakes": [
+        "Only a similarity and a limit.",
+        "One common list for all customers.",
+        "No way to remove old answers."
+      ],
+      "sources": [
+        "https://openreview.net/pdf?id=ivwM8NwM4Z",
+        "https://arxiv.org/abs/2502.03771",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/semantic-caching"
+      ],
+      "reported": []
+    },
+    {
+      "id": "stampede",
+      "tier": "often",
+      "question": "The most popular entry of your cache expires, and a thousand requests arrive in the same second. What happens, and how do you prevent it?",
+      "tests": "Stampede, one calculates, others wait or get the old one, random end times, failure.",
+      "answer": "**All thousand find nothing and call the slow and expensive model at the same time. This is called a cache stampede. The remedy: only one request calculates, and the others wait for its result or get the old answer for a short time.**\n\n**Why it is especially bad with LLMs:** a database query takes 20 ms, an answer of a model 5 seconds. So for five seconds, *every* new request also finds nothing. At 1,000 per second, this is 5,000 paid calls instead of one, and the limit of the provider is reached.\n\n**Four measures:**\n\n| Measure | How it works |\n|---|---|\n| One for all | The first request leaves a mark \"I am working on it\". The others wait for the same result |\n| Old answer first | Two times: after 1 hour \"please renew\", after 2 hours \"invalid\". In between, users get the old one, and one request renews it in the background |\n| Random end | 60 minutes plus or minus 10%. So not all entries end together |\n| Renew early | Popular entries are renewed before they end |\n\n**My standard is the second one with the first one.** Nobody waits, and only one call is made.\n\n**The mark must have an end time.** If the server that calculates crashes, everybody else would wait forever. So: after 15 seconds, another one may try. And it may only remove *its own* mark, not that of the next one.\n\n**If the calculation fails:** store the failure for some seconds. Otherwise, the next thousand try immediately again. Then show the old answer, if the rule allows it.\n\n**With several servers:** \"one for all\" on each server is already good: 20 calls instead of 1,000. For exactly one, a common mark in Redis is needed.\n\n**With a semantic cache,** there is an additional problem: a thousand *slightly different* versions of the same question. The mark must therefore be on the group of similar questions, not on the text. In practice, I put the mark on the nearest stored question.\n\n**When is the old answer not allowed?** If the source was changed on purpose, for example a wrong price. Then waiting is better than wrong.",
+      "followUps": [
+        "How do you test this before it happens?",
+        "What do you do for an entry that nobody has asked before?",
+        "How long may an old answer be shown?"
+      ],
+      "mistakes": [
+        "Only a longer end time.",
+        "A mark without an end.",
+        "Forgetting the case that the calculation fails."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/prevent-a-cache-stampede-on-a-hot-key",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/semantic-caching"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/prevent-a-cache-stampede-on-a-hot-key"
+        }
+      ]
+    },
+    {
+      "id": "stale-status",
+      "tier": "often",
+      "question": "A list shows a stored status of a patient's insurance, but it is out of date. How do you find the cause, and how do you repair it for good?",
+      "tests": "One source of truth, compare, all write paths, time shown, rebuild, tests.",
+      "answer": "**The status is stored twice: in the history of checks, and as a copy in the list. Copies drift apart. First I find out which writing path forgets the copy. Then I decide whether the copy is needed at all.**\n\n**1. Understand one case.** Patient 4711: the list says \"active\". The newest check from yesterday says \"ended\". When was the copy written? Yesterday's check exists, but the copy is from last week. So the check was stored, and the copy was not updated.\n\n**2. How many cases?** A query compares the copy with the newest check for all patients. If it is 0.1%, it is probably a crash between two steps. If it is 30%, a whole path is missing, for example the nightly import or a correction by hand.\n\n**3. Typical causes:**\n\n| Cause | Sign |\n|---|---|\n| One writing path does not update the copy | All cases come from one source |\n| Two steps without a common transaction | Few, scattered cases |\n| Results arrive in the wrong order | The copy is *older* than expected, but was written later |\n| Somebody stores the copy again after it was deleted | Appears again after the repair |\n\n**4. Repair at once:** calculate the copy again for all cases. And show in the list: \"checked on 12 May\". An old value with a date is information. An old value without a date is a mistake.\n\n**5. Repair for good,** in this order:\n1. *No copy:* read the newest check directly. With the right index, this is fast enough for most lists.\n2. *If a copy is needed:* only one single place in the program may write it, in the same transaction as the check.\n3. *Order:* only overwrite if the new check is really newer.\n\n**6. So that it does not come back:** a comparison every night, with an alarm if there are more than 10 differences. And a test for each writing path.\n\n**What does this have to do with AI?** A semantic cache is exactly such a copy: an answer, calculated from documents that change later. The same three rules help: know the source, show the date, compare regularly.",
+      "followUps": [
+        "Would you choose correctness or speed here?",
+        "How do you repair the past without stopping the system?",
+        "What if the external insurance service itself is wrong?"
+      ],
+      "mistakes": [
+        "Only shortening the lifetime of the copy.",
+        "Correcting the cases by hand and stopping there.",
+        "Not looking for all writing paths."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/debug-a-stale-insurance-eligibility-status",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/semantic-caching"
+      ],
+      "reported": [
+        {
+          "company": "Headway",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-a-stale-insurance-eligibility-status"
+        }
+      ]
+    },
+    {
+      "id": "extend-with-tests",
+      "tier": "often",
+      "question": "A service already has a cache for one address. Extend it to a second one, and prove with tests that it is correct. Which tests do you write?",
+      "tests": "Reuse the existing pattern, key, count calls, separation, failure, invalidation, same time.",
+      "answer": "**I use the existing cache in the existing way, and do not build a second one. Then I write tests that count how often the slow source is really called. A test that only compares the answer cannot see whether the cache works at all.**\n\n**1. Before writing:** how does the first address use it? How is the key built? Where are entries deleted? I keep names, end time and error handling the same.\n\n**2. The key.** Everything that changes the answer: address, customer, user group, filters, *sorting*, page, language. A forgotten parameter is the most frequent mistake, and it only appears with two different users.\n\n**3. The tests:**\n\n| Test | Expected |\n|---|---|\n| Same request twice | Source called **once**, both answers equal |\n| Other customer, same request | Called twice, other answer |\n| Other order of the parameters | Called once |\n| After a change of the data | New answer, called again |\n| End time | It is really passed on: 300 seconds |\n| Source throws an error | Error is *not* stored, next request tries again |\n| Empty result | Stored on purpose, or not. But decided |\n| Cache not reachable | Answer comes from the source, only slower |\n| Ten requests at the same time | Called once, if this was promised |\n\n**4. The two most important ones** are the second and the fourth. A slow system is annoying. Data of another customer is a serious incident.\n\n**5. Does the test find mistakes?** I break the code on purpose: remove the customer from the key. If no test turns red, my tests are worthless.\n\n**6. Clock and source are replaced** by simple objects in the test. No waiting, no real server.\n\n**For a semantic cache,** two more tests: a list of pairs that must *never* be mixed up (\"open\" and \"close\", \"2 kg\" and \"20 kg\"), and a list that should be found. The first list may not have a single mistake. The second one is a percentage.\n\n**And in operation:** share of hits, age of the answers, and once a day 100 random hits compared with a fresh answer.",
+      "followUps": [
+        "How do you test ten requests at the same time reliably?",
+        "Would you store empty results?",
+        "What changes if the answer contains personal data?"
+      ],
+      "mistakes": [
+        "Only testing the answer, not the number of calls.",
+        "Forgetting a parameter in the key.",
+        "Storing errors."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/extend-an-existing-endpoint-cache-and-prove-it-with-tests",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/semantic-caching"
+      ],
+      "reported": [
+        {
+          "company": "Pinterest",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/extend-an-existing-endpoint-cache-and-prove-it-with-tests"
+        }
+      ]
+    },
+    {
+      "id": "prove-the-saving",
+      "tier": "often",
+      "question": "Your semantic cache reports a hit rate of 35%. Your manager is happy. What do you ask, and how do you measure the real benefit?",
+      "tests": "Hits vs right hits, sample, saving minus costs, control group, repeated questions, time.",
+      "answer": "**I ask: \"How many of these 35% were right?\" A cache can reach any hit rate, simply by lowering the limit. The useful number is: right hits, minus the damage of the wrong ones, minus the costs of the cache.**\n\n**1. Are the hits right?** Every day, 200 random hits: the question also gets a fresh answer from the model. A person or a stronger model compares them. With 200 cases and 4 mistakes, the real error rate lies between about 1% and 5%. So I collect over a week before I judge.\n\n**2. The calculation,** for 100,000 questions per day:\n\n| | |\n|---|---|\n| Hits | 35,000 |\n| Saved: 35,000 × 0.4 cents | +140 dollars |\n| Embedding and check for all: 100,000 × 0.01 cents | −10 dollars |\n| Wrong answers: 3% of the hits | 1,050 |\n| If each tenth one causes a support call of 4 dollars | **−420 dollars** |\n\n**The cache loses money,** although the hit rate looks wonderful. With an error rate of 0.3%, it earns about 90 dollars per day.\n\n**3. Compared with what?** An exact cache may already reach 20% of the 35%, without any wrong answers. Then the semantic part only brings 15 points, but all of the risk.\n\n**4. Does it help the users?** An experiment: half of the users with the cache, half without. I look at: time to the answer, question asked again, thumbs down, contact with a person. A cached answer that is almost right leads to a second question. In the statistics, this even looks like more traffic *and* more hits.\n\n**5. Where do the hits come from?** Often, ten questions make up half of all hits. Then ten good, hand-written answers are better than any cache.\n\n**6. The time:** hits are fast, but all misses became slower by embedding and check, perhaps 40 ms.\n\n**What I report:** \"The cache answers 35% of the questions. 99.2% of these answers are right. It saves 100 dollars per day, and the average waiting time fell from 4 to 2.8 seconds.\" All four numbers together.",
+      "followUps": [
+        "How large must the sample be?",
+        "What do you do if the error rate suddenly rises?",
+        "How would you put a price on a wrong answer?"
+      ],
+      "mistakes": [
+        "Believing the hit rate.",
+        "Forgetting the costs for the misses.",
+        "No comparison with an exact cache."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2502.03771",
+        "https://openreview.net/pdf?id=ivwM8NwM4Z",
+        "https://prachub.com/interview-questions/measuring-answer-quality-latency-and-cost-for-a-rag-based-llm-product",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/semantic-caching"
+      ],
+      "reported": []
+    },
+    {
+      "id": "shared-proxy",
+      "tier": "senior",
+      "question": "Many teams call paid interfaces, among them LLMs. Design a shared proxy that lowers the costs without changing what the callers get back.",
+      "tests": "Measure first, exact cache, joining equal calls, batching, budgets, writes, failure, gradual start.",
+      "answer": "**The proxy may only use savings that cannot change the answer: the same request is not paid twice. Everything that could change the answer, such as similar questions or smaller models, is a separate offer that a team switches on itself.**\n\n**1. Measure before saving.** The first version only passes everything through and writes down: team, address, price, was it the same as before? After two weeks, we know that, for example, 5 of 80 addresses cause 90% of the costs, and that 22% of the calls are exact repeats.\n\n**2. The savings, sorted by risk:**\n\n| Measure | Safe if |\n|---|---|\n| Joining equal calls that run at the same time | Always, for reading |\n| Exact cache | The address allows it, with an end time |\n| Collecting several calls into one | The provider offers it, and waiting 50 ms is acceptable |\n| Budget and warning per team | Always |\n| Cheaper model, similar questions | Only if the team agrees and has tested it |\n\n**3. The key** contains the *caller's identity*, unless the owner of the address has declared the content as common for all. The default is separated. So the worst case is a smaller saving, not a data leak.\n\n**4. Writing calls** are never stored and never repeated blindly. If the connection breaks after sending, nobody knows whether the order was placed. So the caller gives a unique number, and the provider or the proxy recognises the repetition.\n\n**5. The proxy must not become the new single point of failure:** several instances, no state inside. If the cache is down, it passes everything through. If the proxy itself is down, the client library calls the provider directly, with a limit. The additional time must stay below 5 ms.\n\n**6. Special points with LLMs:** answers arrive as a stream, so the proxy passes on each piece and stores the whole at the end. With a temperature above zero, two calls *should* give different answers. Then I do not store, unless the team wants it.\n\n**7. The start:** one team, one address. First only compare: what *would* the cache have answered, and is it the same as the fresh answer? Then switch on for 5%.\n\n**8. The success** is shown per team: \"Saved this month: 1,900 dollars. Your most expensive repeat: the same summary, 12,000 times.\" This report often saves more than the cache, because teams repair their programs.",
+      "followUps": [
+        "What do you do if the terms of a provider forbid storing?",
+        "How do you divide the costs of a stored answer among teams?",
+        "When would you use a library instead of a proxy?"
+      ],
+      "mistakes": [
+        "Storing everything by default.",
+        "Repeating writing calls.",
+        "Forgetting that the proxy costs money and time itself."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-shared-proxy-layer-that-cuts-microservices-api-call-costs",
+        "https://openreview.net/pdf?id=ivwM8NwM4Z",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/semantic-caching"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-shared-proxy-layer-that-cuts-microservices-api-call-costs"
+        }
+      ]
+    },
+    {
+      "id": "cache-incident",
+      "tier": "senior",
+      "question": "You are called at night: answers take five times as long, and the share of cache hits has fallen from 60% to 5%. What do you do?",
+      "tests": "Protect the backend first, timeline, hypotheses, checks, recovery slowly, prevention.",
+      "answer": "**First I protect what is behind the cache, then I search for the cause. If 60% of the traffic suddenly goes to the model or the database, they will fail next, and then nothing works any more.**\n\n**1. The first five minutes:**\n- Is it one region or everything? Since when exactly?\n- What changed at this time: release, setting, new index, new server?\n- Is the source behind it still alive? If it is near its limit: limit the traffic, show old answers, switch off unimportant functions.\n\nIf a release fits the time, I go back at once. The analysis can wait until morning.\n\n**2. The hypotheses, and how I tell them apart:**\n\n| Hypothesis | Sign |\n|---|---|\n| The key has changed (new version, new prompt, new field) | Cache is healthy, but *all* old entries are never found |\n| The cache was emptied or restarted | Number of entries near zero, memory low |\n| Too small, throws entries out | Many removals, memory full |\n| End time set wrong | Entries are very young |\n| All entries ended together | Exactly one hour after a restart |\n| Cache is slow or unreachable | Timeouts, many open connections |\n| Other traffic, for example a robot | More *different* questions than usual |\n\n**For an LLM cache, the first row is the most frequent one.** Somebody has changed a comma in the prompt, or the embedding model has a new version. Then old and new vectors do not fit together, and the similarity of *everything* falls.\n\n**3. Check with one example:** I take a frequent question. Which key does the program build now? Which one is stored? Mostly, I see the difference immediately.\n\n**4. Coming back slowly.** An empty cache cannot carry the full load. So: fill the 1,000 most frequent questions in advance, let the traffic rise in steps, and let only one request calculate per question.\n\n**5. Afterwards:**\n- a warning for the *share of hits*, not only for errors. It fell 20 minutes before the users noticed,\n- versions of prompt and model are changed step by step, with old and new cache side by side,\n- a test once a quarter: what happens if the cache is empty?\n- a report without blame.\n\n**The most important insight:** if the system cannot survive without its cache, the cache is not an improvement any more. It is a part that must be as reliable as the database.",
+      "followUps": [
+        "How long would you search before you go back to the old version?",
+        "How do you prevent the cache from carrying more load than the source ever could?",
+        "What do you write to the users during the incident?"
+      ],
+      "mistakes": [
+        "Restarting the cache at once, so that it is completely empty.",
+        "Searching for the cause before protecting the source.",
+        "Only watching errors and not the share of hits."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/debug-a-cache-incident-end-to-end",
+        "https://prachub.com/interview-questions/prevent-a-cache-stampede-on-a-hot-key",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/semantic-caching"
+      ],
+      "reported": [
+        {
+          "company": "DoorDash",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/debug-a-cache-incident-end-to-end"
+        }
+      ]
+    },
+    {
+      "id": "llm-gateway",
+      "tier": "senior",
+      "question": "Design an LLM gateway for a company: several providers, failover, caching, budgets and limits. Where does the semantic cache belong, and who may use it?",
+      "tests": "One interface, order of checks, cache opt-in, failover differences, budgets, logs, privacy.",
+      "answer": "**All applications call one address. The gateway checks rights and budget, looks into the caches, chooses the provider, and writes down what happened. The semantic cache sits there as an option: switched off by default, and switched on per application after a test.**\n\n**1. The way of a request:**\n\n| Step | Time |\n|---|---|\n| Who is it, may they, is there budget left? | 2 ms |\n| Remove or mask personal data, if required | 5 ms |\n| Exact cache | 1 ms |\n| Semantic cache, only if switched on | 20 ms |\n| Choose provider and model | 1 ms |\n| Call, pass on the stream | Seconds |\n| Count tokens, write the log, store | Afterwards |\n\n**2. Why is the semantic cache off by default?** Because the gateway does not know what the answer is used for. A help page can live with one mix-up in 500. A program that turns questions into database queries cannot. So each application brings its own test list, sets its limit, and sees its own error rate. The entries of two applications are never mixed.\n\n**3. Failover:** if provider A does not answer in time, B takes over. But models are not equal. So for each application, there is a tested pair: \"for this one, B is good enough\". Limits: at most one change per request, and not in the middle of an answer that is already visible. If A has many errors, it is left out completely for 30 seconds.\n\n**4. Budgets:** per team, in money, per day. At 80% a warning, at 100% a smaller model or a stop, as the team has decided. I *reserve* the highest possible price before the call and correct it afterwards. Otherwise, a thousand parallel requests jump over the limit.\n\n**5. Fairness:** one team with a nightly mass job must not use up the limit of the provider for all others. So: separate lanes, and people waiting in front of a screen come before mass jobs.\n\n**6. The log** contains versions, tokens, price, time, cache hit with similarity. The texts themselves only if the application allows it, and only for a short time.\n\n**7. The gateway itself** must be boring: several instances, no complicated logic, own limit for each step. If the cache or the log fails, the request still goes through. Only the rights check may stop it.\n\n**First version:** one provider, exact cache, budgets, log. This already answers the question that everybody asks: \"Who uses how much?\" Failover comes second. The semantic cache comes last.",
+      "followUps": [
+        "How do you test the failover without a real failure?",
+        "What do you do if two providers count tokens differently?",
+        "How do you prevent teams from going around the gateway?"
+      ],
+      "mistakes": [
+        "A common semantic cache for all applications.",
+        "Failover to an untested model.",
+        "Storing all texts forever."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://prachub.com/interview-questions/implement-resilient-llm-provider-pool",
+        "https://arxiv.org/abs/2502.03771",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/semantic-caching"
+      ],
+      "reported": [
+        {
+          "company": "Perplexity",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Palantir",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    }
+  ]
+}

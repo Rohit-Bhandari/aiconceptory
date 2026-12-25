@@ -239,8 +239,8 @@ export const curriculum: Tab[] = [
         ['graphrag', 'GraphRAG and knowledge graphs', 'a', 'Explain when graph-based retrieval beats vector search.', ['Entity and relation extraction', 'Graph traversal for retrieval', 'Summaries over graph communities', 'Cost and when graphs are worth it'], 23],
         ['multimodal-rag', 'Multimodal RAG', '', 'Retrieve over images, tables and slides, not just text.', ['Images and tables as sources', 'ColPali-style page retrieval', 'Captioning vs native multimodal embeddings', 'Evaluation challenges'], 22],
         ['agentic-rag', 'Agentic RAG', 'a', 'Let the system retrieve iteratively and correct itself.', ['Iterative retrieval', 'Self-reflective and corrective RAG', 'Tool-based retrieval', 'Cost and control trade-offs'], 24],
-        ['long-context-vs-rag', 'Long context vs RAG', 'h', 'Decide when to stuff the context window and when to retrieve.', ['What long context gives you', 'Cost and latency comparison', 'Accuracy at long lengths', 'A decision guide']],
-        ['semantic-caching', 'Semantic caching', '', 'Cache answers to similar questions to cut cost and latency.', ['Exact vs semantic cache', 'Similarity thresholds', 'Staleness and safety', 'Measuring the saving']],
+        ['long-context-vs-rag', 'Long context vs RAG', 'h', 'Decide when to stuff the context window and when to retrieve.', ['What long context gives you', 'Cost and latency comparison', 'Accuracy at long lengths', 'A decision guide'], 23],
+        ['semantic-caching', 'Semantic caching', '', 'Cache answers to similar questions to cut cost and latency.', ['Exact vs semantic cache', 'Similarity thresholds', 'Staleness and safety', 'Measuring the saving'], 22],
       ]),
       mod(14, 'enterprise-rag', 'Enterprise RAG in production', true, 'advanced', [
         ['access-control', 'Access control in retrieval', 'h', 'Make retrieval respect document permissions.', ['Why retrieval leaks data by default', 'ACL-aware filtering', 'Pre-filter vs post-filter', 'Testing for leaks']],

@@ -3,10 +3,162 @@ title: "Long context vs RAG"
 description: "Decide when to stuff the context window and when to retrieve."
 id: "13-long-context-vs-rag"
 number: "13.7"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 15
+minutes: 23
 difficulty: intermediate
 topics: ["What long context gives you","Cost and latency comparison","Accuracy at long lengths","A decision guide"]
 ---
+
+"The new model reads a million tokens. Why do we still need RAG? Put everything in, and switch off the search." You will hear this sentence in many meetings. It is not stupid. A million tokens are about 2,000 pages. The handbook of most teams fits in easily. No cutting, no index, no search that misses the right passage.
+
+Cursor asks applicants exactly this: long contexts get cheaper all the time, so why not send the whole code repository with every request? Moonshot AI wants to know when a window of one million tokens is the right tool. Harvey lets you design a system for the memos of a large law firm. By the end of this lesson you will be able to:
+
+- name the questions for which the full text is really better,
+- calculate the price of both ways, with and without a cache,
+- test at which length your model starts to make mistakes,
+- choose, or combine both.
+
+## What long context gives you
+
+A search has one basic problem: it only finds what is **similar to the question**. Sometimes, the needed passage is not similar.
+
+We made a festival programme with 150 concerts. The text about a band says, "It belongs to ticket group Moon." Somewhere else in the programme stands, "A ticket of group Moon costs 28 euros." Now somebody asks, "What does a ticket for the concert of Silver Bears cost?"
+
+| 150 concerts | One concert | A reference | Everything |
+|---|---|---|---|
+| Search, 5 texts | 100% | **0%** | 10% |
+| Full text | 100% | **100%** | 10% |
+
+- **One concert:** "At what time do Silver Bears play?" Both ways are perfect.
+- **A reference:** the ticket price. The search finds the band, but does not know that it also needs group *Moon*. The full text wins clearly.
+- **Everything:** "How many bands come from Norway?" Both fail. More about this below.
+
+**References** are everywhere: definitions in contracts, "see section 4", exceptions at the end. There is a second kind of question that no search can answer: what is **missing**?
+
+<VideoEmbed id="UabBYexBD4k" title="A search cannot find what is not there" credit="IBM Technology" start={387} end={450} />
+
+**But wait before you switch off the search.** We tried a simple repair: *before* building the index, a small program wrote the price of the ticket group into the text of each concert.
+
+| 150 concerts, references | Right | Tokens per question |
+|---|---|---|
+| Search | 0% | 376 |
+| Full text | 100% | **9,671** |
+| Search, with prepared texts | **100%** | 525 |
+
+The same quality, for one eighteenth of the text. So if the search fails, first ask, "Can I prepare the texts better?" Only then ask, "Do I need the full text?"
+
+## Cost and latency comparison
+
+With the full text, the model reads *everything* again for *every* question. A handbook with 300 pages has about 150,000 tokens. The search sends about 3,000.
+
+**The first way out is a cache.** The model reads the text once, and its internal state is kept. For each question, only the question is new. With an API, this is [prompt caching](/learn/llms/prompting-context/long-context-caching). The same idea, with all documents loaded in advance, is also called **CAG** (*cache-augmented generation*):
+
+<VideoEmbed id="HdafI0t3sEY" title="Read once, answer many times" credit="IBM Technology" start={347} end={413} />
+
+On our computer, reading 9,671 tokens took 4.3 seconds. With the kept state, this is needed once, and not for each question. The answers stayed the same.
+
+**But the cache does not live forever.** Often, it is deleted after 5 minutes without use. Then somebody pays for a new reading. So the price depends on how often questions arrive. **Try it:**
+
+<ContextOrSearch />
+
+For 300 pages, one question costs (only the input):
+
+| Questions per hour | Everything | Kept in the cache | Search |
+|---|---|---|---|
+| 1 | 30 cents | **35 cents** | 0.6 cents |
+| 10 | 30 cents | 18 cents | 0.6 cents |
+| 60 | 30 cents | 3.3 cents | 0.6 cents |
+
+**Three things to remember:**
+
+1. With few questions, the cache is *more expensive* than no cache. It pays off from about 3 questions per hour.
+2. Even with a warm cache, the search is about five times cheaper here.
+3. **For short texts, it is the other way round.** Three pages do not need a search. Simply send them.
+
+And always look at the amount in money, not only at the factor. Five times cheaper can mean 3 dollars per day. For this, nobody should operate a database.
+
+**The waiting time** follows the same pattern: a long text must be read before the first word appears. With a cold cache, this can take many seconds.
+
+## Accuracy at long lengths
+
+"It fits into the window" does not mean "the model can use all of it". Look at the same questions with three sizes of the programme. The model always gets the **full text**:
+
+| Concerts (tokens) | One concert | A reference | Everything |
+|---|---|---|---|
+| 10 (864) | 100% | 100% | **100%** |
+| 50 (3,352) | 100% | 90% | **0%** |
+| 150 (9,671) | 100% | 100% | **10%** |
+
+**This is the most important table of this lesson.** With 10 concerts, the model can count and compare without a mistake. With 50, it fails completely. The window of this model has room for 256,000 tokens. We used 3,352.
+
+How does it fail? For "How many bands come from Norway?", it began a list, wrote "Silver Wolves" four times, and never came to an end. (Our model is small. Large ones manage much more. But they, too, have a length at which this begins.)
+
+**So the kind of question decides, not only the length:**
+
+- *Find one passage:* works even in very long texts. The famous "needle in a haystack" test only checks this.
+- *Connect two passages:* works longer than most people think.
+- *Use everything* (count, compare, summarise): fails first.
+
+For the last kind, neither the search nor the full text is right. A small program read the programme into a table, and counted in 30 milliseconds. Without mistakes.
+
+**There is also a danger in the middle.** Similar but wrong texts distract the model: an old price list, two functions with the same name. The search removes most of them:
+
+<VideoEmbed id="UabBYexBD4k" title="Less noise with the search" credit="IBM Technology" start={525} end={582} />
+
+What do studies with large models say? In a comparison from 2024, the full text was, on average, a little better than the search, if one could pay for it. A newer one agrees for questions about Wikipedia, but found advantages for the search in conversations. Another one with 20 models shows: more found texts help at first. Then the answers of most models get worse again.
+
+## A decision guide
+
+| Your situation | Choose |
+|---|---|
+| Up to about 10 pages | Send everything |
+| One document, many questions in a row | Everything, with a cache |
+| Contract, "what is missing?", contradictions | The whole document |
+| Large or growing collection | Search |
+| Changes every hour | Search |
+| Not everybody may see everything | Search, with a filter by rights |
+| Count, add up, list all | A program or a database |
+
+**In most real systems, the answer is "both".** Three ways to combine them:
+
+1. **Find small, read large.** Search with small pieces, but give the model the whole section or document around them. This is easy, and it helps often.
+2. **First the search, then the full text.** The model may say, "This is not enough." Only then does it get everything. In our test with 50 concerts, it noticed this for all 10 questions with a reference:
+
+| 50 concerts | A reference | Tokens on average |
+|---|---|---|
+| Search | 20% | 367 |
+| Full text | 90% | 3,352 |
+| First search, then full text | **90%** | 1,823 |
+
+(For questions about everything, it noticed only 3 of 10. So this check needs a test, too.)
+
+3. **Search once per conversation.** The first question chooses five documents. They stay in the cache for all following questions.
+
+**And the most useful step of all:** collect 100 real questions, and sort them by kind. If 90 of them are of the kind "one passage", the discussion is over quickly.
+
+## Notebook
+
+With a free GPU in Colab, it takes about 20 minutes, including the downloads:
+
+- Make a festival programme that no model knows by heart.
+- Read a long text once, keep the state, and answer many questions.
+- Compare search and full text for four kinds of questions and three sizes.
+- Repair the index, and see how the simple search catches up.
+- Calculate from when on a cache pays off.
+
+<OpenInColab notebook="notebooks/advanced-retrieval/long-context-vs-rag.ipynb" />
+
+### Common mistakes
+
+- **Believing the size of the window.** Test at the length and with the kind of question that you need.
+- **Only testing "find one sentence".** This is the easiest task of all.
+- **Blaming the search too early.** Often, better prepared texts are enough.
+- **Forgetting that the cache gets cold.** At night, each question pays the full price, and more.
+- **Letting the model count.** Give this work to a program.
+- **Putting secret texts into a common context,** with the request not to talk about them.
+
+## Interview questions
+
+<InterviewQA lesson="13-long-context-vs-rag" />

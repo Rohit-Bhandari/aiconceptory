@@ -3,10 +3,169 @@ title: "Semantic caching"
 description: "Cache answers to similar questions to cut cost and latency."
 id: "13-semantic-caching"
 number: "13.8"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 22
 difficulty: intermediate
 topics: ["Exact vs semantic cache","Similarity thresholds","Staleness and safety","Measuring the saving"]
 ---
+
+A parcel service has an assistant. Every day, thousands of people ask, "How long does a parcel to Germany take?" The answer is always the same. So the team stores it, and also uses it for *similar* questions. The bill falls, and the answers come at once. Then a customer in Berlin asks, "How long does a parcel **from** Germany take?" The cache finds this question almost identical, and gives the wrong answer. Quickly, cheaply, and with full confidence.
+
+OpenAI asks how you use caching without giving wrong answers. Microsoft wants a shared layer that lowers the costs of paid calls, without changing what comes back. DoorDash asks what you do if the cache suddenly fails. By the end of this lesson you will be able to:
+
+- explain the difference between an exact, a semantic and a prompt cache,
+- find out which limit for the similarity is good, and why often none is,
+- protect a cache against old answers and foreign data,
+- calculate whether a cache really saves money.
+
+## Exact vs semantic cache
+
+A **cache** is a memory for results that were already calculated. For language models, there are three kinds, and many people mix them up:
+
+| | Stores | Finds |
+|---|---|---|
+| Exact cache | The answer | The same text |
+| **Semantic cache** | The answer | Text with a similar *meaning* |
+| [Prompt cache](/learn/llms/prompting-context/long-context-caching) | The state of the model | The same *beginning* |
+
+With the first two, the model does not run at all. With a prompt cache, it still writes a new answer. It only starts faster.
+
+**The exact cache is simple and safe.** But people rarely use the same words. In 1,000 real pairs of questions with the same meaning, it found only **1.3%**, even after we had removed signs and capital letters.
+
+**The semantic cache** makes a vector for each question, and looks for the most similar stored one. You know this from [vector search](/learn/rag/rag-foundations/vector-search). If the similarity is above a limit, the customer gets the stored answer:
+
+<VideoEmbed id="AtVTT_s8AGc" title="Same meaning, other words, one answer" credit="Redis" start={0} end={72} />
+
+**Why is this attractive?** We measured one question on our computer:
+
+| Step | Time |
+|---|---|
+| Embedding, and comparing with the stored questions | 8 ms |
+| Searching among one million entries | 3 ms more |
+| Writing a normal answer (80 words, small model) | 4,600 ms |
+
+## Similarity thresholds
+
+Everything depends on one number: how similar is similar enough? This limit is called the **threshold**. We stored 24 questions. Then we asked 91 new ones: 46 were the same questions in other words, 35 were *traps*, and 10 were completely new. **Move the slider and look for a good limit:**
+
+<CacheLimit />
+
+**There is none.** With 0.85, the cache gives 20 right and 23 wrong answers. If you go higher, the *right* ones disappear first. The highest similarities belong to the traps:
+
+| New question | Stored question | Similarity |
+|---|---|---|
+| ... a parcel **from** Germany ... | ... a parcel **to** Germany ... | 0.996 |
+| Do parcels **over** 2 kg ... | Do parcels **under** 2 kg ... | 0.993 |
+| What dimensions are allowed? | How big can a parcel be? | 0.723 |
+
+Only the last pair has the same meaning. **Embeddings measure what a text is *about*.** Small words such as *from*, *not* or *under* change the answer completely, but the vector only a little. The same is true for numbers and dates.
+
+(Our set contains many traps on purpose. In real traffic, there are fewer. But they exist, and nobody notices them.)
+
+<VideoEmbed id="tE9RC2IudbA" title="Similar is not the same" credit="DeepLearningAI" start={484} end={521} />
+
+**The solution: two steps.** The vectors only make a *preselection*, with a low limit. Then a small language model reads both questions and the stored answer, and says yes or no. Switch on the second check in the tool above:
+
+| Limit 0.75 | Right answers | Wrong answers |
+|---|---|---|
+| Only the similarity | 38 | **34** |
+| Similarity and check | 34 | **1** |
+
+The check took 0.14 seconds. This is much less than a normal answer. It is the same idea as a [reranker](/learn/rag/advanced-retrieval/rerankers): first fast and rough, then slow and exact.
+
+**With 2,000 real pairs of questions** from the website Quora, the picture is less extreme:
+
+| Limit | From the cache | Wrong |
+|---|---|---|
+| 0.80 | 65% | 26% |
+| 0.90 | 40% | 13% |
+| 0.95 | 21% | 7% |
+| 0.80 and check | 40% | 11% |
+
+Here, the check helps less. One reason is that people do not always agree, either. "Why is my laptop *very* slow?" and "Why is my laptop *so* slow?" are marked as different. So look at examples, and not only at the numbers.
+
+**And never copy a limit from a blog.** 0.9 means something else in every embedding model. Research even learns a separate limit for each stored question, because one common limit does not fit all.
+
+## Staleness and safety
+
+*Stale* means: the answer was right once, but is not any more. The delivery time changes from 3 to 4 days. The document is corrected. But the cache still says "2 to 3 days".
+
+**Three protections against old answers:**
+
+1. **An end time.** Each entry lives for one hour or one day (*TTL, time to live*). This is simple, but until then, the answer can be wrong.
+2. **Versions of the sources.** Each answer remembers which documents it used. If one of them changes, all answers that used it become invalid *at once*.
+3. **Everything in the key** that changes the answer: language, prompt version, model, embedding model.
+
+**The most serious mistake is not an old answer, but a foreign one.** "What does my contract say about holidays?" From two companies, this is the same text with two different answers. So each customer needs a **separate area**. Not a filter that somebody can forget, but a separate list.
+
+<VideoEmbed id="ke_7ls7ORTM" title="One customer's answer for another one" credit="Tapan kumar Barik" start={112} end={157} />
+
+**What does not belong into a semantic cache?**
+
+| Kind | Example |
+|---|---|
+| Personal | "Where is my parcel?" |
+| Depends on the moment | "Are you open now?" |
+| Follow-up questions | "And on Sunday?" |
+| Actions | "Cancel my order" |
+| Expensive mistakes | Medicine, law, money |
+
+The fourth row is easily forgotten. From the cache comes, "Your order is cancelled." But nothing was cancelled.
+
+## Measuring the saving
+
+"Our cache answers 38% of all questions!" This says nothing. **You can reach any hit rate by lowering the limit.** Three questions are more important:
+
+1. How many of these answers are **right**?
+2. What does a **wrong** answer cost?
+3. What does the cache cost for all the questions that it does *not* find?
+
+We calculated one day of the parcel service with 20,000 questions. A normal answer costs 0.4 cents. 5% of the questions are traps. After a wrong answer, every tenth customer calls the hotline, and this costs 4 dollars:
+
+| Way | Hits | Wrong | Result per day |
+|---|---|---|---|
+| Exact cache | 6% | 0 | +5 dollars |
+| Limit 0.75 | **38%** | 914 | **−335 dollars** |
+| Limit 0.90 | 8% | 286 | −108 dollars |
+| Limit 0.75 and check | 30% | 29 | **+10 dollars** |
+
+*(40% of the questions are repetitions of stored ones. The cost of a call is an assumption. Change it in the notebook.)*
+
+**The highest hit rate has the worst result.** And if only 10% of the questions are repetitions, even the version with the check loses money. Then an exact cache is enough.
+
+So, before you build one:
+
+- **Take one week of logs and count.** How many questions repeat, and are not personal?
+- **Start with the simple things:** an exact cache, a prompt cache, and good hand-written answers for the 20 most frequent questions.
+- **Look at a sample every week.** Compare 200 hits with a fresh answer. The cache must write down for each hit which question it found.
+
+Sometimes, the *time* is the reason and not the money: 0.15 instead of 4 seconds. This can be worth more than the saved calls. But it does not help the slowest customers. Their questions are, by definition, not in the cache.
+
+**One more danger:** a popular entry ends, and in this second, 1,000 people ask for it. All of them find nothing, and all start the expensive model. This is a *cache stampede*. The remedy: only the first request calculates, and the others wait for its result.
+
+## Notebook
+
+With a free GPU in Colab, it takes about 10 minutes, including the downloads:
+
+- Build an exact and a semantic cache for a parcel service.
+- Search for a good limit, and find the traps.
+- Add a second check with a small language model.
+- Test it with 2,000 real pairs of questions.
+- Calculate when a cache is worth its money.
+
+<OpenInColab notebook="notebooks/advanced-retrieval/semantic-caching.ipynb" />
+
+### Common mistakes
+
+- **"0.95 is safe."** Our worst trap had 0.996.
+- **Being proud of the hit rate.** Count right and wrong hits separately.
+- **One common cache for all customers.** This is a data leak that only waits for its day.
+- **Forgetting the documents.** If a source changes, its answers must go.
+- **Storing personal answers and actions.**
+- **Confusing it with a prompt cache.** Ask: does the model run or not?
+
+## Interview questions
+
+<InterviewQA lesson="13-semantic-caching" />
