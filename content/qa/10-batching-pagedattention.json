@@ -1,0 +1,399 @@
+{
+  "lesson": "10-batching-pagedattention",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "static-vs-continuous",
+      "tier": "must",
+      "question": "What is continuous batching, and why did it replace static batching for LLMs?",
+      "tests": "Decisions per step instead of per group.",
+      "answer": "**Static batching:** a group of requests starts together and ends together. **Continuous batching:** after *every step*, finished texts leave and waiting ones move in.\n\n**Why batch at all?** To write one token, the GPU must read all weights. If 32 texts share this reading, it costs hardly more than for one. In a small test, 32 texts took only twice as long per step as one.\n\n**Why is static batching bad for LLMs?** The lengths of the answers differ a lot, and nobody knows them in advance. If one answer has 800 tokens and the others 50, most places stay empty for 750 steps. In a simulation with realistic lengths, only 26 to 36% of the places were used. With continuous batching, it was 88 to 99%.\n\n**Why is swapping possible?** The model writes one token per step, so there is a natural break. And the texts of a batch do not influence each other. Each one has its own KV cache.\n\n| | Static | Continuous |\n|---|---|---|\n| Decision | Once per group | Before every step |\n| Short answer | Waits for the longest | Returned at once |\n| New request | Waits for the next group | Gets the next free place |\n| Difficulty | Simple | Memory management, reading new prompts |\n\n**What is new to solve:**\n- Reading a new prompt disturbs the texts that are being written. So long prompts are cut into pieces.\n- The memory need changes at every step. So the cache is divided into small blocks.\n\n**When is static good enough?** For jobs with equal lengths, such as classification or embeddings.",
+      "followUps": [
+        "What happens to the running texts when a long prompt arrives?",
+        "How large may the group become?",
+        "Does continuous batching help with embeddings?"
+      ],
+      "mistakes": [
+        "Explaining only that larger batches are faster.",
+        "Saying that all requests must have the same length."
+      ],
+      "sources": [
+        "https://www.usenix.org/conference/osdi22/presentation/yu",
+        "https://arxiv.org/abs/2309.06180",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/batching-pagedattention"
+      ],
+      "reported": [
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        },
+        {
+          "company": "Crusoe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/llm-inference-basics-prefill-vs-decode-and-an-engines-request-lifecycle"
+        },
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "paged-attention",
+      "tier": "must",
+      "question": "How does PagedAttention work, and which problem does it solve?",
+      "tests": "Blocks, a table, sharing; and that it is about memory.",
+      "answer": "**The problem:** each text needs memory for its KV cache, and its final length is unknown. Early systems reserved the maximum in one piece. Waste arises in three ways: reserved but never used, reserved too early, and gaps between the pieces. The vLLM authors measured that only 20 to 38% of the memory held real data.\n\n**The solution** follows the memory management of operating systems:\n1. The memory is divided into **blocks** of equal size, for example 16 tokens.\n2. A text gets a new block only when the last one is full.\n3. The blocks may lie anywhere. A **block table** for each text says which ones, and in which order.\n4. When the text is finished, its blocks return to the free list.\n\n**What is left as waste:** only the unfilled part of the last block.\n\n**Sharing:** two texts with the same beginning point to the same blocks. A counter for each block says how many use it. If one wants to write into a shared block, it is copied first (copy-on-write). This helps with system prompts, with several answers to one question, and with beam search.\n\n**What must change in the attention?** The code must collect keys and values from scattered blocks. This costs a little. The result stays the same.\n\n**Why does the server get faster?** Not because the attention is faster. More texts fit into the memory, so the batch is larger. The paper reports 2 to 4 times the throughput.\n\n**Do not confuse:** *FlashAttention* reduces memory traffic during the calculation. *PagedAttention* organises the storage of the cache. Both are used together.",
+      "followUps": [
+        "How would you choose the size of the blocks?",
+        "What happens when no block is free?",
+        "How does this help with beam search?"
+      ],
+      "mistakes": [
+        "Mixing it up with FlashAttention.",
+        "Saying that it makes the cache smaller for each token."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2309.06180",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/batching-pagedattention"
+      ],
+      "reported": [
+        {
+          "company": "Raiffeisenbank",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/self-attention-complexity-flashattention-pagedattention-and-rope-in-code"
+        },
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-decoder-only-llm-architecture-and-how-vllm-serves-it-efficiently"
+        },
+        {
+          "company": "AMD",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/trace-an-llm-request-through-a-paged-kv-inference-engine"
+        }
+      ]
+    },
+    {
+      "id": "decode-loop",
+      "tier": "must",
+      "question": "Write the loop of a small inference engine: a mock model returns one token per text, requests end at different times, and free places are refilled from a queue.",
+      "tests": "State per request, refilling, ends.",
+      "answer": "```python\nfrom collections import deque\n\ndef generate(next_tokens, requests, places, stop):\n    \"\"\"requests: list of (id, prompt, max_new). next_tokens(list of texts) returns one new token per text.\"\"\"\n    waiting = deque(requests)\n    running, results = [], {}                              # running: [id, text, prompt length, limit]\n    while waiting or running:\n        while waiting and len(running) < places:           # fill free places before every step\n            rid, prompt, limit = waiting.popleft()\n            if limit <= 0:\n                results[rid] = []\n                continue\n            running.append([rid, list(prompt), len(prompt), limit])\n        if not running:\n            break\n        for r, token in zip(running, next_tokens([r[1] for r in running])):\n            r[1].append(token)\n        still = []\n        for rid, text, start, limit in running:\n            if text[-1] == stop or len(text) - start == limit:\n                results[rid] = text[start:]                # finished: the place is free for the next step\n            else:\n                still.append([rid, text, start, limit])\n        running = still\n    return results\n\ncalls = []\ndef model(texts):                                          # mock: counts down to 0, which is the stop token\n    calls.append(len(texts))\n    return [t[-1] - 1 for t in texts]\n\nprint(generate(model, [(\"a\", [3], 9), (\"b\", [9], 2), (\"c\", [1], 5), (\"d\", [2], 9)], places=2, stop=0))\n# {'b': [8, 7], 'a': [2, 1, 0], 'c': [0], 'd': [1, 0]}\nprint(calls)\n# [2, 2, 2, 1, 1]\n```\n\n**What I say while writing:**\n- **Refill before every step.** That is the whole idea of continuous batching.\n- **Two reasons to end:** the stop token, or the limit. I check both after each token.\n- **The result belongs to an id,** not to a place in the batch. Places are reused.\n- **Only the new part** is returned, without the prompt.\n\n**Reading the example:** `b` ends after two tokens because of its limit. `c` takes its place at once. The model is called five times, for 8 tokens. With fixed groups of two, it would be 3 + 2 = 5 calls here too, but with very different lengths the gap grows.\n\n**Cases I would test:** an empty queue, a limit of 0, a first token that is already the stop token, more places than requests, two requests with the same prompt.\n\n**What a real engine adds:**\n- one KV cache per text, so that only the last token goes in,\n- reading the prompt as a separate step, in pieces,\n- a check of the free memory before a request is let in,\n- output token by token, and removal of users who have left.\n\n**Complexity of my loop:** each step touches every running text once. The model call dominates everything.",
+      "followUps": [
+        "How would you add streaming?",
+        "How do you make sure that no request waits forever?",
+        "What changes if the batch may only hold a certain number of tokens?"
+      ],
+      "mistakes": [
+        "Refilling only when all texts are finished.",
+        "Changing the list while going through it."
+      ],
+      "sources": [
+        "https://www.usenix.org/conference/osdi22/presentation/yu",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/batching-pagedattention"
+      ],
+      "reported": [
+        {
+          "company": "xAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/dynamic-batching-decode-loop-for-a-mock-language-model-with-slot-refilling"
+        },
+        {
+          "company": "xAI",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "trace-request",
+      "tier": "must",
+      "question": "Follow one request through an LLM engine, from arrival to the last token.",
+      "tests": "All stations, with the limiting resource of each.",
+      "answer": "**1. Arrival.** Check rights and limits, turn the text into tokens, check the length. All this runs on the CPU.\n\n**2. Queue.** The request waits until two things are free: a place in the group and enough memory blocks for its prompt.\n\n**3. Known beginning?** The engine compares the fingerprints of the first blocks with stored ones. What is known does not have to be read again.\n\n**4. Prefill.** The rest of the prompt is read, in pieces if it is long. Keys and values are written into blocks. *Limited by computing power.* At the end, the first token is there: **time to first token**.\n\n**5. Decode.** Now the text is part of the group. In each step:\n- the last token goes into the model,\n- the attention reads the blocks from the table,\n- a new token is chosen,\n- if the last block is full, a new one is taken.\n*Limited by the speed of the memory.* The user notices the **time between tokens**.\n\n**6. Output.** The token becomes text and is sent at once. Careful: a character can consist of several tokens.\n\n**7. End.** Stop token, limit, or the user has left. The place and the blocks are free. Blocks with a common beginning may stay stored for later.\n\n**If the memory runs out** in step 5, the engine stops the newest text, frees its blocks, and reads it again later.\n\n**Where I look when it is slow:**\n\n| Symptom | Look at |\n|---|---|\n| Late first token, long queue | Too few places or too little memory |\n| Late first token, short queue | Long prompts, missing reuse |\n| Slow flow | Group too large, prompts in between |\n| Sudden pauses | Stopped texts, long prompts |",
+      "followUps": [
+        "Which steps run on the CPU, and can they become the bottleneck?",
+        "When exactly is the memory freed?",
+        "What happens if the user closes the page?"
+      ],
+      "mistakes": [
+        "Leaving out the queue.",
+        "Describing prefill and decode as the same."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2309.06180",
+        "https://arxiv.org/abs/2403.02310",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/batching-pagedattention"
+      ],
+      "reported": [
+        {
+          "company": "AMD",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/trace-an-llm-request-through-a-paged-kv-inference-engine"
+        },
+        {
+          "company": "Crusoe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/llm-inference-basics-prefill-vs-decode-and-an-engines-request-lifecycle"
+        }
+      ]
+    },
+    {
+      "id": "dynamic-batching-layer",
+      "tier": "often",
+      "question": "One GPU can process up to 100 inputs per batch. Callers send one input each and wait for the answer. When do you start a batch?",
+      "tests": "Size or time, whichever comes first.",
+      "answer": "**Two rules, and the first one that applies wins:**\n1. The batch is full (100 inputs).\n2. The *oldest* input has waited long enough, for example 10 ms.\n\n**Why both?** With only rule 1, a caller waits forever at night. With only rule 2, there are batches with 5 inputs at peak time, although 100 are waiting.\n\n**An even simpler rule that often works better:** if the GPU is free, take everything that is waiting, up to 100. While it calculates, new inputs collect by themselves. With little traffic, nobody waits. With much traffic, the batches become large on their own. I would add a short time limit only if small batches waste a lot.\n\n**The structure:**\n- callers put (input, reply channel) into a queue with a maximum length,\n- *one* worker takes the batch, calls the model, and sends each result to its own channel,\n- the next batch is prepared while the GPU is still busy.\n\n**Details that are asked:**\n- **Queue full:** refuse at once with \"try again later\". A long queue only produces answers that nobody is waiting for any more.\n- **An error in the batch:** do not let all 100 fail. Split it, and repeat the halves.\n- **A caller has given up:** remove the input before the start.\n- **Different sizes:** group similar lengths, otherwise the longest decides.\n\n**How do I choose the time limit?** From the target. If 95% should be answered in 100 ms and the GPU needs 40 ms, at most about 20 ms are left for collecting, because an input may also have to wait for the running batch.\n\n**For LLMs this is not enough:** there, batches change after every token.",
+      "followUps": [
+        "How would you test this layer?",
+        "What changes with two GPUs?",
+        "How do you prevent one customer from filling the queue?"
+      ],
+      "mistakes": [
+        "Waiting for a full batch without a time limit.",
+        "One thread per request that calls the GPU itself."
+      ],
+      "sources": [
+        "https://www.usenix.org/conference/osdi22/presentation/yu",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/batching-pagedattention"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/dynamic-batching-for-synchronous-model-inference-on-one-gpu-with-a-100-input-cap"
+        },
+        {
+          "company": "Cohere",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "throughput-calculation",
+      "tier": "often",
+      "question": "Every batch takes 100 ms and holds up to 32 requests. 10,000 requests arrive per second. How many GPUs do you need, and why is the real number higher?",
+      "tests": "Simple arithmetic, then the assumptions behind it.",
+      "answer": "**The calculation:**\n- 10 batches per second × 32 = **320 requests per second** per GPU\n- 10,000 / 320 = 31.25, so at least **32 GPUs**\n\n**Why more in reality?**\n1. **No reserve.** At 98% load, the queue explodes with every small wave. I plan for about 70%: 10,000 / (320 × 0.7) = 44.6, so **45 GPUs**.\n2. **Batches are not always full,** especially if requests are spread over many machines.\n3. **Failures and updates.** One or two groups must be able to drop out.\n4. **Peaks.** Is 10,000 the average or the maximum?\n\n**The waiting time:** 100 ms is only the calculation. A request that has just missed a batch waits up to 100 ms more. So on average about 150 ms, up to 200 ms, plus network, even without a queue.\n\n**What the assumption hides:** \"100 ms per batch\" is not true for an LLM. The time depends on\n- the length of the prompts,\n- the *number of written tokens*: each one is a step,\n- the size of the batch.\n\n**A better calculation for LLMs uses tokens:** 10,000 requests × 200 written tokens = 2 million tokens per second. If one GPU writes 5,000 per second in this mix, I need 400 GPUs. The number of requests alone says little.\n\n**What I would do next:** measure one GPU with real requests, raise the load until the waiting time breaks the target, and take the value just before that as the capacity.",
+      "followUps": [
+        "How does the result change with batches of 64 that take 150 ms?",
+        "Why does waiting rise so quickly near full load?",
+        "How would you distribute requests over the GPUs?"
+      ],
+      "mistakes": [
+        "Stopping at 32 GPUs.",
+        "Treating all requests as equally expensive."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2309.06180",
+        "https://arxiv.org/abs/2403.02310",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/batching-pagedattention"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/review-a-batched-gpu-inference-api-design-doc-flaws-throughput-mixed-model-gpus"
+        },
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-batched-llm-inference-service-assuming-each-batch-takes-100-ms"
+        }
+      ]
+    },
+    {
+      "id": "block-manager",
+      "tier": "often",
+      "question": "Implement the block manager for a paged KV cache: allocate, append, free, and copy-on-write for shared beginnings.",
+      "tests": "Counters and the shared last block.",
+      "answer": "```python\nclass BlockManager:\n    def __init__(self, blocks, size=16):\n        self.size, self.free = size, list(range(blocks))[::-1]\n        self.users = [0] * blocks                          # how many texts use each block\n        self.table, self.length = {}, {}\n\n    def _take(self):\n        if not self.free:\n            raise MemoryError(\"no free block\")\n        b = self.free.pop()\n        self.users[b] = 1\n        return b\n\n    def append(self, text):\n        \"\"\"Room for one token. Returns (block, slot, block to copy from or None).\"\"\"\n        table, n = self.table.setdefault(text, []), self.length.get(text, 0)\n        copy = None\n        if n % self.size == 0:\n            table.append(self._take())\n        elif self.users[table[-1]] > 1:                    # shared: copy before writing\n            copy, fresh = table[-1], self._take()\n            self.users[copy] -= 1\n            table[-1] = fresh\n        self.length[text] = n + 1\n        return table[-1], n % self.size, copy\n\n    def fork(self, old, new):\n        self.table[new], self.length[new] = list(self.table[old]), self.length[old]\n        for b in self.table[new]:\n            self.users[b] += 1\n\n    def release(self, text):\n        for b in self.table.pop(text):\n            self.users[b] -= 1\n            if self.users[b] == 0:\n                self.free.append(b)\n        del self.length[text]\n\nm = BlockManager(blocks=8, size=4)\nfor _ in range(6):\n    m.append(\"a\")                    # 6 tokens: one full block, one half full\nm.fork(\"a\", \"b\")\nprint(m.append(\"b\"))                 # (2, 2, 1)\nprint(m.append(\"a\"))                 # (1, 2, None)\nprint(m.table)                       # {'a': [0, 1], 'b': [0, 2]}\nm.release(\"a\"); m.release(\"b\")\nprint(len(m.free))                   # 8\n```\n\n**What I explain:**\n- **`users`** counts how many texts use a block. A block is free only when the counter reaches 0.\n- **`append`** has three cases: the last block is full or missing (take a new one), it is shared (copy first), or it belongs to this text alone (just write).\n- **`fork`** copies only the table, not the data.\n- **The manager does not touch the data itself.** It returns which block must be copied. The GPU code does the rest.\n\n**Reading the example:** both texts share block 0, which is full, and block 1, which is half full. `b` writes first, so it gets a copy (block 2). Now `a` is alone on block 1 and may write without a copy.\n\n**Everything is O(1) per token.** `fork` and `release` need one step per block.\n\n**Properties that must always hold** (good for random tests):\n- free blocks + used blocks = all blocks,\n- the sum of the counters = the sum of the table lengths,\n- no text ever sees a change by another one.\n\n**What is missing for real use:**\n- a check *before* a step whether enough blocks are free for all texts,\n- finding known beginnings by fingerprints, and removing the longest unused ones,\n- removing the last n tokens, for speculative decoding.",
+      "followUps": [
+        "What happens if append fails in the middle of a step?",
+        "How do you find blocks with the same content?",
+        "Why is a block size of 1 a bad idea?"
+      ],
+      "mistakes": [
+        "Freeing a block that others still use.",
+        "Copying the whole text when it is split."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2309.06180",
+        "https://arxiv.org/abs/2312.07104",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/batching-pagedattention"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "throughput-latency",
+      "tier": "often",
+      "question": "How do throughput and latency trade off in LLM serving? How do you choose the batch size?",
+      "tests": "A curve with a knee, and a target.",
+      "answer": "**A larger batch helps the whole and costs the single user:**\n\n| Batch | Tokens per second for all | Per user |\n|---|---|---|\n| 1 | Low | Fastest |\n| Medium | Rises almost linearly | Hardly slower |\n| Large | Hardly rises any more | Clearly slower |\n\n**Why is there a knee?** At first, reading the weights is the limit, and it is shared. From a certain size on, the calculation itself becomes the limit. Then each further text really costs time. In a small test: 1 text 28 ms per step, 8 texts 37 ms, 32 texts 58 ms.\n\n**A second knee: the memory.** If the cache is full, texts must be stopped and read again. Then throughput *falls* with a larger batch.\n\n**How I choose:**\n1. Set the target. For example: first word in 95% of cases below 1 second, then at least 20 tokens per second per user, which is faster than people read.\n2. Replay real requests, with real lengths and real arrival times.\n3. Raise the load until the target is broken.\n4. Take the setting with the most requests that *meet the target* (goodput), not the most tokens.\n\n**Different users, different settings:** a chat needs short waiting times. A nightly job only counts price per token. I would run them in separate groups or give the chat priority.\n\n**What improves both at once:** reuse of known beginnings, fewer bits, shorter prompts, prompt pieces instead of long blocks. I look for these before I turn the batch size.",
+      "followUps": [
+        "What is goodput?",
+        "How do long prompts change the picture?",
+        "Which numbers would you show on a dashboard?"
+      ],
+      "mistakes": [
+        "Optimising tokens per second alone.",
+        "Testing with prompts of equal length."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2403.02310",
+        "https://arxiv.org/abs/2401.09670",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/batching-pagedattention"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-gpu-inference-request-batching"
+        },
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "memory-full",
+      "tier": "often",
+      "question": "The KV cache memory is full while ten texts are still being written. What does the engine do, and how do you avoid it?",
+      "tests": "Preemption, its two forms, and admission control.",
+      "answer": "**First: why can this happen?** A paged engine lets in more texts than it could serve at full length. That is wanted, because most answers are short. Sometimes the bet is lost.\n\n**The options:**\n\n| | How | Good when |\n|---|---|---|\n| **Stop and recalculate** | Free the blocks; later read prompt and written text again | Short texts, fast GPU |\n| **Stop and move** | Copy the blocks to normal memory, and back later | Long texts, fast connection |\n| **Refuse** | End with an error | Never the first choice |\n\nvLLM recalculates by default.\n\n**Whom do you stop?** Usually the *newest* text: it has the least to lose, and the older ones get finished. This also prevents two texts from pushing each other out forever.\n\n**What the user notices:** a pause in the middle of the text. Nothing is lost, and no word changes.\n\n**How to avoid it:**\n1. **Let in with care:** keep a few percent of the blocks as a reserve.\n2. **Limit the length** of answers to something sensible.\n3. **Estimate** the need from similar requests of the past.\n4. **Make the cache smaller:** fewer bits, shared beginnings, a model with fewer KV heads.\n5. **More memory,** or fewer texts per GPU.\n\n**How do I notice it?** The engine counts stopped texts. A few per hour are fine: the memory is used well. Several per minute mean that work is done twice. Then I lower the limit for the group.\n\n**A trap:** if the reserve is very large, nothing is ever stopped, but the GPU is half empty. The right point lies in between.",
+      "followUps": [
+        "Why the newest and not the longest?",
+        "How would you handle paying customers?",
+        "What does this mean for very long prompts?"
+      ],
+      "mistakes": [
+        "Deleting the text and starting the answer anew.",
+        "Reserving the maximum length for safety."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2309.06180",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/batching-pagedattention"
+      ],
+      "reported": [
+        {
+          "company": "Baseten",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-llm-inference-serving-system"
+        },
+        {
+          "company": "Together AI",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "design-chat-serving",
+      "tier": "senior",
+      "question": "Design the serving system for a chat assistant: streaming, a free tier next to paying users, GPU scheduling, and limits for waiting times.",
+      "tests": "Admission by tokens, priorities, honest overload.",
+      "answer": "**1. Clarify:** users at peak time, length of prompts and answers, targets. Assumption: first word below 1 s and 25 tokens per second for paying users.\n\n**2. The path:**\n\n```\nclient <-stream- gateway -> limits -> queues (paid, free) -> router -> GPU group\n```\n\n- **Streaming:** the gateway keeps the connection open and passes on each token. If the client leaves, it reports this to the engine, so that the place becomes free.\n- **Limits by tokens,** not by requests. One request with 100,000 tokens costs more than a hundred short ones.\n\n**3. Scheduling:**\n- two queues with weights, for example 80% for paid. *Never 100%*, otherwise free users wait forever,\n- paid requests may take the place of free ones in the queue. Running texts are stopped only in an emergency,\n- let in only if there are blocks for the prompt plus a reserve.\n\n**4. The router** sends a conversation to the same GPU group as before, because its cache may still be there. If that group is overloaded, it chooses another: reading again is cheaper than waiting.\n\n**5. Overload, in steps:**\n1. shorter answers for the free tier,\n2. a smaller model for the free tier,\n3. show a queue position,\n4. refuse with a clear time.\nAlways *before* the start, never in the middle of an answer.\n\n**6. Growing:** by waiting tokens and time to first token, not by GPU load, which is always high. New machines need minutes to load the model. So keep a reserve.\n\n**7. Failure of a GPU:** the written text is in the gateway. Another group reads prompt and text and continues.\n\n**8. Numbers I watch:** time to first token and time per token for each group of users, requests that meet the target, stopped texts, reuse of the cache, cost per million tokens.",
+      "followUps": [
+        "How do you prevent misuse of the free tier?",
+        "How would you roll out a new model version?",
+        "What is stored about the conversations, and where?"
+      ],
+      "mistakes": [
+        "Limiting by the number of requests.",
+        "Scaling by GPU load."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2309.06180",
+        "https://arxiv.org/abs/2403.02310",
+        "https://arxiv.org/abs/2312.07104",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/batching-pagedattention"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-chat-assistant-inference-service-streaming-free-tier-limits-gpu-scheduling"
+        },
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-dynamically-batched-inference-api"
+        }
+      ]
+    },
+    {
+      "id": "mixed-models-8-gpus",
+      "tier": "senior",
+      "question": "Eight GPUs must serve a small model that needs one GPU and a large model that needs all eight. How do you schedule them?",
+      "tests": "Gang scheduling, switching cost, fairness.",
+      "answer": "**The difficulty:** the large model needs all eight GPUs *at the same moment*. While small jobs run on some of them, it must wait. If it waits for a lucky moment, it waits forever.\n\n**Question 1: do both models fit into memory together?** If yes, switching costs almost nothing. If not, loading takes many seconds, and I must switch rarely.\n\n**Case A: both fit.** Work in time slices:\n1. Small batches run on all 8 GPUs.\n2. When a batch of the large model is due, I **reserve**: from now on, no small batch may start that would end after the planned time.\n3. All eight finish at about the same time. The large batch runs.\n4. Back to the small ones.\n\n**When is the large batch due?** When it is full, *or* when its oldest request would otherwise miss its deadline. So I calculate backwards: deadline − duration − time to empty the GPUs.\n\n**Example:** small batches 50 ms, large ones 400 ms, deadline 2 s. The large batch must start at the latest after 1.6 s, the reservation begins at 1.55 s. Up to eight half-empty intervals of at most 50 ms are the price.\n\n**Case B: they do not fit.** Then fixed areas of time, for example minutes, or a split of the hardware. I would also ask whether the large model fits on four GPUs with fewer bits. That removes the whole problem.\n\n**Fairness:** each model gets a share of GPU time. If the small one floods the queue, it may use free time, but not the share of the large one.\n\n**Overload:** if the calculated time does not suffice for both, refuse early, by priority.\n\n**Cache:** only requests with the same model and compatible settings share a batch. Running LLM texts keep their KV cache during the break. This memory must be included in the plan.\n\n**How I check the rule:** a simulation with real arrival times, before I touch the GPUs. I compare: share of kept deadlines per model, and idle time through reservations.",
+      "followUps": [
+        "What if small batches vary a lot in length?",
+        "How would you use the waiting time during a reservation?",
+        "What changes with 80 GPUs?"
+      ],
+      "mistakes": [
+        "Letting the large model wait until all GPUs happen to be free.",
+        "Ignoring the time to load a model."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2309.06180",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/batching-pagedattention"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/schedule-large-and-small-model-inference-on-an-eight-gpu-pool"
+        },
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/review-a-batched-gpu-inference-api-design-doc-flaws-throughput-mixed-model-gpus"
+        }
+      ]
+    },
+    {
+      "id": "long-prompt-stutter",
+      "tier": "senior",
+      "question": "Users complain that streamed answers pause again and again for a second. The GPU is busy, but not overloaded. What is the cause, and what do you do?",
+      "tests": "Prefill disturbs decode; chunked prefill with a number.",
+      "answer": "**My first suspicion: long prompts of other users.** Reading 20,000 tokens is one large piece of work. If it runs between two steps, everyone who is receiving text waits.\n\n**How I check:**\n1. Time between tokens per text, at the 99th percentile, not on average. The average hides the pauses.\n2. Put the pauses next to the arrival of long prompts. Do they fit in time?\n3. Rule out other causes: stopped texts because of full memory, a slow gateway that collects tokens, garbage collection.\n\n**The remedy: read in pieces (chunked prefill).** Each step gets a budget of tokens, for example 1,000:\n- first one token for each running text, for example 200,\n- then 800 tokens of a waiting prompt.\n\n**The numbers:** if the GPU reads 20,000 tokens per second, a prompt of 20,000 takes 1 s, and all others pause for 1 s. With pieces of 800, each step takes about 40 ms longer, 25 times. The text flows on, slightly slower.\n\n**The price:**\n- the *new* user waits longer for the first word, because the prompt is read next to the writing,\n- small pieces use the GPU a little less well.\n\n**So the size of the piece is the control:** small for even flow, large for a fast first word. I choose it so that the step stays below my target for the time between tokens.\n\n**Further steps:**\n- reuse known beginnings, so that less must be read,\n- limit very long prompts or send them to their own group,\n- for large services: separate GPUs for reading and writing.\n\n**Afterwards I measure again:** 99th percentile between tokens *and* time to first token. An improvement of one at the cost of the other must be a decision, not an accident.",
+      "followUps": [
+        "How do you choose the token budget?",
+        "Why does the average not show the problem?",
+        "When would you separate reading and writing completely?"
+      ],
+      "mistakes": [
+        "Buying more GPUs without looking at the cause.",
+        "Making the batch smaller as the first step."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2403.02310",
+        "https://arxiv.org/abs/2308.16369",
+        "https://arxiv.org/abs/2401.09670",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/batching-pagedattention"
+      ],
+      "reported": [
+        {
+          "company": "Crusoe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-an-llm-inference-bottleneck-and-a-prefill-latency-spike-at-23-to-24-qps"
+        }
+      ]
+    }
+  ]
+}

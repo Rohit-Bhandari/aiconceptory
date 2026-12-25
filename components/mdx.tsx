@@ -70,6 +70,9 @@ import { LoraCalculator } from '@/components/lesson/LoraCalculator';
 import { SoftLabels } from '@/components/lesson/SoftLabels';
 import { NextToken } from '@/components/lesson/NextToken';
 import { CacheCalculator } from '@/components/lesson/CacheCalculator';
+import { BatchGrid } from '@/components/lesson/BatchGrid';
+import { QuantLab } from '@/components/lesson/QuantLab';
+import { SpecReplay } from '@/components/lesson/SpecReplay';
 import { NerScorer } from '@/components/lesson/NerScorer';
 import type { MDXComponents } from 'mdx/types';
 
@@ -147,6 +150,9 @@ export function getMDXComponents(components?: MDXComponents) {
     SoftLabels,
     NextToken,
     CacheCalculator,
+    BatchGrid,
+    QuantLab,
+    SpecReplay,
     NerScorer,
     ...components,
   } satisfies MDXComponents;

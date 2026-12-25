@@ -3,10 +3,133 @@ title: "Batching and PagedAttention"
 description: "Explain static vs continuous batching and how PagedAttention raises throughput."
 id: "10-batching-pagedattention"
 number: "10.3"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 13
+minutes: 22
 difficulty: advanced
 topics: ["Static vs continuous batching","Memory fragmentation problem","PagedAttention in vLLM","Effect on throughput"]
 ---
+
+A GPU that serves one user at a time is mostly idle. For every new token, it must read *all* weights from memory, and then it calculates very little with them (lesson 10.2). The cure is to serve many users at once. This sounds simple, and it is the favourite topic of a whole group of interviews: Anthropic asks for a batching system in many variants, xAI lets you program one, and AMD wants to follow a single request through the engine. By the end of this lesson you will be able to:
+
+- explain why continuous batching beats fixed groups, and by how much,
+- describe how a paged cache works, down to the block table,
+- say what limits a server, and what to do when its memory is full.
+
+## Static vs continuous batching
+
+**Why batching works.** One reading of the weights can serve many texts. From the notebook, on a normal processor:
+
+| Texts at once | Time per step | Tokens per second |
+|---|---|---|
+| 1 | 28 ms | 36 |
+| 8 | 37 ms | 215 |
+| 32 | 58 ms | **549** |
+
+32 texts cost only twice the time of one.
+
+**The simple way: fixed groups** (static batching). Take four requests, run them together, and start the next four when *all* are finished. The problem: answers differ a lot in length. One user asks for a word, another for an essay. The short ones are done and their places stay empty.
+
+**The better way: continuous batching.** A model writes one token per step. So after *each step* the server may change the group: finished texts leave, waiting ones move in.
+
+<BatchGrid />
+
+<VideoEmbed id="PqHVpvvHLpE" title="Continuous batching, step by step" credit="The ML Tech Lead!" start={243} end={345} />
+
+**Why can you swap a text in the middle?** The texts in a batch share the weights, but each one looks only at its own cache. Nobody notices a new neighbour.
+
+**The catch: the new text must first be read.** Reading a prompt of 10,000 tokens takes long, and everyone else waits. Their text stops for a moment. Engines therefore cut long prompts into pieces and do one piece per step, next to the writing. This is called **chunked prefill**.
+
+## Memory fragmentation problem
+
+Now the group is limited by memory: each text needs room for its KV cache. How much? *Nobody knows*, because nobody knows how long the answer will be.
+
+Early systems reserved the longest possible length for each request, in one piece. Imagine a restaurant that reserves a table for twelve for every guest, just in case. Three kinds of waste arise:
+
+| Waste | Example |
+|---|---|
+| **Reserved but never used** | Room for 3,000 tokens, but the answer has 100 |
+| **Reserved too early** | It will be needed, but only in a minute |
+| **Gaps between the pieces** | 8 GB are free, but not in one piece |
+
+According to the vLLM authors, only 20 to 38% of the cache memory held real data in the systems they measured.
+
+## PagedAttention in vLLM
+
+The solution comes from operating systems, which had the same problem with programs decades ago. **PagedAttention** cuts the memory into small **blocks**, for example for 16 tokens each:
+
+1. A text gets a new block only when the last one is full.
+2. The blocks can lie *anywhere* in memory.
+3. A **block table** for each text remembers which blocks belong to it, and in which order.
+4. When the text is finished, its blocks are free at once.
+
+<VideoEmbed id="6uPnLkCiy5g" title="From memory pages to blocks" credit="Tales Of Tensors" start={127} end={206} />
+
+The only waste left is the unfilled part of the *last* block: at most 15 tokens per text.
+
+**Sharing for free.** If two texts begin with the same instructions, their tables can point to the same blocks. A block is copied only when one of the texts wants to write into it (**copy-on-write**). From the notebook:
+
+| Text | Its blocks |
+|---|---|
+| Ann | **147**, 54, 36 |
+| Ben | **147**, 57, 14 |
+
+Block 147 holds the beginning that both share. The scores of the model are the same as with a normal cache.
+
+**What if the memory is full in the middle of an answer?** With paging, the server lets in more texts than it could serve at full length. So this can happen. Then it stops the newest text, frees its blocks, and continues it later. Its cache is calculated again. This is called **preemption**. If it happens often, too many texts were let in.
+
+## Effect on throughput
+
+Both ideas need each other: continuous batching wants many texts, and paging makes room for them. In the notebook, a simulated server has 300 requests and memory for 20,000 tokens:
+
+| | Texts at once | Tokens per second | Average finish |
+|---|---|---|---|
+| Reserve the longest length | 6 | 250 | 92 s |
+| Blocks of 16 tokens | **42** | **897** | **23 s** |
+
+The original paper reports 2 to 4 times the throughput of the best systems of that time, at the same waiting time.
+
+**More load means more waiting, but not evenly.** With requests that arrive by chance, the simulation shows:
+
+| Requests per second | Fixed groups | Continuous |
+|---|---|---|
+| 1 | 8.9 s | 3.5 s |
+| 4 | 43.5 s | 5.0 s |
+| 8 | 55.6 s | 12.8 s |
+
+At first, continuous batching hides the load. Near the limit, waiting rises quickly there too.
+
+**The main trade-off:** a larger batch gives more tokens per second for *all*, but each *single* user gets their tokens a bit more slowly. A chat needs a limit for the batch. A nightly job does not.
+
+**Settings you will meet in vLLM:**
+
+- `gpu_memory_utilization`: how much of the card may be used. The rest of the memory after the weights becomes cache.
+- `max_num_seqs`: the largest number of texts in the group.
+- `max_num_batched_tokens`: how many tokens are processed per step. It controls the size of the prompt pieces.
+
+## Notebook
+
+It takes about a minute on a CPU and downloads a small model (270 MB):
+
+- What a larger batch really costs.
+- A server with fixed and with continuous batches.
+- Waiting times under rising load.
+- A block manager with sharing and copy-on-write.
+- A real model that works with a paged cache.
+
+<OpenInColab notebook="notebooks/inference-serving/batching-pagedattention.ipynb" />
+
+### Common mistakes
+
+- Saying that PagedAttention makes the calculation of attention faster. It makes *room*, and the larger batch makes it faster.
+- Confusing it with FlashAttention, which saves memory traffic *during* the calculation (lesson 10.5).
+- Waiting for a full batch when traffic is low. Always set a time limit.
+- Looking only at tokens per second and not at the waiting time of a single user.
+- Forgetting that reading a long prompt slows down everyone.
+- Never freeing the blocks of users who closed the page.
+- Sharing blocks between customers without thinking about privacy.
+
+## Interview questions
+
+<InterviewQA lesson="10-batching-pagedattention" />

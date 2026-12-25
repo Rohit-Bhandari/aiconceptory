@@ -3,10 +3,154 @@ title: "Quantisation"
 description: "Explain INT8, INT4 and FP8 quantisation and its accuracy cost."
 id: "10-quantisation"
 number: "10.4"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 12
+minutes: 24
 difficulty: intermediate
 topics: ["Number formats","GPTQ and AWQ","FP8 and activation quantisation","Measuring the accuracy trade-off"]
 ---
+
+A weight in a model is a number such as 0.0791. Do we really need 16 bits for it? Often 4 are enough. The model then needs a quarter of the memory, and because writing text is limited by *reading* the weights, it also gets faster. NVIDIA asks candidates to program the rounding, and Mistral AI asks how you would prove to a customer that the quality has not suffered. By the end of this lesson you will be able to:
+
+- round numbers with a scale and a zero point,
+- explain what GPTQ and AWQ do better, in one sentence each,
+- say why activations are harder than weights, and why FP8 helps,
+- check whether a smaller model is still good enough.
+
+## Number formats
+
+**Two families.** Floating-point numbers store a sign, a size (exponent) and digits. Integers are simply equal steps.
+
+| Format | Bits | Good to know |
+|---|---|---|
+| BF16 | 16 | The usual starting point |
+| FP8 | 8 | Fine steps near zero, coarse steps far away |
+| INT8 | 8 | 256 equal steps |
+| INT4 | 4 | Only 16 different values |
+
+**From float to integer** you need two numbers:
+
+- the **scale** $s$: how much is one step worth?
+- the **zero point** $z$: which integer means 0.0?
+
+$$
+q = \text{round}(x / s) + z \qquad x \approx s\,(q - z)
+$$
+
+**Example with 4 bits:** the numbers go from −0.5 to 1.0. There are 15 steps, so $s$ = 1.5 / 15 = 0.1, and zero sits at integer 5. The number 0.31 becomes 3 + 5 = **8**, and back we get 0.3. The error is 0.01.
+
+<VideoEmbed id="qoQJq5UwV1c" title="Scale and clipping range" credit="Julia Turc" start={606} end={680} />
+
+**The enemy: outliers.** Add a single 50 to these numbers. Even with 8 bits, one step is now worth 0.2. The numbers 0.0 and 0.03 can no longer be told apart. One large value has made all the small ones coarse.
+
+**The remedy: more scales.** Not one for the whole matrix, but one for each row, or for each small group of 32 or 128 weights. This costs a little memory for the scales.
+
+Try it on a real model. The dots are 32 real weights:
+
+<QuantLab />
+
+With 4 bits, one scale for the whole matrix destroys the model. The same 4 bits with groups of 32 work.
+
+## GPTQ and AWQ
+
+Simple rounding treats every weight the same. But the goal is not to keep the *weights*. It is to keep the *output* of the layer. Both methods therefore look at real inputs from a small sample text.
+
+- **AWQ** (activation-aware): some inputs of a layer are always large, so an error in *their* weights hurts more. AWQ enlarges these weights before rounding and divides afterwards. They get finer steps.
+- **GPTQ:** rounds one column after another. After each one, it changes the columns that are still left, so that they make up for the error.
+
+<VideoEmbed id="dcINVsqxQgQ" title="The inventors of AWQ: which weights matter?" credit="MIT HAN Lab" start={352} end={441} />
+
+In the notebook, you write both. The result for our small model:
+
+| Method, 4 bits | Loss | Same next word |
+|---|---|---|
+| *Original, 16 bits* | *3.27* | *100%* |
+| Simple, one scale per row | 3.78 | 58% |
+| Simple, groups of 32 | 3.45 | 73% |
+| GPTQ, groups of 32 | 3.40 | 77% |
+| AWQ, groups of 32 | **3.34** | **84%** |
+
+This is one tiny model, not a ranking. Both are used a lot, and larger models lose much less. The GPTQ paper went down to 3 or 4 bits for a model with 175 billion weights, with hardly any loss.
+
+**Neither needs a new training.** This is called post-training quantisation. If it is not enough, for example at 2 bits, you can train the model *with* the rounding, so that it learns to live with it (**quantisation-aware training**).
+
+## FP8 and activation quantisation
+
+So far, only the weights are small. For the multiplication, they are expanded to 16 bits again. That is called **W4A16**: weights 4 bits, activations 16. It saves memory and speeds up writing for few users.
+
+With *many* users, the calculation itself becomes the limit. Then you want to calculate in 8 bits, and the **activations**, the numbers that flow through the model, must be rounded too: **W8A8**.
+
+**Activations are harder:**
+
+- They change with every input. The scale must be estimated in advance or calculated quickly each time.
+- They contain huge outliers. In our model, one layer has an input that is **1,369 times** the median.
+
+<VideoEmbed id="U0yvqjdMfr0" title="Outliers in activations, and the trick to smooth them" credit="MIT HAN Lab" start={86} end={184} />
+
+| Activations in 8 bits | Loss |
+|---|---|
+| *Not rounded* | *3.27* |
+| INT8, one scale per layer | **3.99** |
+| INT8, smoothed per channel (SmoothQuant idea) | 3.31 |
+| **FP8, one scale per layer** | **3.29** |
+
+FP8 wins without any tricks. Its steps are fine for small numbers and coarse for large ones, so an outlier does not spoil the rest. Modern data-centre GPUs calculate directly in FP8.
+
+**A large study from 2024** with more than 500,000 tests on Llama 3.1 comes to a similar result: FP8 practically without loss, carefully tuned INT8 1 to 3% worse, and 4-bit weights better than expected.
+
+| Situation | Good first choice |
+|---|---|
+| Many users on a data-centre GPU | FP8 for weights and activations |
+| Few users, or a small card | 4-bit weights (AWQ or GPTQ) |
+| Laptop or phone | 4 bits in GGUF format (lesson 10.6) |
+| Fine-tuning on one card | 4 bits with QLoRA (lesson 9.5) |
+
+## Measuring the accuracy trade-off
+
+"It still sounds fine" is not a test. Check in three steps:
+
+1. **Close to the model:** loss on normal text, and how often the most likely next word is still the same. Quick, and sensitive.
+2. **Your task:** the same 200 to 1,000 real cases, before and after. Look at *which* answers changed, not only at the average.
+3. **The weak spots:** long texts, rare languages, exact numbers, code, long chains of thought. Losses show up there first.
+
+**Look at the flips.** If 3% of the answers get better and 4% get worse, the average falls by only 1 point. But 7% of your customers get a different answer.
+
+**A sensible order:** start with the original as the reference. Try FP8 or INT8. Go to 4 bits only if you need to. If a few layers are sensitive, leave them in 16 bits.
+
+**Size of our model:**
+
+| | Size | Loss |
+|---|---|---|
+| 16 bits | 212 MB | 3.27 |
+| 8 bits | 107 MB | 3.28 |
+| 4 bits, AWQ | 61 MB | 3.34 |
+| 2 bits, AWQ | 34 MB | 7.21 |
+
+Why 61 MB and not 53? Each group of 32 also stores its scale.
+
+## Notebook
+
+It takes about 3 minutes on a CPU and downloads a small model (270 MB):
+
+- Scale and zero point by hand, and what an outlier does.
+- FP8 against INT8 on the same numbers.
+- A whole model with 8, 4, 3 and 2 bits.
+- Small versions of GPTQ and AWQ.
+- Activations in 8 bits.
+
+<OpenInColab notebook="notebooks/inference-serving/quantisation.ipynb" />
+
+### Common mistakes
+
+- Using one scale for a whole matrix.
+- Believing that 4-bit weights make *everything* four times as fast. They help where reading the weights is the limit.
+- Mixing up W4A16 and W8A8.
+- Choosing a sample text for GPTQ or AWQ that has nothing to do with the real use.
+- Testing only the average on a general benchmark.
+- Rounding a model that was already rounded.
+- Forgetting the KV cache. With many users, it can be larger than the weights.
+
+## Interview questions
+
+<InterviewQA lesson="10-quantisation" />

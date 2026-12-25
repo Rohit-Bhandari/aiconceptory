@@ -1,0 +1,363 @@
+{
+  "lesson": "10-quantisation",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "implement-int8",
+      "tier": "must",
+      "question": "Write a function that converts a float tensor to signed 8-bit integers. Then add a zero point. When is symmetric rounding not enough?",
+      "tests": "Scale, zero point, clipping, edge cases.",
+      "answer": "```python\nimport numpy as np\n\nQMIN, QMAX = -128, 127\n\ndef parameters(x, symmetric=False):\n    \"\"\"Scale and zero point for signed 8-bit integers.\"\"\"\n    if x.size == 0:\n        return 1.0, 0\n    low, high = min(float(x.min()), 0.0), max(float(x.max()), 0.0)    # 0.0 must be exact\n    if symmetric:\n        return (max(-low, high) / QMAX) or 1.0, 0\n    scale = (high - low) / (QMAX - QMIN) or 1.0\n    return scale, int(np.clip(round(QMIN - low / scale), QMIN, QMAX))\n\ndef quantise(x, scale, zero):\n    return np.clip(np.round(x / scale) + zero, QMIN, QMAX).astype(np.int8)\n\ndef restore(q, scale, zero):\n    return (q.astype(np.float32) - zero) * scale                      # first to float, then subtract\n\nx = np.array([0.0, 0.1, 0.5, 2.0], dtype=np.float32)                  # only positive, as after ReLU\nfor symmetric in (True, False):\n    s, z = parameters(x, symmetric)\n    q = quantise(x, s, z)\n    print(q.tolist(), z, round(s, 5))\n# [0, 6, 32, 127] 0 0.01575\n# [-128, -115, -64, 127] -128 0.00784\n```\n\n**The two variants:**\n- **Symmetric:** 0.0 is the integer 0. One scale from the largest absolute value. Simple and fast.\n- **Asymmetric:** a zero point shifts the range so that all 256 integers are used.\n\n**The example shows the difference.** The values are only positive. Symmetric uses only the integers 0 to 127, so half of them are wasted, and a step is twice as large. Asymmetric uses all of them.\n\n**When is symmetric not enough?** For one-sided values, such as after ReLU, or strongly shifted ones. *Weights* are usually spread around zero. There, symmetric is the standard.\n\n**Details I point out:**\n- **0.0 must be exact.** Padding and ReLU produce many zeros. A small error there would add up. So the range always includes 0.\n- **Clip after adding the zero point,** otherwise the 8-bit number overflows and 130 becomes −126.\n- **Restoring:** convert to a larger type first. `q - zero` in 8 bits can overflow.\n- **Empty or constant input:** the scale must not become 0.\n- **NaN and infinity:** refuse them, do not hide them.\n\n**The error** is at most half a step for values inside the range. For clipped values, it can be as large as you like.\n\n**Tests:** restoring is off by at most half a step, 0.0 stays 0.0, extreme values, shape unchanged, compare with a library.",
+      "followUps": [
+        "How would you do this for each row of a matrix?",
+        "What does one outlier do to the scale?",
+        "Why −128 to 127 and not −127 to 127?"
+      ],
+      "mistakes": [
+        "Forgetting to clip.",
+        "Rounding the scale instead of the values."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1712.05877",
+        "https://arxiv.org/abs/2208.07339",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/quantisation"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/fp32-to-int8-tensor-quantization-scale-zero-point-clipping-and-outliers"
+        }
+      ]
+    },
+    {
+      "id": "gptq-vs-awq",
+      "tier": "must",
+      "question": "How do GPTQ and AWQ work? What do they have in common, and how do they differ from simple rounding?",
+      "tests": "Protect the output, not the weights.",
+      "answer": "**What they have in common:** they round the weights of a finished model to about 4 bits, without training. Both look at real inputs from a small sample. Their goal is that the **output** of each layer changes little, not that each weight changes little.\n\n**Why is this different?** An error in a weight is multiplied by its input. If this input is always close to zero, the error does not matter. If it is large, it does.\n\n| | AWQ | GPTQ |\n|---|---|---|\n| Idea | Give important weights finer steps | Let other weights repair the error |\n| How | Enlarge the columns with large inputs, round, divide again | Round column by column, adjust the rest after each one |\n| Uses from the sample | How large each input is | Also which inputs occur *together* (second-order information) |\n| Risk | Less to tune, robust | Can adapt too much to the sample |\n\n**A small measurement** with a tiny model, 4 bits, groups of 32 (loss before: 3.27):\n- simple rounding 3.45, GPTQ 3.40, AWQ 3.34.\n\nThis is no ranking. With larger models, both are close to each other, and other details decide.\n\n**What decides in practice:**\n- **the group size:** one scale for 32 to 128 weights. This often matters more than the method,\n- **the sample:** similar to the real use,\n- **the engine:** which format runs fast on my hardware?\n\n**What neither does:** make the *calculation* run in 4 bits. The weights are expanded for the multiplication. The gain is memory and less reading.",
+      "followUps": [
+        "Why does AWQ divide by the same factor again?",
+        "How large must the sample be?",
+        "What would you do for 2 bits?"
+      ],
+      "mistakes": [
+        "Saying that they need a new training.",
+        "Explaining them as compression of the file only."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2210.17323",
+        "https://arxiv.org/abs/2306.00978",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/quantisation"
+      ],
+      "reported": [
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "formats-overview",
+      "tier": "must",
+      "question": "Compare BF16, FP8, INT8 and INT4 for serving an LLM. What breaks at each step down?",
+      "tests": "Weights and activations separately.",
+      "answer": "**First ask: what is stored in this format?** Weights only (W4A16), or also the activations (W8A8)?\n\n| Format | Strength | What breaks |\n|---|---|---|\n| **BF16** | Reference | Nothing; needs the most memory |\n| **FP8** | Outliers do no harm; calculates fast on newer GPUs | Hardly anything; needs matching hardware |\n| **INT8, weights** | Works everywhere | Hardly anything with one scale per row |\n| **INT8, activations** | Fast on older hardware | Outliers spoil the scale; needs smoothing or care |\n| **INT4, weights** | A quarter of the memory | Needs small groups and GPTQ or AWQ; losses in difficult tasks |\n| **Below 4 bits** | Very small | Quality falls quickly without training |\n\n**Why FP8 beats INT8 for activations:** INT8 has equal steps. If one value is 1,000 times the median, the small ones all become 0. FP8 has fine steps near zero and coarse ones far away. In a small test, INT8 raised the loss from 3.27 to 3.99, FP8 only to 3.29.\n\n**What do you gain?**\n- **Few users:** reading the weights is the limit. Here INT4 weights help most.\n- **Many users:** the calculation is the limit. Here W8A8 helps, because the GPU does about twice as many 8-bit as 16-bit operations.\n\nA study from 2024 with Llama 3.1 comes to the same picture: FP8 practically without loss, INT8 1 to 3% worse, INT4 weights surprisingly good.\n\n**My order:** FP8, if the hardware can do it. INT4 with AWQ or GPTQ, if memory is short. Always with a test on my own task.",
+      "followUps": [
+        "What is the difference between E4M3 and E5M2?",
+        "Which layers would you leave in 16 bits?",
+        "What about the KV cache?"
+      ],
+      "mistakes": [
+        "Comparing formats without saying what is stored in them.",
+        "Saying that fewer bits always mean more speed."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2209.05433",
+        "https://arxiv.org/abs/2411.02355",
+        "https://arxiv.org/abs/2211.10438",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/quantisation"
+      ],
+      "reported": [
+        {
+          "company": "Together AI",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        },
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "does-4bit-speed-up",
+      "tier": "must",
+      "question": "Does a 4-bit model write text faster? When yes, when no?",
+      "tests": "Where is the bottleneck?",
+      "answer": "**It depends on what the hardware is waiting for.**\n\n**Few users: yes, often clearly.** For each token, all weights must be read once. This reading is the limit.\n- 8B model in 16 bits: 16 GB per step. With 1,000 GB per second: at most about 60 steps per second.\n- The same in 4 bits, with scales about 4.6 GB: at most about 215.\n\nThe measured gain is smaller, because the weights must be expanded and other work remains.\n\n**Many users: hardly, sometimes even slower.** With a batch of 100, the weights are read once for 100 texts. Now the *calculation* is the limit, and that is still done in 16 bits. The expanding comes on top. Here, W8A8 (weights and activations in 8 bits) helps more.\n\n**Reading long prompts: hardly.** There too, the calculation is the limit.\n\n**But memory helps indirectly:** if the weights need 5 instead of 16 GB, 11 GB are free for the KV cache. Then more texts fit at the same time, and the whole server gets faster.\n\n**So I ask before I answer:**\n1. How many texts run at the same time?\n2. Which hardware, and does it have fast routines for this format?\n3. Is the problem memory, time to the first word, or the flow?\n\n**And I measure with real load.** A test with a single request shows a gain that disappears with full batches, and the other way round.",
+      "followUps": [
+        "Calculate the upper limit for a 70B model.",
+        "Why does W8A8 help with large batches?",
+        "What does a laptop gain?"
+      ],
+      "mistakes": [
+        "Four times fewer bits, so four times as fast.",
+        "Testing with one user and serving hundreds."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2306.00978",
+        "https://arxiv.org/abs/2411.02355",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/quantisation"
+      ],
+      "reported": [
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/transformer-complexity-inference-optimization-gqa-and-flashattention"
+        },
+        {
+          "company": "Apple",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-vision-encoders-and-llm-bottlenecks"
+        }
+      ]
+    },
+    {
+      "id": "ptq-vs-qat",
+      "tier": "often",
+      "question": "What is the difference between post-training quantisation and quantisation-aware training? When do you need the second?",
+      "tests": "Rounding afterwards, or learning with it.",
+      "answer": "| | After training (PTQ) | During training (QAT) |\n|---|---|---|\n| Needs | The finished model, a small sample | Training data, GPUs, time |\n| Duration | Minutes to hours | Days |\n| 8 bits | Nearly always enough | Rarely needed |\n| 4 bits | Good with GPTQ or AWQ | A bit better |\n| 2 to 3 bits | Clear losses | **Needed** |\n\n**How QAT works:**\n1. In the forward pass, the weights (and often the activations) are rounded, as later in use.\n2. The loss is calculated with these rounded values.\n3. **The problem:** rounding has the gradient 0 almost everywhere.\n4. **The trick (straight-through estimator):** in the backward pass, we pretend that rounding does nothing, and pass the gradient through.\n5. The exact weights are updated. They move to places where rounding hurts little.\n\nIn code: `w + (round(w) - w).detach()` has the value of the rounded weight and the gradient of the exact one.\n\n**When do I choose QAT?**\n- very few bits, for example on a phone or in a car,\n- small models: they have less reserve than large ones,\n- PTQ was tried properly and is not enough,\n- the model is trained anyway.\n\n**Typical mistakes:** switching on the rounding from the first step (better: train first, then round), estimating the scales on wrong data, and rounding in training *differently* from the target hardware.\n\n**In between:** a short fine-tuning with rounding switched on, often with LoRA. This repairs a lot for little money.",
+      "followUps": [
+        "Why does the straight-through estimator work at all?",
+        "How do you handle batch normalisation?",
+        "How would you measure whether it was worth it?"
+      ],
+      "mistakes": [
+        "Suggesting QAT for 8 bits as the first step.",
+        "Forgetting that rounding has no useful gradient."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1712.05877",
+        "https://arxiv.org/abs/2402.17764",
+        "https://arxiv.org/abs/1308.3432",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/quantisation"
+      ],
+      "reported": [
+        {
+          "company": "Waymo",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-model-compression-techniques"
+        },
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "outliers-clipping",
+      "tier": "often",
+      "question": "A tensor contains a few outliers. What do they do to 8-bit rounding, and how do you choose the range?",
+      "tests": "Coarse steps against clipping errors.",
+      "answer": "**What happens:** the scale follows the largest value. Example: 99.9% of the values lie between −1 and 1, one is 100. One step is then 100 / 127 = 0.79. Nearly all normal values become 0 or ±1.\n\n**The choice: two kinds of error.**\n\n| Range | Error of normal values | Error of outliers |\n|---|---|---|\n| Large (nothing is cut) | Large | None |\n| Small (outliers are cut) | Small | Large |\n\n**Ways to find the range:**\n1. **Largest value:** simple, bad with outliers.\n2. **Percentile,** for example 99.9%: robust, but blind to what the outliers mean.\n3. **Smallest squared error:** try some ranges, take the best. Good for weights.\n4. **Smallest error at the output** of the layer: best, more work.\n\n**Careful with activations in LLMs:** the outliers are *not* noise. In a small model, I found an input at 1,369 times the median, always in the same channel. Models use such values. Whoever cuts them off damages the model badly.\n\n**So better than cutting:**\n- **more scales:** one per channel or per token,\n- **smoothing (SmoothQuant):** divide the channel by a factor and multiply the weights by the same one. Mathematically the same result,\n- **separate the outliers:** calculate a few channels in 16 bits (LLM.int8()),\n- **rotate** the space, so that the outlier is spread over all channels (QuaRot),\n- **another format:** FP8 handles this without extra work.\n\n**How I check:** the share of cut values, the error per layer, and the loss of the whole model with only *this* layer rounded.",
+      "followUps": [
+        "How would you find the layer that does the most damage?",
+        "Why do outliers always sit in the same channels?",
+        "What does a histogram tell you before you start?"
+      ],
+      "mistakes": [
+        "Cutting off at 99% without a test.",
+        "Looking only at the average error."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2208.07339",
+        "https://arxiv.org/abs/2211.10438",
+        "https://arxiv.org/abs/2404.00456",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/quantisation"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/fp32-to-int8-tensor-quantization-scale-zero-point-clipping-and-outliers"
+        },
+        {
+          "company": "Together AI",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "prove-quality",
+      "tier": "often",
+      "question": "You quantised a model for a customer. How do you prove that the quality has not suffered?",
+      "tests": "Paired tests, flips, weak spots, a limit agreed in advance.",
+      "answer": "**1. Agree on \"good enough\" before the test.** For example: at most 1 point fewer correct answers in the customer's task, no new errors in the critical group.\n\n**2. Test in layers, from quick to expensive:**\n\n| Test | Shows | Duration |\n|---|---|---|\n| Loss on normal text | Coarse damage | Minutes |\n| Same next word in % | Fine changes | Minutes |\n| General benchmarks | Comparison with others | Hours |\n| **The customer's task** | What counts | Hours |\n| Weak spots | Hidden damage | Hours |\n\n**3. Weak spots that I always check:** long inputs, rare languages, numbers and calculations, code, exact formats, long chains of thought, and behaviour with harmful requests.\n\n**4. Compare in pairs.** The same questions for both models. I count the *flips*:\n\n| | New right | New wrong |\n|---|---|---|\n| Old right | 850 | 40 |\n| Old wrong | 30 | 80 |\n\nThe rate falls from 89% to 88%. But 70 answers have changed. For statistics, only these 70 count: 40 against 30 is not yet clear evidence of a loss (McNemar test). So I need more cases, or I say honestly \"at most about 2.6 points worse\".\n\n**5. Read the 40 new errors.** Are they random, or do they all concern the same topic?\n\n**6. Test the finished product:** the same engine, hardware and settings as in use. Not the version from my notebook.\n\n**7. After the launch:** let old and new run side by side for a share of the traffic, with a quick way back.\n\n**What I give to the customer:** a page with the limit, the results with uncertainty, the known weaknesses, and the exact version.",
+      "followUps": [
+        "How many test cases do you need for a difference of 1 point?",
+        "What if the customer has no test data?",
+        "Why should you fix the random numbers?"
+      ],
+      "mistakes": [
+        "Only naming a public benchmark.",
+        "Comparing averages from different questions."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2411.02355",
+        "https://arxiv.org/abs/2407.09141",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/quantisation"
+      ],
+      "reported": [
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "bert-serving",
+      "tier": "often",
+      "question": "A fine-tuned BERT model is too slow and too expensive in production. What do you do, and in which order?",
+      "tests": "Measure, cheap steps first, then compress.",
+      "answer": "**1. Measure where the time goes.** Tokenising? Waiting in the queue? The model? Often the model is not even half of it. Which target: 95% below how many milliseconds? How many requests?\n\n**2. Free gains, without any change of the model:**\n- **Lengths:** do not fill every text up to 512 tokens. Fill only to the longest in the batch, and group similar lengths. This alone often brings a factor of 2 to 4.\n- **Batches** with a short time limit.\n- **An optimised runtime** that joins operations (ONNX Runtime, TensorRT, torch.compile), and 16 bits on the GPU.\n- **Store repeated inputs.**\n- Evaluation mode, no gradients.\n\n**3. Then fewer bits:**\n- On the **CPU:** 8 bits for weights and activations. Often 2 to 4 times as fast, because processors have special instructions for it.\n- On the **GPU:** 16 bits first, then 8.\n- \"Dynamic\" rounding needs no sample. \"Static\" is faster, but needs one.\n\n**4. Then a smaller model:** distillation into 6 or 4 layers, with the fine-tuned model as the teacher. More work, but the largest gain.\n\n**5. Or a cascade:** a small model answers the easy cases, the large one the rest.\n\n**Check after each step:** quality per class, above all rare ones, and the agreement with the old model. Time at the 95th and 99th percentile *under load*.\n\n**CPU or GPU?** With few requests, a CPU is often cheaper. A GPU pays off only when it is busy.\n\n**What I would tell the interviewer:** I start with the lengths and the runtime, because they cost no quality. Rounding and distillation come after that.",
+      "followUps": [
+        "What is the difference between dynamic and static quantisation?",
+        "How do you group requests by length without long waits?",
+        "When would you replace BERT completely?"
+      ],
+      "mistakes": [
+        "Starting with a new model.",
+        "Measuring the average with a single request."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1712.05877",
+        "https://arxiv.org/abs/1910.01108",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/quantisation"
+      ],
+      "reported": [
+        {
+          "company": "eBay",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/optimizing-bert-inference-latency-and-throughput-for-a-production-nlp-service"
+        }
+      ]
+    },
+    {
+      "id": "group-size-memory",
+      "tier": "often",
+      "question": "A 70B model is stored in 4 bits with groups of 32 weights. How large is it really, and what does the group size change?",
+      "tests": "Counting the scales.",
+      "answer": "**The naive answer:** 70 billion × 0.5 bytes = 35 GB. **It is not complete,** because each group needs its own scale, and often a zero point.\n\n**With a 16-bit scale and a 4-bit zero point per group:**\n\n| Group | Extra bits per weight | Bits together | 70B model |\n|---|---|---|---|\n| 32 | 20 / 32 = 0.63 | 4.63 | 40.5 GB |\n| 64 | 0.31 | 4.31 | 37.7 GB |\n| 128 | 0.16 | 4.16 | 36.4 GB |\n| A whole row (8,192) | almost 0 | 4.00 | 35.0 GB |\n\n**Smaller groups, better quality:** an outlier spoils only its own group. In a small test with 4 bits: one scale per row, loss 3.78. Groups of 32: 3.45. The original: 3.27.\n\n**The price of small groups:** more memory, and more work when expanding.\n\n**What else is often left out:**\n- the embeddings and the output layer usually stay in 16 bits. For 128,000 tokens × 8,192 × 2 bytes, that is about 2 GB *each*,\n- the KV cache comes on top, and is not in 4 bits by itself.\n\n**How to save the scales themselves:** store them in 8 bits too, with one more scale for several groups. QLoRA calls this double quantisation. GGUF formats do something similar.\n\n**My usual choice:** groups of 128 for GPUs, 32 for very small models or 3 bits.\n\n**Does it fit on one 48 GB card?** Weights 38 to 42 GB, so 3 to 6 GB remain for cache and working space after a reserve. That is enough for a few users with short texts, not for a service.",
+      "followUps": [
+        "How would you store the scales more efficiently?",
+        "Why are embeddings left in 16 bits?",
+        "What changes with symmetric rounding?"
+      ],
+      "mistakes": [
+        "Multiplying only by 0.5 bytes.",
+        "Forgetting the cache."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2210.17323",
+        "https://arxiv.org/abs/2306.00978",
+        "https://arxiv.org/abs/2305.14314",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/quantisation"
+      ],
+      "reported": []
+    },
+    {
+      "id": "quantise-with-agent",
+      "tier": "senior",
+      "question": "You may use an AI coding agent to speed up a small language model and convert it to INT8. How do you work, and how do you make sure that the result is right?",
+      "tests": "Steering and verification, not typing.",
+      "answer": "**The interviewer watches how I check, not how fast the agent writes.**\n\n**1. Before the first change: a safety net.**\n- Run the original and save its results: scores for fixed inputs, 200 generated characters with a fixed random seed, the loss on a test text.\n- Measure the time properly: warm up, several runs, median.\n- Profile: where does the time go?\n\n**2. Small tasks, one after another,** each with a test that I define:\n\n| Step | My check |\n|---|---|\n| Replace loops with matrix operations | The same scores up to 0.00001 |\n| Do not recalculate the whole context | The same text, character by character |\n| Weights in INT8, one scale per row | Error at most half a step; loss |\n| INT8 matrix multiplication | Compared with the float version |\n\n*First* make it fast with the same result, *then* round. Otherwise I cannot tell errors and rounding apart.\n\n**3. I read every change.** What agents like to get wrong here:\n- 8-bit sums overflow, because no 32-bit numbers are used,\n- the zero point is missing in one place,\n- \"INT8\" that is expanded back to float before the multiplication. The file is smaller, but nothing is faster,\n- the test is changed instead of the code,\n- the scale is calculated from the test data.\n\n**4. Judge honestly:** size, time and loss before and after, in one table. For a very small model, INT8 can be *slower* in Python, because the conversion costs more than it saves. If so, I say it.\n\n**5. Explain:** I must be able to justify each line, also the ones the agent wrote. If I do not understand something, I ask or write it myself.\n\n**The most important sentence of my work order:** \"Do not change the tests. If one fails, tell me why.\"",
+      "followUps": [
+        "Which tests would you write first?",
+        "What do you do if the agent's version is faster but slightly different?",
+        "How would you divide the time in the interview?"
+      ],
+      "mistakes": [
+        "Letting the agent do everything in one step.",
+        "Trusting the tests that the agent wrote for itself."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1712.05877",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/quantisation"
+      ],
+      "reported": [
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/speed-up-and-int8-quantize-a-character-level-language-model-with-an-ai-coding-agent"
+        }
+      ]
+    },
+    {
+      "id": "multimodal-limits",
+      "tier": "senior",
+      "question": "You must run a model for text and images on hardware with too little memory and strict time limits. What do you change?",
+      "tests": "Budget first, then model, input and serving.",
+      "answer": "**1. Make a budget.** Example: 24 GB card, 8B language model, image encoder with 0.6B, 8 users, answer starts within 1 s.\n\n| | 16 bits | After the changes |\n|---|---|---|\n| Language model | 16 GB | 4.6 GB (4 bits, with scales) |\n| Image encoder | 1.2 GB | 1.2 GB (stays) |\n| KV cache, 8 × 4,000 tokens | 4.2 GB | 2.1 GB (8 bits) |\n| Reserve 10% | 2.4 GB | 2.4 GB |\n| **Together** | **23.8 GB, too tight** | **10.3 GB** |\n\n**2. The largest lever is often the input, not the bits.** An image can become 1,000 tokens or more. A smaller resolution or merged tokens quickly save half of the reading time. For video: fewer frames, chosen by change.\n\n**3. The bits, by part:**\n- **language model:** 4 bits with AWQ or GPTQ. *The sample must contain images,* because their tokens have other values than words,\n- **image encoder:** small, but sensitive. Leave it in 16 bits or go to 8,\n- **the connecting layer:** leave it in 16 bits.\n\n**4. Serving:**\n- store the result of the image encoder, if several questions are asked about one image,\n- batches with similar image sizes,\n- easy questions to a smaller model.\n\n**5. If this is not enough:** a smaller model, trained by distillation on my task.\n\n**6. Quality, separately:** reading small text, counting, places in the image, normal text questions. Smaller images damage the first ones first. An average over everything would hide this.\n\n**What I would do first:** measure how the time is divided between encoder, reading and writing. Then I know which of these points is worth it.",
+      "followUps": [
+        "What would you do on a phone?",
+        "How do you choose the resolution per image?",
+        "What changes for video?"
+      ],
+      "mistakes": [
+        "Rounding everything to 4 bits at once.",
+        "Calibrating only with text."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2306.00978",
+        "https://arxiv.org/abs/2411.02355",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/quantisation"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-to-deploy-and-tune-multimodal-models"
+        },
+        {
+          "company": "TikTok",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-multimodal-deployment-under-compute-limits"
+        }
+      ]
+    },
+    {
+      "id": "integer-matmul",
+      "tier": "senior",
+      "question": "How do you multiply two quantised matrices using only integers? Derive the formula with zero points.",
+      "tests": "Expanding the product, 32-bit sums, constant terms.",
+      "answer": "**Start:** x = sx · (qx − zx) and w = sw · (qw − zw). For one entry of the product:\n\n`y = sx · sw · sum of (qx − zx) · (qw − zw)`\n\n**Multiplied out, four parts:**\n\n`sum(qx·qw) − zx · sum(qw) − zw · sum(qx) + n · zx · zw`\n\n| Part | When is it known? |\n|---|---|\n| sum(qx·qw) | Only now: the real integer multiplication |\n| zx · sum(qw) | **In advance,** it depends only on the weights |\n| zw · sum(qx) | Only now, needs an extra sum |\n| n · zx · zw | In advance |\n\n**That is why weights are rounded symmetrically:** with zw = 0, the two last parts disappear. What remains is the multiplication and a constant.\n\n\n```python\nimport numpy as np\n\ndef int_matmul(qx, zx, qw):\n    \"\"\"x: 8 bits with zero point zx. w: 8 bits, symmetric (zero point 0). Everything in integers.\"\"\"\n    raw = qx.astype(np.int32) @ qw.astype(np.int32)                    # sums need 32 bits\n    return raw - zx * qw.astype(np.int32).sum(0)                       # the second part is known in advance\n\nrng = np.random.default_rng(0)\nx, w = rng.random((4, 64)) * 3, rng.normal(0, 0.1, (64, 8))            # x is only positive\nsx, zx = x.max() / 255, -128\nsw = np.abs(w).max(0) / 127                                            # one scale per output channel\nqx = np.clip(np.round(x / sx) + zx, -128, 127).astype(np.int8)\nqw = np.round(w / sw).astype(np.int8)\ny = int_matmul(qx, zx, qw) * (sx * sw)\nprint(round(float(np.abs(y - x @ w).max() / np.abs(x @ w).max()), 3))   # 0.007\n```\n\n**Why 32 bits for the sum?** One product of two 8-bit numbers is up to 16,384 in size. After 64 terms, that is already a million. 16 bits (32,767) would overflow after two terms.\n\n**Back to 8 bits** for the next layer: multiply by sx · sw / sy, round, add zy, clip. Without floating-point numbers, this factor is written as a 32-bit integer and a shift to the right.\n\n**One scale per output channel** (as in the code) costs nothing extra: only the last factor changes. One scale per *input* channel would not work so simply, because different scales would be added in one sum. SmoothQuant therefore moves this difference into the weights beforehand.\n\n**What stays in floating point in LLMs:** softmax and normalisation, usually.",
+      "followUps": [
+        "How do you replace the float factor by a shift?",
+        "Why does one scale per input channel not work?",
+        "What is faster here on a CPU, and why?"
+      ],
+      "mistakes": [
+        "Adding in 8 or 16 bits.",
+        "Restoring to float before the multiplication and calling it INT8."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1712.05877",
+        "https://arxiv.org/abs/2211.10438",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/quantisation"
+      ],
+      "reported": []
+    }
+  ]
+}

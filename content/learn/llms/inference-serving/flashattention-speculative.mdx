@@ -3,10 +3,163 @@ title: "FlashAttention, speculative decoding, prefix caching"
 description: "Explain three techniques that make inference faster."
 id: "10-flashattention-speculative"
 number: "10.5"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 11
+minutes: 24
 difficulty: intermediate
 topics: ["FlashAttention and memory traffic","Speculative decoding with a draft model","Prefix and prompt caching","When each helps"]
 ---
+
+Most tricks for speed cost some quality. These three do not. They give the **same result**, only faster, because they avoid work that was never necessary. Amazon and TikTok ask why FlashAttention is fast, SpaceX lets you program speculative decoding, and Character.AI tests whether you can build a prompt without destroying the cache. By the end of this lesson you will be able to:
+
+- explain FlashAttention without the word "approximation",
+- say why a small model can speed up a large one, and when it does not,
+- build prompts that are cheap to repeat,
+- choose the right trick for a given problem.
+
+## FlashAttention and memory traffic
+
+Attention compares every token with every other one. For 4,096 tokens, that is a table of 16.8 million scores for each head. The usual way writes this table to memory, reads it again for the softmax, writes it, and reads it a third time.
+
+**The calculation is not the problem. The transport is.** A GPU has two kinds of memory:
+
+| | Size | Speed |
+|---|---|---|
+| Main memory (HBM) | Many gigabytes | Slow |
+| Memory on the chip (SRAM) | Some megabytes | About ten times faster or more |
+
+<VideoEmbed id="gBMO1JZav44" title="Why normal attention is slow" credit="Jia-Bin Huang" start={121} end={207} />
+
+**FlashAttention** never writes the table. It works in small tiles that fit on the chip: take some queries and some keys, calculate, add to the result, forget the scores.
+
+**But the softmax needs the whole row, doesn't it?** This is the clever part. It is enough to keep three running values for each query: the largest score so far, the sum so far, and the output so far. When a larger score appears, the old sums are corrected. At the end, the result is exact.
+
+In the notebook, you program this in ten lines. The difference to the usual way is 0.00001, and instead of 16.8 million numbers, only 1 million are held at once.
+
+**What it changes, and what not:**
+
+- The *number of calculations* still grows with the square of the length.
+- The *memory* no longer does. It grows only with the length.
+- The original paper reports 2 to 4 times the speed of other optimised versions.
+- **You usually need to do nothing.** In PyTorch it is behind `scaled_dot_product_attention`.
+
+It helps with long inputs, so in training and when *reading* a prompt. When writing single tokens, there is only one query, and no large table.
+
+## Speculative decoding with a draft model
+
+A large model writes one token per pass. But many tokens are easy. After "The capital of", even a tiny model knows what comes.
+
+**The trick:** a model can *check* several tokens in one pass, for about the price of writing one.
+
+1. A small, fast model (the **draft**) guesses the next 4 tokens.
+2. The large model checks all 4 in one pass.
+3. The guesses are kept up to the first wrong one.
+4. There the large model puts its own token. So each pass gives *at least* one.
+
+<VideoEmbed id="S-8yr_RibJ4" title="Guessing is hard, checking is easy" credit="Efficient NLP" start={94} end={147} />
+
+**Is the text really the same?** Yes. Always taking the best token, a guess counts only if the large model would have written the same. When drawing by chance, there is an exact rule for accepting, so that the *probabilities* are those of the large model. The notebook checks this with 400,000 draws.
+
+**The draft does not have to be a model.** When you edit a text, most of the answer is already in the prompt. So you can simply *copy* what followed there. That costs almost nothing.
+
+Look at real runs:
+
+<SpecReplay />
+
+**And the speed?** On a normal processor, the notebook measures:
+
+| | Story | Rewriting code |
+|---|---|---|
+| Small model, 4 guesses | 1.0× | 1.4× |
+| Small model, 8 guesses | **0.7×** | 1.3× |
+| Copying, 8 guesses | 1.0× | **3.6×** |
+
+A surprise for many: **speculative decoding can make things slower.** Our draft is not much smaller than the large model, and a story is hard to guess. The formula behind it: if each guess is accepted with probability $a$, a round with $k$ guesses gives
+
+$$
+\frac{1 - a^{k+1}}{1 - a}\ \text{tokens}
+$$
+
+and costs one large pass plus $k$ small ones.
+
+**It works well if:**
+
+- the draft is *much* smaller, for example a tenth or less,
+- the text is predictable: code, tables, editing, repeated phrases,
+- few users are served. With a full batch, the GPU has no free computing power for guesses.
+
+**Newer variants** build the draft into the large model itself: small additional heads (Medusa, EAGLE), or models that already learned to predict several tokens in training.
+
+## Prefix and prompt caching
+
+An assistant has a system prompt of 5,000 tokens. Every request begins with the same 5,000. Why read them again each time?
+
+**Prefix caching** keeps the KV cache of the beginning (lesson 10.2) and reads only what is new. From the notebook, with 903 shared tokens and 9 new ones:
+
+| | Time |
+|---|---|
+| Read everything | 1,398 ms |
+| **Reuse the beginning** | **83 ms** |
+
+The scores are the same.
+
+**The iron rule: only an identical beginning counts.** The keys and values of a token depend on *everything before it*. So one different token makes all that follows useless:
+
+| Change | Reusable tokens |
+|---|---|
+| Another question at the end | 896 of 912 |
+| Time of day at the end | 896 of 920 |
+| One word in rule 20 of 40 | 432 of 912 |
+| **Time of day at the beginning** | **0 of 920** |
+
+<VideoEmbed id="Q_U4pRggC5I" title="How prompts break the cache by accident" credit="Efficient NLP" start={170} end={240} />
+
+**So build prompts from stable to changing:**
+
+1. Tools and system instructions
+2. Examples and documents
+3. The conversation so far
+4. What is new: question, date, user name
+
+**With providers,** this is called *prompt caching*, and it saves money too. With the Claude API, for example, reading from the cache [usually costs a tenth](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) of the normal input price, but *writing* into it costs a quarter more. It is kept for 5 minutes, or an hour for a higher price. So it does not pay off for prompts that are never repeated.
+
+**On your own server,** engines find known beginnings automatically: they give each block of tokens a fingerprint that also contains the block before it. With several servers, requests with the same beginning should go to the same one.
+
+## When each helps
+
+| Your problem | Try |
+|---|---|
+| Long texts in training or reading | FlashAttention (probably already switched on) |
+| First word comes late, prompts begin the same | **Prefix caching** |
+| Text flows slowly, few users | **Speculative decoding** |
+| Editing text or code | Copying from the prompt as a draft |
+| Many users, GPU is full | Continuous batching, fewer bits (10.3, 10.4) |
+
+**Measure first:** is the waiting before the first word, or between the words? Prefix caching helps only with the first, speculative decoding only with the second.
+
+## Notebook
+
+It takes about a minute on a CPU and downloads two small models (1 GB):
+
+- Attention in tiles, with exactly the same result.
+- The rule for accepting guesses, tested with 400,000 draws.
+- Speculative decoding with two real models, and with copying.
+- When a draft is worth it, and when not.
+- Reusing a prompt, and four ways to break the cache.
+
+<OpenInColab notebook="notebooks/inference-serving/flashattention-speculative.ipynb" />
+
+### Common mistakes
+
+- Calling FlashAttention an approximation, or saying that it needs fewer calculations.
+- Confusing FlashAttention (traffic) with PagedAttention (room for the cache).
+- Promising 3 times the speed from speculative decoding without knowing the texts and the load.
+- Believing that a bad draft makes the answer worse. It only makes it slower.
+- Putting the date, a random number or the user's name at the beginning of a prompt.
+- Building JSON with a changing order of the fields.
+- Changing the list of tools in the middle of a conversation.
+
+## Interview questions
+
+<InterviewQA lesson="10-flashattention-speculative" />

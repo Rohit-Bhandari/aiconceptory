@@ -1,0 +1,366 @@
+{
+  "lesson": "10-flashattention-speculative",
+  "researched": "2026-12-25",
+  "questions": [
+    {
+      "id": "flashattention-why-fast",
+      "tier": "must",
+      "question": "What is FlashAttention? It does not reduce the number of calculations, so why is it faster?",
+      "tests": "Memory traffic, tiles, exactness.",
+      "answer": "**FlashAttention calculates exactly the same attention, but without ever writing the large table of scores to the main memory of the GPU.**\n\n**The problem:** for n tokens, the table has n × n entries per head. For 4,096 tokens, that is 16.8 million. The usual way writes it, reads it for the softmax, writes it again, and reads it for the weighted sum. The computing units wait for the memory.\n\n**The background:** the memory on the chip (SRAM) is about ten times faster or more than the main memory (HBM), but it holds only megabytes.\n\n**The solution, in three parts:**\n1. **Tiles:** take a block of queries and a block of keys that fit on the chip.\n2. **Everything in one go:** score, softmax and weighted sum for this tile, directly one after the other.\n3. **A running softmax:** keep only the largest score, the sum and the output so far. If a larger score appears, correct the old values. In the end, the result is exact.\n\n| | Usual | FlashAttention |\n|---|---|---|\n| Calculations | n² | n² (slightly more) |\n| Extra memory | n² | **n** |\n| Memory traffic | High | Much lower |\n| Result | Exact | Exact |\n\nIn training, the backward pass does not store the table either. It calculates the tiles again. This is still faster than reading them.\n\n**Where does it help most?** Long texts, training, reading prompts. When writing single tokens, there is only one query, so no large table, and little gain.\n\n**In practice:** `scaled_dot_product_attention` in PyTorch uses it if the hardware and the type of mask allow it.",
+      "followUps": [
+        "How does the running softmax work?",
+        "Does it change the maximum context length?",
+        "When does PyTorch not use it?"
+      ],
+      "mistakes": [
+        "Calling it an approximation.",
+        "Saying that it makes attention linear in time."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2205.14135",
+        "https://arxiv.org/abs/2307.08691",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/flashattention-speculative"
+      ],
+      "reported": [
+        {
+          "company": "TikTok",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-flashattention-kv-cache-and-rope"
+        },
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/optimize-attention-for-long-sequences"
+        },
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/transformer-complexity-inference-optimization-gqa-and-flashattention"
+        }
+      ]
+    },
+    {
+      "id": "speculative-explained",
+      "tier": "must",
+      "question": "What is speculative decoding? Why does the output stay the same, and when does it not help?",
+      "tests": "Checking is cheap, the acceptance rule, honest limits.",
+      "answer": "**A small, fast model guesses the next k tokens. The large model checks all of them in one pass.** Correct guesses are kept, the first wrong one is replaced by the large model.\n\n**Why is this faster?** When writing, the large model mostly waits for its weights to be read. Checking 5 tokens needs only *one* such reading, almost as cheap as writing one token.\n\n**Why is the output the same?**\n- *Always the best token:* a guess counts only if the large model would choose the same.\n- *Drawing by chance:* accept with probability min(1, p_large / p_small). After a rejection, draw from the part that the small model gave too little. Together, this gives exactly the distribution of the large model.\n\nSo a bad draft costs *time*, never *quality*.\n\n**How much does it bring?** If each guess is right with probability a: (1 − a^(k+1)) / (1 − a) tokens per pass. For a = 0.8 and k = 4, that is 3.4. From this, the time for the draft must be subtracted.\n\n**When it does not help:**\n- **Full batches.** The GPU has no free computing power, and rejected guesses are wasted work.\n- **Unpredictable text,** such as stories with a high temperature.\n- **The draft is too large.** In a small test with a draft of about 40% of the size, a story got no faster, with 8 guesses even slower (0.7×).\n- **Reading long prompts.** It does not speed up the first word.\n\n**Where it is strong:** code, tables, editing. Here, simply *copying* from the prompt can serve as the draft: 3.6× in the same test.\n\n**Variants without a second model:** additional heads on the large model (Medusa, EAGLE), or models trained to predict several tokens.",
+      "followUps": [
+        "How do you choose k?",
+        "Which conditions must the draft model meet?",
+        "What happens to the KV cache after a rejection?"
+      ],
+      "mistakes": [
+        "Saying that quality suffers a little.",
+        "Promising a fixed factor."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2211.17192",
+        "https://arxiv.org/abs/2302.01318",
+        "https://arxiv.org/abs/2401.10774",
+        "https://arxiv.org/abs/2401.15077",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/flashattention-speculative"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Together AI",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "prefix-caching",
+      "tier": "must",
+      "question": "Explain prefix caching (prompt caching). When is it worth it, and what makes a stored beginning useless?",
+      "tests": "The exact match, and why.",
+      "answer": "**Idea:** if many requests begin with the same text, its KV cache is kept. The next request reads only what is new.\n\n**What is saved?** The *reading* of the prompt: time to the first word and computing cost. In a small test with 903 shared and 9 new tokens: 83 instead of 1,398 ms. The speed of *writing* does not change.\n\n**What makes it useless? The first different token, and then everything after it.** The reason: from the second layer on, the keys and values of a token contain information about all earlier ones.\n\n| Change | Reusable |\n|---|---|\n| New question at the end | Nearly everything |\n| One word in the middle | Up to there |\n| Time of day at the beginning | **Nothing** |\n| Another order of the tools | From there on nothing |\n| Another model or adapter | Nothing |\n\n**So the order of a prompt is:** stable first, changing last. Tools, instructions, examples, documents, conversation, new question.\n\n**When is it worth it?**\n- long shared instructions, conversations, agents with many steps, several questions about one document.\n\n**When not?**\n- short prompts, or prompts that are never repeated. With some providers, *writing* into the cache costs extra. With the Claude API, for example, it costs 25% more, and reading usually costs a tenth. So it already pays off with the second use within the storage time.\n\n**Risks:**\n- *Privacy:* a shared cache between customers can reveal through its speed what others have asked. So keep it separate for each customer.\n- *Memory:* stored beginnings occupy room. The ones unused for the longest time are removed.",
+      "followUps": [
+        "How does the server find the longest known beginning?",
+        "Can you reuse a document in the middle of the prompt?",
+        "How would you measure the success?"
+      ],
+      "mistakes": [
+        "Believing that similar prompts are enough.",
+        "Confusing it with storing finished answers."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2312.07104",
+        "https://arxiv.org/abs/2311.04934",
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/flashattention-speculative"
+      ],
+      "reported": [
+        {
+          "company": "Character.AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Moonshot AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "implement-speculative",
+      "tier": "must",
+      "question": "Implement greedy speculative decoding for a given large and small model. How do you test it?",
+      "tests": "Index of the check, bonus token, stop token.",
+      "answer": "```python\ndef speculative(target, draft, prompt, count, k, stop=None):\n    \"\"\"target(tokens) returns the best next token after EVERY position. draft(tokens) returns one token.\"\"\"\n    text, passes = list(prompt), 0\n    while len(text) - len(prompt) < count:\n        room = count - (len(text) - len(prompt))\n        guess = []\n        for _ in range(min(k, room - 1)):                       # one token always comes from the target\n            guess.append(draft(text + guess))\n        best = target(text + guess)[len(text) - 1:]             # one pass checks all guesses\n        passes += 1\n        ok = 0\n        while ok < len(guess) and guess[ok] == best[ok]:\n            ok += 1\n        new = guess[:ok] + [best[ok]]                           # the correction, or a bonus token\n        if stop in new:\n            return text[len(prompt):] + new[:new.index(stop) + 1], passes\n        text += new\n    return text[len(prompt):], passes\n\ntarget = lambda ts: [(3 * t + 1) % 10 for t in ts]\ndraft = lambda ts: (3 * ts[-1] + 1) % 10 if ts[-1] != 4 else 0      # wrong after a 4\nprint(speculative(target, draft, [1], count=8, k=3))               # ([4, 3, 0, 1, 4, 3, 0, 1], 3)\nperfect = lambda ts: target(ts)[-1]\nprint(speculative(target, perfect, [1], count=8, k=3))             # ([4, 3, 0, 1, 4, 3, 0, 1], 2)\n```\n\n**What I explain:**\n- **The index.** The prediction after position i is a statement about position i + 1. So I start at the *last known* token: `[len(text) - 1:]`. This is the most frequent mistake.\n- **k guesses, k + 1 predictions.** If all guesses are right, the last prediction is a free extra token.\n- **At least one token per pass,** even if everything was wrong.\n- **The stop token** can lie in the middle of the accepted guesses. Everything after it is dropped.\n- **`room - 1`:** no guesses beyond the limit.\n\n**Reading the example:** 8 tokens in 3 passes with a draft that is sometimes wrong, and in 2 passes with a perfect one. Alone, the large model needs 8.\n\n**The most important test:** for random models, prompts and k, the result must be *exactly* the same as with the large model alone. Also: k = 0, a draft that is always wrong, and one that is always right.\n\n**With a KV cache** comes one more step: after a rejection, the entries of the wrong tokens must be removed from *both* caches. If this is forgotten, the text is right at first and then drifts away.\n\n**For drawing by chance,** the comparison `guess == best` is replaced by the rule with min(1, p/q). Then I test the frequencies, not single texts.",
+      "followUps": [
+        "How long must the caches be after each round?",
+        "How do you do this for a batch?",
+        "What changes with temperature?"
+      ],
+      "mistakes": [
+        "Comparing the guess with the prediction at the same position.",
+        "Forgetting the extra token."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2211.17192",
+        "https://arxiv.org/abs/2302.01318",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/flashattention-speculative"
+      ],
+      "reported": [
+        {
+          "company": "SpaceX",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-and-benchmark-speculative-decoding"
+        }
+      ]
+    },
+    {
+      "id": "acceptance-proof",
+      "tier": "often",
+      "question": "Show that speculative sampling draws exactly from the distribution of the large model.",
+      "tests": "Two ways to a token, added up.",
+      "answer": "**Names:** p is the distribution of the large model, q that of the small one. x is a token.\n\n**The rule:**\n1. Draw x from q.\n2. Accept with probability min(1, p(x) / q(x)).\n3. If rejected, draw from the rest: r(x) = max(0, p(x) − q(x)) / Z, where Z is the sum of max(0, p − q).\n\n**A token x can come out in two ways.**\n\n*Way 1, drawn and accepted:*\n\n`q(x) · min(1, p(x)/q(x)) = min(q(x), p(x))`\n\n*Way 2, something was rejected, then x was drawn from the rest.* The probability of a rejection is\n\n`1 − sum of min(q, p) = sum of (p − min(q, p)) = sum of max(0, p − q) = Z`\n\nSo way 2 has the probability `Z · max(0, p(x) − q(x)) / Z = max(0, p(x) − q(x))`.\n\n**Added up:** `min(q, p) + max(0, p − q) = p(x)`. Done.\n\n**What this also shows:**\n- The share of accepted guesses is the sum of min(p, q). It is 1 if both models agree, and 0 if they have nothing in common.\n- The draft may be as bad as it likes. The result stays right.\n\n**A test with numbers:** p = (0.5, 0.25, 0.15, 0.1), q = (0.2, 0.6, 0.15, 0.05). Accepted: 0.2 + 0.25 + 0.15 + 0.05 = 65%. With 400,000 draws, I found 0.501, 0.250, 0.150, 0.099.\n\n**Important in practice:** p and q must be the distributions *after* temperature and top-p, with the same settings for p as without speculation. If q(x) = 0, x can never be drawn there, so there is no division by zero.\n\n**For several tokens in a row,** the argument holds step by step, because after the first rejection everything else is thrown away.",
+      "followUps": [
+        "Why may you not simply draw from p after a rejection?",
+        "What happens at temperature 0?",
+        "How does this work with several drafts at once?"
+      ],
+      "mistakes": [
+        "Drawing from p instead of the rest after a rejection.",
+        "Showing it only for the best token."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2211.17192",
+        "https://arxiv.org/abs/2302.01318",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/flashattention-speculative"
+      ],
+      "reported": [
+        {
+          "company": "SpaceX",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-and-benchmark-speculative-decoding"
+        }
+      ]
+    },
+    {
+      "id": "speculative-gain",
+      "tier": "often",
+      "question": "Your draft model is accepted in 70% of the cases and needs 10% of the time of the large model. How many tokens should it guess, and what do you gain?",
+      "tests": "Expected tokens divided by cost.",
+      "answer": "**Tokens per round:** with k guesses, each right with probability a, on average\n\n`(1 − a^(k+1)) / (1 − a)`\n\n**Cost per round:** 1 + k · c, with c = 0.1.\n\n| k | Tokens | Cost | Gain |\n|---|---|---|---|\n| 1 | 1.70 | 1.1 | 1.55 |\n| 2 | 2.19 | 1.2 | 1.82 |\n| 3 | 2.53 | 1.3 | 1.95 |\n| **4** | **2.77** | **1.4** | **1.98** |\n| 5 | 2.94 | 1.5 | 1.96 |\n| 8 | 3.20 | 1.8 | 1.78 |\n\n**Answer:** about 4 guesses, almost twice as fast. The curve is flat, so 3 to 5 are all fine.\n\n**Why does more not help?** The 8th guess counts only if all 7 before it were right: 0.7⁷ = 8%. But it always costs.\n\n**If the draft costs nothing** (copying from the prompt): the gain still rises with k, up to 1 / (1 − a) = 3.3 at most.\n\n**If the draft costs 40%:** with a = 0.7 and k = 2, only 1.22 remain. With 8 guesses, it is 0.76: slower than without.\n\n**What the calculation hides:**\n- a is not constant. It is high within a word or a phrase and low at the beginning of a new thought. So good systems stop guessing when the draft is unsure.\n- Checking 5 tokens costs a little more than writing one, and much more with a full batch.\n- a depends on the topic. I would measure it per type of request and adjust k while running.\n\n**What I would do with real traffic:** switch it off when the batch is full, and on when the load is low.",
+      "followUps": [
+        "Derive the formula.",
+        "How would you adjust k while running?",
+        "What happens to a at a higher temperature?"
+      ],
+      "mistakes": [
+        "Calculating k × a tokens.",
+        "Leaving out the time for the draft."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2211.17192",
+        "https://arxiv.org/abs/2401.15077",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/flashattention-speculative"
+      ],
+      "reported": [
+        {
+          "company": "Together AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "compare-attention-tricks",
+      "tier": "often",
+      "question": "FlashAttention, sliding window and grouped-query attention: what does each one save, and when do you use it?",
+      "tests": "Three different costs.",
+      "answer": "**They do not compete. Each one saves something else, and many models use all three.**\n\n| | FlashAttention | Sliding window | Grouped-query (GQA) |\n|---|---|---|---|\n| Changes the result? | **No** | Yes | Yes |\n| Saves | Memory traffic | Calculations *and* cache | Size of the cache |\n| Growth of the work | Still n² | n × window | Still n² |\n| When is it decided? | Any time, only code | In training | In training |\n| Helps most with | Training, long prompts | Very long texts | Writing, many users |\n\n**One sentence for each:**\n- **FlashAttention:** the same calculation, but in tiles, so that the large table is never stored.\n- **Sliding window:** each token sees only the last W tokens. Older information arrives only indirectly, through the layers.\n- **GQA:** several query heads share one pair of key and value heads. The cache becomes 4 to 8 times smaller.\n\n**Which problem do I have?**\n- *Memory overflows in training with long texts:* FlashAttention first. It is free.\n- *Too few users fit on the GPU:* a model with GQA, then a cache with fewer bits.\n- *Texts with 500,000 tokens:* window in most layers, full attention in a few, so that distant details are not lost.\n- *The model is finished:* only FlashAttention is possible without training.\n\n**A trap:** cutting a window out of a model that was not trained for it damages it badly.\n\n**A fourth one that belongs here:** PagedAttention changes neither calculation nor size, only *where* the cache is stored.",
+      "followUps": [
+        "Which of these does Mistral 7B use?",
+        "How do you combine window and full attention?",
+        "What does multi-head latent attention add?"
+      ],
+      "mistakes": [
+        "Presenting them as alternatives.",
+        "Saying that FlashAttention makes long texts linear."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2205.14135",
+        "https://arxiv.org/abs/2305.13245",
+        "https://arxiv.org/abs/2310.06825",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/flashattention-speculative"
+      ],
+      "reported": [
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "prompt-builder",
+      "tier": "often",
+      "question": "Build the prompt for the next turn of a chat under a fixed token limit. The server uses a prefix cache. What do you watch?",
+      "tests": "Stable beginning, dropping in blocks.",
+      "answer": "**The conflict:** when the conversation gets too long, something must go. Dropping the oldest turn changes the text right after the system prompt. So everything behind it must be read again, *at every turn*.\n\n**The solution: drop several turns at once, and rarely.** Then the beginning stays the same for a while.\n\n\n```python\ndef build_prompt(system, turns, question, count, budget, keep_block=4):\n    \"\"\"system, question: texts. turns: list of texts, oldest first. count(text): number of tokens.\"\"\"\n    room = budget - count(system) - count(question)\n    if room < 0:\n        raise ValueError(\"system prompt and question do not fit\")\n    start = 0\n    while sum(count(t) for t in turns[start:]) > room:\n        start += keep_block                             # drop several turns at once, not one\n    return [system, *turns[start:], question]\n\ncount = lambda text: len(text.split())\nturns = [f\"turn {i} has five words\" for i in range(12)]           # 5 words each\nfor n in (8, 9, 10, 11, 12):\n    print(n, build_prompt(\"rules\", turns[:n], \"new question\", count, budget=48)[1][:7])\n# 8 turn 0 \n# 9 turn 0 \n# 10 turn 4 \n# 11 turn 4 \n# 12 turn 4 \n```\n\n**What the example shows:** up to 9 turns fit. At turn 10, the first four are dropped together. At 11 and 12, the beginning is unchanged, so the cache still works. If only one were dropped each time, it would be lost at every turn from then on.\n\n**Further rules:**\n- **The beginning is identical byte for byte:** no date, no user name, no changing order of the tools. These go to the end, next to the question.\n- **Never change old turns.** Not even \"just\" formatting.\n- **Summarise instead of dropping:** also rarely and in large steps. The summary then stays fixed.\n- **Cut only at whole turns.** A question without its answer, or a tool result without its call, confuses the model.\n- **Leave room for the answer.** The limit applies to both together.\n\n**How large should the step be?** Large steps: the cache holds longer, but more is forgotten at once. I would drop to about half of the limit.\n\n**What I measure:** share of tokens from the cache, time to the first word, and whether the bot forgets important things.\n\n**Tests:** never above the limit, system prompt and question always present, the beginning stays the same for several turns.",
+      "followUps": [
+        "What do you do with a very long single message?",
+        "How do you keep an important fact from the beginning?",
+        "How does this change with a summary?"
+      ],
+      "mistakes": [
+        "Dropping exactly one turn each time.",
+        "Writing the current time into the system prompt."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+        "https://arxiv.org/abs/2312.07104",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/flashattention-speculative"
+      ],
+      "reported": [
+        {
+          "company": "Character.AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "implement-block-attention",
+      "tier": "often",
+      "question": "Implement attention so that the full table of scores is never stored, with exactly the same result.",
+      "tests": "Running maximum and corrected sums.",
+      "answer": "```python\nimport numpy as np\n\ndef attention_in_blocks(q, k, v, block):\n    \"\"\"Exact attention. Never holds more than len(q) x block scores.\"\"\"\n    top = np.full((len(q), 1), -np.inf)                 # largest score so far\n    total = np.zeros((len(q), 1))                       # sum of the exponentials, relative to top\n    out = np.zeros((len(q), v.shape[1]))\n    for i in range(0, len(k), block):\n        s = q @ k[i:i + block].T / np.sqrt(q.shape[1])\n        new_top = np.maximum(top, s.max(1, keepdims=True))\n        w = np.exp(s - new_top)\n        fix = np.exp(top - new_top)                     # the old sums used a smaller maximum\n        out = out * fix + w @ v[i:i + block]\n        total = total * fix + w.sum(1, keepdims=True)\n        top = new_top\n    return out / total\n\nrng = np.random.default_rng(0)\nq, k, v = rng.normal(size=(5, 8)) * 9, rng.normal(size=(100, 8)) * 9, rng.normal(size=(100, 8))\ns = q @ k.T / np.sqrt(8)\nw = np.exp(s - s.max(1, keepdims=True))\nfull = (w / w.sum(1, keepdims=True)) @ v\nprint([bool(np.allclose(full, attention_in_blocks(q, k, v, b))) for b in (1, 7, 100)])   # [True, True, True]\n```\n\n**The difficulty is the softmax:** it needs the sum over the *whole* row. And for numerical safety, the largest score of the row should be subtracted first. Both are known only at the end.\n\n**The solution: work with what is known so far, and correct later.**\n- `top` is the largest score up to now.\n- `total` and `out` were calculated with an older, smaller maximum. If it rises from m to m', all old terms must be multiplied by exp(m − m').\n- At the end, divide by the sum.\n\n**Why is this exact?** Because exp(s − m') = exp(s − m) · exp(m − m'). It is only rearranged.\n\n**The start:** `top` is minus infinity, so the first `fix` is exp(−inf) = 0. The empty sums are multiplied by 0, which is right.\n\n**Memory:** len(q) × block instead of len(q) × len(k). FlashAttention also divides the queries into blocks, and chooses the size so that everything fits into the fast memory of the chip.\n\n**What a real version adds:**\n- a causal mask: skip whole tiles in the future, set single scores to minus infinity,\n- several heads, processed at the same time,\n- a backward pass that calculates the tiles again instead of storing them.\n\n**A trap with masks:** if a whole row is masked, the sum is 0 and the division gives NaN.\n\n**Is this faster in NumPy?** Hardly. The gain comes from the fast memory of the GPU. Here, it only shows that the result is exact.",
+      "followUps": [
+        "How would you add a causal mask?",
+        "Why must the maximum be corrected?",
+        "How large would you choose the block on a GPU?"
+      ],
+      "mistakes": [
+        "Calculating a softmax for each block separately.",
+        "Forgetting to correct the old output."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2205.14135",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/flashattention-speculative"
+      ],
+      "reported": []
+    },
+    {
+      "id": "speculative-edits",
+      "tier": "senior",
+      "question": "A model rewrites a whole file, although only a few lines change. How do you speed this up without changing the result?",
+      "tests": "The original file as the draft, finding the place again.",
+      "answer": "**The idea:** most of the output is already known: it is the old file. So the *file itself* is the draft. It costs nothing, and long stretches can be accepted at once.\n\n**The procedure:**\n1. Keep a pointer into the old file, at first at the beginning.\n2. Guess the next k tokens from there, for example 32 or 64.\n3. The large model checks them in one pass.\n4. All right: move the pointer on.\n5. A mistake: here the edit begins. The model's token counts.\n6. **Find the way back:** the model now writes its own tokens. After each one, I look for the last few tokens in the old file, near the pointer. If they match, I continue guessing from there.\n\n**Why is step 6 the difficult part?**\n- *Inserted lines:* the pointer waits until the old text continues.\n- *Deleted lines:* the pointer must jump forward.\n- *Repeated lines* such as `return None`: search near the last place first, and ask for a longer match.\n\n**The gain:** a file with 2,000 tokens, 100 of them new. With 64 guesses, the 1,900 known ones need about 30 passes plus some extra ones at the edges. Together with 100 to 150 for the new parts, that is about 150 instead of 2,000: more than 10 times fewer passes. Each pass is a bit more expensive because it checks 65 tokens.\n\n**The result is the same,** because the large model checks every token.\n\n**A small test of mine** with a code example, 8 guesses and a search for the last 2 to 3 tokens: 58% accepted, 3.6 times as fast.\n\n**Improvements:**\n- a longer guess after many hits, a shorter one after a mistake,\n- after a mistake, combine with a small draft model,\n- tokenise carefully: the same text can be split differently in the output than in the file.\n\n**The alternative to discuss:** let the model write only the *changes*. That saves even more, but models make mistakes with line numbers, and the changes must be applied. Rewriting is more robust.",
+      "followUps": [
+        "How do you find the place again after an insertion?",
+        "How large should k be?",
+        "How do you test that the output is really the same?"
+      ],
+      "mistakes": [
+        "Accepting the old file without a check.",
+        "Giving up after the first difference."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2211.17192",
+        "https://arxiv.org/abs/2304.04487",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/flashattention-speculative"
+      ],
+      "reported": [
+        {
+          "company": "xAI",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "cache-aware-routing",
+      "tier": "senior",
+      "question": "Twenty servers hold prefix caches. How do you distribute the requests so that caches are used and no server is overloaded?",
+      "tests": "Fingerprints, a score with two terms, failure cases.",
+      "answer": "**The conflict:** *always to the server with the cache* overloads the one with the popular prompt. *Always to the emptiest one* wastes the caches.\n\n**1. Know who has what.** Cut each prompt into blocks of tokens. The fingerprint of a block contains the one before it. So one fingerprint identifies the whole beginning. The router keeps a table: fingerprint → servers. It learns this from its own decisions and from messages of the servers. It may be a little out of date: the worst case is reading again.\n\n**2. Decide with an estimated time:**\n\n`time = waiting work of the server + tokens that must be read there`\n\nBoth in the same unit, tokens or milliseconds. The smallest value wins.\n\n**Example:** a prompt of 8,000 tokens, servers read 20,000 per second.\n\n| Server | In the queue | Already known | To read | Together |\n|---|---|---|---|---|\n| A | 30,000 | 7,500 | 500 | 1.53 s |\n| B | 2,000 | 0 | 8,000 | **0.50 s** |\n| C | 6,000 | 6,000 | 2,000 | **0.40 s** |\n\nA has the best cache, but C wins.\n\n**3. Popular beginnings spread by themselves:** when A is full, B gets a request, and from then on B has the beginning too. For the most frequent system prompts, I would load them on all servers from the start.\n\n**4. Conversations** stay with their server through the same rule, without a fixed assignment. If the server fails, the next one reads everything again.\n\n**5. Removing:** the longest unused blocks first, starting from the *end* of the beginnings. The shared start is needed by others.\n\n**6. Separate customers:** a customer number goes into the first fingerprint. So nobody can see from the speed what others have asked.\n\n**What I measure:** share of tokens from the cache, time to the first word at the 95th percentile, and the difference in load between the servers.\n\n**What can go wrong:** a new version of the system prompt makes all caches useless at the same moment. So roll it out in steps.",
+      "followUps": [
+        "What if the router itself fails?",
+        "How do you handle 200 different customers with their own prompts?",
+        "When is a simple hash of the user id enough?"
+      ],
+      "mistakes": [
+        "Tying each user to one server forever.",
+        "Looking only at the hit rate."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2312.07104",
+        "https://docs.vllm.ai/en/latest/design/prefix_caching.html",
+        "https://arxiv.org/abs/2309.06180",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/flashattention-speculative"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-llm-based-coding-assistant"
+        },
+        {
+          "company": "Adobe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/optimize-llm-training-and-serving"
+        }
+      ]
+    },
+    {
+      "id": "benchmark-speculative",
+      "tier": "senior",
+      "question": "How do you compare normal and speculative decoding fairly? Name what would make the result wrong.",
+      "tests": "Correctness, conditions, distribution of results.",
+      "answer": "**1. First check that it is right.** With the best token always, both ways must give the same text. If not, I measure a bug. With chance, compare the distributions over many runs. Rare differences can come from rounding when several tokens are calculated at once. I look at whether the two scores were almost equal there.\n\n**2. The same conditions for both:**\n- same hardware, format, prompts, length and settings,\n- both with KV cache and the same fast attention. A slow normal version is the most frequent trick, often by accident,\n- the same number of tokens. Otherwise compare time *per token*.\n\n**3. Measure time correctly:**\n- a warm-up that does not count,\n- **wait for the GPU** before stopping the clock. Its work runs in the background, and otherwise I measure only the sending,\n- reading the prompt separately from writing. Speculation helps only with the second,\n- several repetitions, alternating the order.\n\n**4. Real and different tasks:** code, chat, summaries, stories, each separately. The gain can lie between 0.7 and 3.6, as I saw in a small test. *One* average hides this.\n\n**5. Real load:** one user, and then 8, 32 and 128. The advantage usually shrinks, and can turn into a loss.\n\n**6. What I report:**\n\n| | Why |\n|---|---|\n| Time per token, median and 95th percentile | What the user feels |\n| Tokens per second for all | What it costs |\n| Share of accepted guesses, per task | Explains the gain |\n| Time share of draft, check and rest | Shows where to improve |\n| Additional memory | The draft and its cache reduce the room for users |\n\n**7. Compare with the simple alternative too:** copying from the prompt as a draft. If this is as good, no second model is needed.\n\n**The conclusion should look like this:** \"For code with up to 8 users 1.9 times as fast, for chat 1.3 times, from 32 users on slower. So switch it on depending on the load.\"",
+      "followUps": [
+        "Why must you wait for the GPU before stopping the clock?",
+        "How do you explain a different text at temperature 0?",
+        "How many repetitions do you need?"
+      ],
+      "mistakes": [
+        "Testing only one prompt with one user.",
+        "Comparing with a version without a KV cache."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2211.17192",
+        "https://arxiv.org/abs/2302.01318",
+        "https://arxiv.org/abs/2401.15077",
+        "https://aiconceptory.vercel.app/learn/llms/inference-serving/flashattention-speculative"
+      ],
+      "reported": [
+        {
+          "company": "SpaceX",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-and-benchmark-speculative-decoding"
+        }
+      ]
+    }
+  ]
+}
