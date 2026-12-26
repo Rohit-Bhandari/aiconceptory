@@ -86,6 +86,8 @@ import { ContextOrSearch } from '@/components/lesson/ContextOrSearch';
 import { CacheLimit } from '@/components/lesson/CacheLimit';
 import { IndexSync } from '@/components/lesson/IndexSync';
 import { CitationJudge } from '@/components/lesson/CitationJudge';
+import { BetterOrLuck } from '@/components/lesson/BetterOrLuck';
+import { FaultFinder } from '@/components/lesson/FaultFinder';
 import { WhoSeesWhat } from '@/components/lesson/WhoSeesWhat';
 import { ErasureTrace } from '@/components/lesson/ErasureTrace';
 import { PageHeat } from '@/components/lesson/PageHeat';
@@ -195,6 +197,8 @@ export function getMDXComponents(components?: MDXComponents) {
     CacheLimit,
     IndexSync,
     CitationJudge,
+    BetterOrLuck,
+    FaultFinder,
     WhoSeesWhat,
     ErasureTrace,
     AgentRun,

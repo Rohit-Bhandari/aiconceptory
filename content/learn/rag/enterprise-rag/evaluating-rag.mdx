@@ -3,10 +3,354 @@ title: "Evaluating RAG"
 description: "Evaluate retrieval and generation separately and together."
 id: "14-evaluating-rag"
 number: "14.5"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 11
+minutes: 27
 difficulty: advanced
 topics: ["Recall@k, MRR and nDCG","Faithfulness and answer relevance","Golden datasets","LLM-as-judge in RAG evals"]
 ---
+
+For years, search systems competed on a famous test from Microsoft, called MS MARCO. For most questions, it names *one* right passage. In 2021, researchers did something simple. They showed people two passages: the "right" one from the test, and the first result of a modern search system. Which one is better?
+
+People chose the search system **more often than the right answer**. So a system with a perfect score would have been *worse* for people. The researchers called their system "better than perfect". The exam itself had become the problem.
+
+This lesson is about building an exam that you can trust.
+
+Cohere asks how you evaluate search and answer separately. Anthropic asks for the gate that decides whether a change goes live. Cognition asks why the scores rise while users say that it got worse. By the end of this lesson you will be able to:
+
+- measure the search and the answer separately, and find the guilty part,
+- calculate the usual numbers by hand,
+- build a test set, and know how many questions you need,
+- use a model as a judge, and check the judge first.
+
+## Recall@k, MRR and nDCG
+
+A RAG system has two parts. The search finds texts. The model writes an answer from them. If you only look at the final answer, you see *that* something is wrong, but not *where*.
+
+So measure at two places:
+
+<Mermaid chart={`flowchart TD
+  Q["Question"] --> S["Search"]
+  S --> P["Found passages"]
+  P --> M["Model writes"]
+  M --> A["Answer"]
+  P -.-> C1["Check 1: Is everything there that the answer needs?"]
+  A -.-> C2["Check 2: Is it supported? On the question? Right?"]`} />
+
+**Begin with check 1.** It is cheap and quick, and needs no language model. And if the text is missing, no model can save the answer.
+
+### One example by hand
+
+A ferry company has an assistant. Somebody asks: *"Can I take my bicycle on the last ferry on Sunday?"* A person has looked for the passages that are needed. There are three:
+
+- Sunday timetable: the last ferry is the *Seagull*.
+- Ships: the *Seagull* is a small ship and takes **no bicycles**.
+- Bicycles on board: reserve a place.
+
+The search returns five passages:
+
+| Place | Passage | Needed? |
+|---|---|---|
+| 1 | Hire a bicycle on the island | no |
+| 2 | Bicycles on board | **yes** |
+| 3 | Travelling with dogs | no |
+| 4 | Sunday timetable | **yes** |
+| 5 | Prices for cars | no |
+
+Now the usual numbers. The *k* in "@k" says how many places we look at. Here, k = 5:
+
+| Number | Question | Here |
+|---|---|---|
+| **Recall@5** | How many of the needed ones were found? | 2 of 3 = 0.67 |
+| **Precision@5** | How many of the found ones are needed? | 2 of 5 = 0.40 |
+| **Hit rate@5** | Is at least one needed one there? | yes = 1 |
+| **Reciprocal rank** | How high is the *first* needed one? | place 2, so 1/2 = 0.50 |
+| **nDCG@5** | How good is the whole order? | 0.50 |
+
+**MRR** is the reciprocal rank, averaged over all questions. **nDCG** gives points for each needed passage, and fewer points further down. Then it divides by the best possible order: 1 is perfect. It can also use grades, such as "perfect" and "helps a little". You can play with these numbers in [Module 2](/learn/classical-ml/ml-fundamentals/regression-ranking-metrics).
+
+The same calculation with another example:
+
+<VideoEmbed id="3r5dJtBLUTM" title="Score the search by hand" credit="AI Agents Drawn" start={46} end={81} />
+
+### Which one is important for RAG?
+
+Look at the table again. The hit rate says **1, all is well**. But the passage about the small ship is missing. So the assistant will say, "Yes, please reserve a place." The person stands at the harbour in the evening with a bicycle, and cannot go home.
+
+**For RAG, the first question is: was *everything* found that the answer needs?** So I look at two numbers:
+
+- **Recall@k**, where k is the number of passages that the model really gets.
+- **The share of complete questions:** for how many questions was *nothing* missing? For our question: no.
+
+The order (MRR, nDCG) is less important here than on a page with search results. A person reads from the top and stops. The model reads all five passages. But the order is not without meaning: it decides *which* passages get into the top k, and models sometimes overlook texts in the middle of a long input.
+
+| Where | Look at |
+|---|---|
+| First search, 100 results | Recall@100. What is missing here is lost |
+| After the [reranker](/learn/rag/advanced-retrieval/rerankers) | nDCG@10, and recall at the final k |
+| What the model gets | Share of complete questions |
+
+A larger k always finds the same or more. But it also costs more, and brings more noise. So draw recall for k = 1, 3, 5, 10, 20, and stop where the curve becomes flat.
+
+### Two traps
+
+**Trap 1: writing down piece numbers.** "The answer is in piece 317." Next week, you cut the documents differently, and piece 317 is something else. Your whole test is broken. So write down the *document and the sentence*. A piece counts as right if it contains the sentence.
+
+**Trap 2: holes in the answer key.** Your search finds a good passage, but nobody marked it as right. It counts as a mistake. This was the problem at the beginning of this lesson. It punishes *new* methods most, because they find new things. So look at passages that are often found and not marked. Let a person decide, and complete the key.
+
+## Faithfulness and answer relevance
+
+Now check 2, the answer. There are only three things that you can compare: the **question**, the found **passages**, and the **answer**. This gives three questions:
+
+| Compare | Name | Asks |
+|---|---|---|
+| Passages with question | **Context relevance** | Do these texts help? Are they enough? |
+| Answer with passages | **Faithfulness** (*groundedness*) | Is each statement supported? |
+| Answer with question | **Answer relevance** | Does it answer *this* question? |
+
+These three need **no right answer**. So you can also measure them with real questions from real users.
+
+If you have the right answer, a fourth one is possible, the most important of all:
+
+- **Correctness:** does the answer agree with the right one?
+
+### Each one alone can deceive you
+
+Question: *"What does it cost to take a dog?"* The documents say: 5 euros. For small dogs in a bag: free.
+
+| Answer | Faithful | On the question | Right |
+|---|---|---|---|
+| "5 euros. Small dogs in a bag travel free." | yes | yes | **yes** |
+| "Dogs must be on a lead on deck." | yes | **no** | no |
+| "8 euros." | **no** | yes | no |
+| "3 euros", from an old price list that was found | yes | yes | **no** |
+
+The last row is the dangerous one. Everything is green, and the answer is false. **Faithful means: it stands in the text. It does not mean: it is true.** Only a right answer from a person finds this case.
+
+### How are they calculated?
+
+**Faithfulness:** divide the answer into single statements. Count how many are supported by the passages. 3 of 4 gives 0.75. (More about this in the [last lesson](/learn/rag/enterprise-rag/grounding-citations).)
+
+**Answer relevance:** some tools do this backwards. A model reads only the answer, and guesses the question. Is the guessed question similar to the real one? Then the answer was on the topic:
+
+<VideoEmbed id="ABEXXbIIkLE" title="Guess the question from the answer" credit="Slav Kurochkin" start={132} end={174} />
+
+An invented answer gets a good score here, too. It speaks about the right topic.
+
+**Two tools can give the same name to different calculations.** So a value of 0.85 means nothing alone. Compare only numbers from the same tool, the same version and the same judge.
+
+### Find the guilty part
+
+With both checks, you know where to look:
+
+| Everything found? | Faithful? | Right? | Look at |
+|---|---|---|---|
+| no | – | no | **Search** |
+| yes | no | no | **Writing:** prompt, model, too much text |
+| yes | yes | no | **Documents:** old, wrong, or contradicting |
+| no | yes | yes | **Answer key:** another good passage was found |
+| no | no | yes | **Search.** The model knew it from memory. That was luck |
+
+Try it. Six cases from the ferry company. Which part would you repair first?
+
+<FaultFinder />
+
+**A useful trick:** give the model the *right* passages by hand, and measure again. If the answers are now 95% right, and with the real search only 70%, then the search costs you 25 points. If it stays at 72% even with perfect passages, a better search will not help. This takes one afternoon, and often saves months of work on the wrong part.
+
+## Golden datasets
+
+A **golden dataset** is a list of questions for which people know what a good answer looks like. It is the most valuable part of your project. Models change every few months. The list stays.
+
+One row looks like this:
+
+```json
+{
+  "id": "bike-sunday-01",
+  "question": "can i take my bike on the last ferry sunday",
+  "must_find": [
+    {"doc": "timetable-winter", "sentence": "The last ferry on Sunday is the Seagull."},
+    {"doc": "ships", "sentence": "The Seagull does not carry bicycles."}
+  ],
+  "must_say": ["No, not on the last ferry on Sunday", "Earlier ferries take bicycles"],
+  "must_not_say": ["Yes"],
+  "group": "needs several passages",
+  "source": "real question, October",
+  "checked_by": "harbour office, 2026-12-01"
+}
+```
+
+Look at two details. The question is written **as people write**: short, small letters, without a question mark. And instead of one perfect text, there is a list of facts that must appear. An answer can be written in a hundred ways. The facts are always the same.
+
+### Where do the questions come from?
+
+| Source | Good | Bad |
+|---|---|---|
+| Real questions from users | As in real life | There are none before the start |
+| Emails and calls to customer service | Real, also before the start | Remove names and private data |
+| Experts | Difficult and important cases | Expensive. They ask like experts |
+| Written by a model from your documents | Hundreds in an hour | Too easy |
+
+**Why are the ones from a model too easy?** The model sees a passage and writes a question about it. So the question uses the same words as the passage, and the search finds it at once. Real people write "bike" where the document says "bicycle":
+
+<VideoEmbed id="OTu6xZUKK2U" title="Questions from a model are too easy" credit="Slav Kurochkin" start={132} end={191} />
+
+*(The numbers in the video are an invented example.)* But a study from 2025 tested it on four collections of documents. Two results are worth remembering:
+
+- To choose the **settings of the search**, such as the number of passages, the questions from a model were useful. They mostly put the versions into the same order as the questions from people.
+- To compare **different language models**, they were not reliable. Sometimes the order was even reversed. And the systems always looked better than with real questions.
+
+So: use them to begin, let a person throw out the bad ones, and replace them with real questions as soon as you have some.
+
+**Do not only collect easy questions.** A good mix for the ferry company:
+
+- half: frequent questions, as they really come,
+- a quarter: difficult ones (several passages, dates, exceptions, typing mistakes, other languages),
+- a quarter: questions **without** an answer in the documents. Here, "I don't know" is right.
+
+Give each question a group. "84% right" helps nobody. "95% for prices, 41% for questions that need several passages" tells you what to do tomorrow.
+
+### How many questions?
+
+Suppose 80% of the answers are right. How exact is this number?
+
+| Questions | The real value probably lies between |
+|---|---|
+| 50 | 69% and 91% |
+| 100 | 72% and 88% |
+| 200 | 74% and 86% |
+| 1,000 | 78% and 82% |
+
+With 50 questions, you see large mistakes, but not small improvements. That is all right for the beginning. **Start with 50 good ones today, not with 1,000 in three months.** 100 to 200 are enough for many teams.
+
+**If you compare two versions, do not compare two percentages.** Both versions answer the *same* questions. So only look at the questions where they *differ*. Old version: 84 of 100 right. New one: 88. This sounds better. But look closely:
+
+- 8 questions are now right that were wrong before.
+- 4 questions are now wrong that were right before.
+
+8 against 4. If you throw a coin twelve times, such a result is normal. Move the two numbers and see when it stops being luck:
+
+<BetterOrLuck />
+
+**And always read the ones that got worse.** Four questions take ten minutes. If one of them is about safety, the average does not matter.
+
+### Keep it honest
+
+- **Hide a part.** If you improve the prompt for weeks with the same 100 questions, you learn these questions by heart. Keep some that you only look at before a release.
+- **Each mistake from real use becomes a new question.** So it never comes back unnoticed.
+- **The answers get old.** The price of a ticket changes, and your key is wrong. Give each row a date and an owner, as for [documents](/learn/rag/enterprise-rag/index-freshness).
+- **Give it version numbers.** "Better than last month" is only true with the same list.
+
+## LLM-as-judge in RAG evals
+
+200 answers, each with 4 statements, after every change. No person wants to check this. So a second model does it: **the judge**. In RAG, it has an easier task than elsewhere. It does not have to know what is *good*. It has to compare two texts.
+
+### A good task for a judge
+
+```text
+You check ONE statement against ONE set of passages.
+
+Use only the passages. Do not use your own knowledge,
+even if you know that the statement is true.
+
+Statement: The last ferry on Sunday takes bicycles.
+Passages: [1] ... [2] ...
+
+First, copy the sentence that decides it, or write "none".
+Then answer with one word: SUPPORTED, CONTRADICTED or NOT STATED.
+```
+
+- **One question at a time.** Not "Rate faithfulness, style and politeness".
+- **Clear words, not points from 1 to 10.** What is the difference between 6 and 7? People do not know it, and models do not either.
+- **First the evidence, then the verdict.** You can check the evidence with a program.
+- **Everything else goes to simple code.** Is there a source? Is the answer too long? Does the number occur in the text? For this, no judge is needed.
+
+### The judge knows too much
+
+Here is an example from the documentation of a well-known evaluation tool. The right answer is "The Eiffel Tower is located in Paris." The only passage found says, "Paris is the capital of France." Was the information found?
+
+The passage does not mention the Eiffel Tower at all. But the documentation shows a score of **1.0, a perfect result**. The judge knows where the Eiffel Tower is, so it does not notice that something is missing.
+
+**With general knowledge, the judge is too kind. Your company's documents are different:** here it knows nothing, and reads more carefully. So test it with *your* texts. And add traps: a passage with a changed price, and a statement with the well-known, but here wrong, number.
+
+### First check the judge
+
+You would not trust a new colleague without looking at their first cases. Take 100 to 200 answers. A person who knows the topic judges them. Then the judge does the same. **Agreement alone is not enough:**
+
+| 100 answers | Person: good | Person: bad |
+|---|---|---|
+| Judge: good | 89 | **8** |
+| Judge: bad | 1 | 2 |
+
+They agree in **91%** of the cases. Excellent? No. There are 10 bad answers, and the judge found **2** of them. It is almost useless. It looks good only because most answers are good. A judge that always says "good" would have 90%:
+
+<VideoEmbed id="OTu6xZUKK2U" title="The lazy judge" credit="Slav Kurochkin" start={448} end={480} />
+
+So always give two numbers:
+
+- **Of the really bad answers, how many does it find?** Here: 2 of 10.
+- **Of the really good ones, how many does it let through?** Here: 89 of 90.
+
+One number for both is **Cohen's kappa**: 0 is as good as guessing, 1 is perfect. Here: 0.27. That is weak, in spite of 91%.
+
+### How good can it be?
+
+In 2024, the American institute NIST organised a large competition for RAG systems. People and a model judged whether citations support the sentences, with three levels: full, partly, not at all.
+
+- Working independently, they chose exactly the same level in **56%** of the cases.
+- When people *saw the model's verdict first* and could correct it, it was **72%**.
+
+The second number shows something about *people*: a suggestion influences them. So let your experts judge **before** they see the verdict of the model. And the first number shows that people do not agree with each other completely, either. If two experts reach only 80%, do not ask for 95% from the judge. First write clearer rules.
+
+### Known weaknesses
+
+| Weakness | What helps |
+|---|---|
+| Prefers the first of two answers | Ask twice, in both orders |
+| Prefers long answers | Judge single statements |
+| Prefers texts of its own model family | Take another model as the judge |
+| Changes with a new version | Fix the version, repeat the check |
+| Can be influenced by text in the answer | Treat the answer as data, not as an instruction |
+
+### Put it together
+
+When do you check what?
+
+<Mermaid chart={`flowchart TD
+  A["Somebody changes the prompt, search or model"] --> B["1. Search numbers, seconds"]
+  B --> C["2. Simple code checks, seconds"]
+  C --> D["3. Judge on 200 questions, minutes"]
+  D --> E{"Safety cases right, and no group clearly worse?"}
+  E -->|"no"| F["Stop, read the cases"]
+  E -->|"yes"| G["4. Try with 5% of the users"]
+  G --> H["New mistakes go into the test set"]
+  H -.-> A`} />
+
+**Do not add everything up to one score.** 95% faithful and 60% found is not "78% good". One number hides the thing that you must repair.
+
+**And the last judge is the user.** Good numbers and unhappy people mean that your test is wrong, not the people. How to watch a system in real use is the topic of the next lesson. More about judges in general comes in [Module 20](/learn/production/llm-evaluation-responsible-ai/llm-as-judge).
+
+## Notebook
+
+A small exercise, about 10 minutes, without a GPU:
+
+- Calculate recall@k, MRR and nDCG by hand, and compare them with a library.
+- Build a small test set for the ferry company, and compare two searches.
+- See how questions copied from the documents make a weak search look good.
+- Find out whether a difference is luck, and check a judge.
+
+<OpenInColab notebook="notebooks/enterprise-rag/evaluating-rag.ipynb" />
+
+### Common mistakes
+
+- **Only looking at the final answer.** Then you repair the prompt although the search is guilty.
+- **Celebrating the hit rate.** One found passage is not enough if the answer needs three.
+- **"Faithful, so it is right."** An old price list is a source, too.
+- **Only questions written by a model.** The score is too good.
+- **Comparing 84% with 88%** without looking at which questions changed.
+- **Trusting a judge because it "agrees in 91%".** Ask how many of the bad answers it finds.
+- **One total score.**
+
+## Interview questions
+
+<InterviewQA lesson="14-evaluating-rag" />
