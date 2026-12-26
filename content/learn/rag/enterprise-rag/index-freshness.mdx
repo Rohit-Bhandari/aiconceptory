@@ -3,10 +3,213 @@ title: "Keeping the index fresh"
 description: "Keep the index in step with changing source documents."
 id: "14-index-freshness"
 number: "14.3"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 13
+minutes: 24
 difficulty: intermediate
 topics: ["Incremental indexing","Handling deletions","Versioned documents","Detecting stale answers"]
 ---
+
+A bus company has an assistant. On 1 January, the day ticket becomes more expensive: 8.20 instead of 7.50. The price list on the website is changed on time. On 9 January, a passenger complains. The assistant told her 7.50, and showed a link to the price list. In the link, there stands 8.20. The team looks into the index and finds *both* prices. The new text was added. The old one was never removed.
+
+Perplexity and Cursor ask how you keep an index fresh when the documents change all the time. Microsoft asks how a new document becomes searchable quickly. Lyft wants copies of web pages that are never older than five days. By the end of this lesson you will be able to:
+
+- update only what really changed,
+- remove deleted documents, and make sure that they do not come back,
+- treat old, current and future versions correctly,
+- notice an outdated answer before a customer does.
+
+## Incremental indexing
+
+An index is a **copy**. The original lives on, and the copy knows nothing about it. There are two simple ways to keep it fresh, and both have a problem:
+
+| Way | Problem |
+|---|---|
+| Build everything again, every night | Expensive with millions of documents. And a whole day behind |
+| Only add new files | Changed and deleted files are never noticed |
+
+The second way is the mistake of the bus company. What we want is **incremental indexing**: find out what changed, and update only that.
+
+### Fingerprints
+
+How do you notice a change without reading everything carefully? You calculate a **hash**: a short fingerprint of the text. The same text always gives the same fingerprint. If one letter changes, the fingerprint is completely different.
+
+You store the fingerprint of each document. Next time, you compare two lists:
+
+| In the folder | In the index | So the document is |
+|---|---|---|
+| Yes | No | **new** |
+| No | Yes | **deleted** |
+| Yes, other fingerprint | Yes | **changed** |
+| Yes, same fingerprint | Yes | unchanged: do nothing |
+
+**Try it.** Choose what happened during the week, and how the index is updated:
+
+<IndexSync />
+
+This clip shows the same with real files:
+
+<VideoEmbed id="KJ3519Fan3Q" title="One edit, one deletion, one new name" credit="Learning IT by Example" start={100} end={154} />
+
+**Go one level deeper: pieces.** A handbook has 200 pieces, and one sentence changed. If you also store a fingerprint for *each piece*, you only make one new vector instead of 200. But be careful how you cut. If you cut every 500 letters, one new word at the beginning moves *all* borders, and every piece looks new. Cut at headings and paragraphs, as in the lesson on [chunking](/learn/rag/rag-foundations/chunking-strategies). Then a change stays in its place.
+
+**What belongs in the fingerprint?** Everything that influences the result: the text, the title that you put in front, the version of your cutting program, and the name of the embedding model. Otherwise, you improve your program, and nothing happens, because all documents look "unchanged".
+
+### Who tells us about a change?
+
+| Way | How fast | Weak point |
+|---|---|---|
+| **Compare lists** every few hours | Hours | The source is asked again and again |
+| **Messages** from the source (*webhook*) | Seconds | Messages get lost |
+| **Reading the diary** of a database (*change data capture*) | Seconds | Only for databases |
+
+A database writes every change into a diary, also deletions. *Change data capture* (CDC) reads this diary and passes on each line:
+
+<VideoEmbed id="5KN_feUhtTM" title="Every insert, update and delete becomes a message" credit="Irtiza Hafiz" start={165} end={213} />
+
+**Good systems use two ways:** messages for speed, and a slow comparison every night for everything that was lost.
+
+### Change without a gap
+
+A document has 12 old pieces and will get 10 new ones. In which order do you do it?
+
+- *First delete, then add:* for some seconds, the document does not exist.
+- *First add, then delete:* for some seconds, two prices exist.
+- *Replace piece 1 by piece 1, piece 2 by piece 2:* pieces 11 and 12 stay for ever. This is a very common mistake.
+
+**The clean way:** write the new pieces with version 8, but still invisible. Then change *one* small entry, "the current version is 8". From this moment, everybody sees the new one. Then delete version 7 without hurry.
+
+<Mermaid chart={`flowchart TD
+  A["Source changes"] --> B["Message in a queue"]
+  B --> C{"Same fingerprint?"}
+  C -->|"yes"| D["Do nothing"]
+  C -->|"no"| E["Cut, and embed only new pieces"]
+  E --> F["Write version 8, invisible"]
+  F --> G["Switch: version 8 is current"]
+  G --> H["Delete version 7"]
+  G --> I["Remove stored answers that used version 7"]`} />
+
+**Two more rules:** the same message can arrive twice. Then nothing bad may happen. And an *old* message can arrive after a new one. So compare the version numbers, and never let an older one win.
+
+**A new embedding model** is a special case. Old and new vectors do not fit together. The search does not crash. It only becomes quietly worse:
+
+<VideoEmbed id="Pk2OyHh_yLc" title="Nothing crashes. It only gets worse" credit="The Data and AI Guy" start={36} end={72} />
+
+So you build a second index beside the old one, test it with known questions, and then switch over.
+
+## Handling deletions
+
+New documents announce themselves: somebody misses them and complains. **A deleted document is silent.** Nobody notices that it is still there, until it gives an answer.
+
+**Three ways to learn about a deletion:**
+
+1. The source sends a message, "4711 was deleted". Fast, but it can get lost.
+2. Comparing: "What is in the index, but not in the source?" Slow, but complete.
+3. The document is not removed at the source, but only *marked*: "archived", "withdrawn", moved to the bin. Your adapter must know these words.
+
+### The dangerous empty list
+
+One night, the document store does not answer correctly. It returns an empty list. Your program compares: "0 documents in the source, 50,000 in the index. So 50,000 were deleted." In the morning, the assistant knows nothing.
+
+**Protect yourself with a brake:** if more than 5% of the documents would disappear in one run, the program stops and asks a person. This rule costs three lines of code, and one day it will save your weekend.
+
+### "Deleted" does not mean gone
+
+In many vector databases, an entry is first only *marked* as deleted. The mark is called a **tombstone**. The reason is the network of neighbours: other entries need this point as a bridge.
+
+<VideoEmbed id="NKsNTXIW7i8" title="Tape over an intersection, instead of a new map" credit="Parag Dhawan" start={204} end={247} />
+
+For the user, the entry is gone. But the search still runs over it and becomes slower. Later, the database tidies up and builds this part again. You should know two things: when does it tidy up, and is this soon enough if a *person* wants their data deleted? (See the [last lesson](/learn/rag/enterprise-rag/multi-tenancy-pii).)
+
+**And do not forget the followers:** stored answers, summaries, the graph in [GraphRAG](/learn/rag/advanced-retrieval/graphrag). Everything that was made from the document must know its number, and go with it.
+
+## Versioned documents
+
+"Always the newest document" sounds right. It is often wrong. On 12 December, the bus company uploads the price list for January. From this day, the newest document gives a price that is not valid *yet*.
+
+So distinguish two dates:
+
+- **Changed on:** when did somebody save the file? This is only technical.
+- **Valid from … until …:** when is the content true? This is what the passenger needs.
+
+| Text | Valid from | Valid until |
+|---|---|---|
+| Day ticket 7.50 | 1 Jan 2026 | 31 Dec 2026 |
+| Day ticket 8.20 | 1 Jan 2027 | open |
+
+Now the search can filter: *valid today*. And a question about the past works, too: "I bought a ticket in November. Was 7.50 right?" Then you filter for November. If you simply delete old versions, you cannot answer this any more.
+
+### Why not leave it to the model?
+
+"Give the model both texts with the date. It will take the right one." A study from 2026 tested this with 317 cases in which a rule had been replaced by a new one: in medicine, law, software. The model had known the right answer. Then it got the *old* document:
+
+| | Changed its right answer into a wrong one |
+|---|---|
+| Two smaller open models, without any hint | 30% and 37% |
+| With the instruction "follow the document" | 66% and 75% |
+
+**A date alone helped only a little.** But when the text said clearly *from when on it is no longer valid*, larger models almost always decided correctly. So:
+
+1. **Filter first.** What is not valid does not reach the model.
+2. **If old versions are needed, write it into the text:** "NOT VALID since 1 January 2027. Replaced by …". Do not hope that the model compares dates.
+3. **Tell the model what day it is today.** It does not know.
+
+### When nobody knows what is valid
+
+In real companies, there are five files: `prices.pdf`, `prices_new.pdf`, `prices_new_FINAL.pdf`. No program can guess this. You need a rule by people: each important document has an **owner** and a **check date**. If the date has passed, the owner gets a message. If nobody answers, the document leaves the index. If two valid documents contradict each other, show both to the user, and report it to the owners.
+
+## Detecting stale answers
+
+*Stale* means: once right, now out of date. The answer looks perfect. No error message appears. So you must measure.
+
+**1. The delay.** How much time passes from the change at the source until the new text can be found? Measure it for each source, and look at the slowest 5%. For this, put a **test document** into each source. Every 15 minutes, a program changes a number in it, and then asks for this number. This finds *every* broken part of the chain, also those that report "everything OK".
+
+**2. The comparison.** Every night, take 1,000 documents: is the fingerprint in the index the same as at the source? The number of differences should be near zero. If it rises, messages get lost.
+
+**3. The age of the sources used.** Not the age of the *index*, but of the texts that appear in answers. "18% of last week's answers used a text that is older than two years." Look at these first.
+
+**4. Questions with a changing answer.** Keep 30 questions whose answers changed in the last weeks. They are the best test, because an old index fails exactly here.
+
+**5. The users.** Show the date under each answer: "Price list, valid from 1 January 2027." And a button, "This is out of date." Passengers notice it sooner than your alarms.
+
+### How fresh is fresh enough?
+
+"As fresh as possible" is expensive. Ask for each source: **what does it cost if an answer is one hour, one day, one week old?**
+
+| Source | Goal | Way |
+|---|---|---|
+| Delays of buses | Seconds | Do not index at all. Ask the system live |
+| Prices, rules | 15 minutes | Messages, and stored answers removed |
+| Help pages | 1 day | Comparing every night |
+| History of the company | 1 month | Comparing at the weekend |
+
+The first row is important. **Data that changes every minute does not belong in an index.** A tool that asks the timetable system is better.
+
+For news, search engines use two indexes: a small one for the last hours, which is updated all the time, and a large one for the rest. The question goes to both.
+
+**If an answer was wrong,** follow the path backwards: did the source have the right text? Was it in the index? Was the old one still there, too? Did the answer come from a cache? In the case of the bus company, the third question found the mistake after five minutes. The passenger had needed eight days.
+
+## Notebook
+
+A small exercise, 5 minutes, without a GPU:
+
+- Keep an index in step with a folder, using fingerprints.
+- See what goes wrong if you only add new files.
+- Build the brake against the empty list.
+- Search for prices that are valid on a given day.
+
+<OpenInColab notebook="notebooks/enterprise-rag/index-freshness.ipynb" />
+
+### Common mistakes
+
+- **Only adding new documents.** Changed and deleted ones stay in their old form.
+- **Replacing piece by piece.** If the new text is shorter, the old end remains.
+- **Trusting only messages.** Some get lost. Compare as well.
+- **No brake.** An empty list then deletes your whole index.
+- **"Newest" instead of "valid today".** Prices for next year are already new today.
+- **Forgetting stored answers.** The index is fresh, and the cache still says 7.50.
+
+## Interview questions
+
+<InterviewQA lesson="14-index-freshness" />

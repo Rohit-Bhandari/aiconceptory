@@ -1,0 +1,345 @@
+{
+  "lesson": "14-index-freshness",
+  "researched": "2026-12-26",
+  "questions": [
+    {
+      "id": "keep-fresh",
+      "tier": "must",
+      "question": "How do you keep a RAG index fresh when the documents change all the time?",
+      "tests": "Goal per source, change detection, partial update, deletion, comparison, measurement, live data.",
+      "answer": "**I first ask how old an answer may be, separately for each source. Then I update only what changed, with messages for speed and a nightly comparison for everything that was lost. And I measure the delay from the change to the answer, because a freshness that nobody measures is only a hope.**\n\n**1. The goal per source:**\n\n| Source | May be old by | Way |\n|---|---|---|\n| Stock, departure times | Seconds | Not in the index. Ask the system live |\n| Prices, rules | 15 minutes | Messages from the source |\n| Help pages, wiki | 1 day | Compare lists every night |\n| Archive | 1 month | Now and then |\n\nThis table saves the most money. Many teams make everything \"real time\", although only 5% needs it.\n\n**2. Find the change.** For each document, I store a fingerprint of the text. Same fingerprint: do nothing. For long documents, also one per piece. So one changed sentence costs one new vector, and not 200.\n\n**3. Change without a gap.** I write the new pieces invisibly, switch the current version in one step, and then remove the old ones. Stored answers that used the document go as well.\n\n**4. Deletions** are half of the work, and the more dangerous half. A missing new document is noticed by somebody. A deleted one that still answers is noticed by nobody.\n\n**5. The nightly comparison** finds what the messages missed. The number of differences is also my best alarm. If it rises, something is broken.\n\n**6. What I measure:** the delay from the change to being searchable, for the slowest 5%. For this, each source contains a test document in which a program changes a number every 15 minutes.\n\n**The brake:** if more than 5% of the documents would disappear in one run, the program stops and asks. An empty answer of the source must not delete the whole index.\n\n**What I say if somebody asks for \"real time for everything\":** \"This is possible. It costs about ten times as much. For which questions is one hour too late?\" Mostly, there are three.",
+      "followUps": [
+        "What do you do with a source that sends no messages?",
+        "How do you treat a document that changes every minute?",
+        "How do you find the reason if the delay suddenly grows?"
+      ],
+      "mistakes": [
+        "Building everything again every night, and nothing else.",
+        "Only speaking about new documents.",
+        "No number for the delay."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://python.langchain.com/docs/how_to/indexing/",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/index-freshness"
+      ],
+      "reported": [
+        {
+          "company": "Perplexity",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Cursor",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "searchable-quickly",
+      "tier": "must",
+      "question": "A document was changed. Describe its way until the new text can be found. What can go wrong at each step?",
+      "tests": "Event, queue, idempotence, order, chunk hash, atomic switch, cache, failure list, lag target.",
+      "answer": "**The source sends a message into a queue. A worker fetches the document, compares fingerprints, embeds only the new pieces, and switches to the new version in one step. Then it removes stored answers. Each step can be repeated without harm, because each one will fail at some time.**\n\n| Step | What goes wrong | Protection |\n|---|---|---|\n| 1. Message arrives | It gets lost, or comes twice | Nightly comparison. Repeating does no harm |\n| 2. Worker fetches the text | The document is already newer | Always take the current one, not the one from the message |\n| 3. Cutting | Broken file | Into a list of failures. The old version stays |\n| 4. Comparing pieces | All look new, because the borders moved | Cut at headings |\n| 5. Embedding | Service is slow or refuses | Wait and try again, longer each time |\n| 6. Writing | Half of it is written, then a crash | New pieces are invisible until the switch |\n| 7. Switch | An older message overtakes a newer one | Compare version numbers. The higher one wins |\n| 8. Cache | Still gives the old answer | Remove answers that used this document |\n\n**Step 6 is the one that interviewers ask about.** The usual mistake: \"I replace piece 1 by piece 1.\" If the old text had 12 pieces and the new one has 10, then 11 and 12 stay for ever. So I replace the *document* and not the pieces: write everything with version 8, set the entry \"current = 8\", delete 7.\n\n**The time,** for a normal document: message 1 second, queue 5, fetching and cutting 3, embedding 2, writing 1. Together about 12 seconds. The goal is 5 minutes for 95% of the changes. The difference is a reserve for busy times.\n\n**When it gets busy:** somebody moves a folder with 80,000 files. Then the small, urgent changes must not wait behind it. So there are two queues: normal changes, and mass changes.\n\n**What do I show the owner?** A small state beside each document: \"changed 10:02, searchable 10:03\", or \"failed: file is protected with a password\". This saves half of the questions to our team.\n\n**How do I know that the whole chain works?** Not from green lights of the single parts. A test document goes the whole way every few minutes, and at the end, a real question is asked.",
+      "followUps": [
+        "What happens if the worker crashes between steps 7 and 8?",
+        "How do you give urgent documents priority?",
+        "How do you avoid embedding a piece twice?"
+      ],
+      "mistakes": [
+        "Replacing pieces by their number.",
+        "No plan for messages that arrive twice or in the wrong order.",
+        "Forgetting the cache."
+      ],
+      "sources": [
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://python.langchain.com/docs/how_to/indexing/",
+        "https://debezium.io/documentation/",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/index-freshness"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported"
+        }
+      ]
+    },
+    {
+      "id": "deleted-still-answers",
+      "tier": "must",
+      "question": "A document was deleted a week ago. The assistant still quotes it. Why, and how do you prevent this in general?",
+      "tests": "Possible places, silent failure, tombstones, comparison, brake, derived data, resurrection, test.",
+      "answer": "**Because an index is a copy, and nobody told the copy. New documents are missed by somebody. Deleted ones are silent. So I need a second way besides messages: regularly ask, \"What is in the index that does not exist at the source any more?\"**\n\n**How I find the reason, in five minutes:**\n\n| Question | If yes |\n|---|---|\n| Are its pieces still in the index? | The deletion never arrived, or failed |\n| Only *some* pieces? | They were replaced one by one, and the rest stayed |\n| Not in the index, but the answer is the same? | It comes from the cache |\n| Under another name? | It was moved or copied before |\n| Gone yesterday, there today? | The nightly import brought it back |\n\n**What I build:**\n\n1. **Messages** for deletions, for speed. The adapter must know the words of each source: deleted, archived, withdrawn, moved to the bin, or \"you have no right any more\". For the index, all of these mean: remove.\n2. **Comparison every night:** all numbers in the index against all numbers at the source.\n3. **A list of deleted numbers.** The import looks at it. So an old backup or a second import does not bring the document back.\n4. **Everything that was made from it** knows its number: pieces, stored answers, summaries, entries in a knowledge graph.\n\n**The brake is necessary.** One night, the source returns an empty list because of an error. Without a brake, my comparison deletes 50,000 documents. Rule: more than 5% in one run, or an answer with an error, and the program stops and calls somebody.\n\n**A technical detail:** many vector databases first only *mark* an entry. The search leaves it out, but it is still on the disk until the database tidies up. For a normal document, this does not matter. For personal data, I need to know the time, or start it myself.\n\n**The test:** create a document with an invented word, search for it, delete it, and search every minute until it is gone. This runs every day for each source. The word must not appear in an answer, in a suggestion, or from the cache.\n\n**Until everything is repaired:** the late check at the source before the answer. If the document cannot be opened any more, it is not used. This costs 50 ms and closes the gap at once.",
+      "followUps": [
+        "What do you do if the source gives no complete list?",
+        "How do you treat a document that was deleted by mistake?",
+        "How long do you keep the list of deleted numbers?"
+      ],
+      "mistakes": [
+        "Only deleting it by hand and closing the case.",
+        "A comparison without a brake.",
+        "Forgetting the cache and the summaries."
+      ],
+      "sources": [
+        "https://python.langchain.com/docs/how_to/indexing/",
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/multi-tenancy-pii",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/index-freshness"
+      ],
+      "reported": []
+    },
+    {
+      "id": "two-versions",
+      "tier": "must",
+      "question": "Two versions of a guideline are in the index, one from 2023 and one from 2026. The assistant sometimes quotes the old one. What do you do?",
+      "tests": "Validity not modification date, filter first, state in text, future versions, historical questions, ownership.",
+      "answer": "**I do not leave this decision to the model. Each document gets a period in which it is valid, and the search only takes what is valid today. If somebody asks about the past on purpose, the filter gets another date.**\n\n**Why does it happen?** Both texts are almost equal. So their vectors are almost equal, too. The search cannot see which one is newer. A few percent of the questions find the old one first.\n\n**1. The right date.** \"Last changed\" is only technical. Somebody corrects a typing mistake in the 2023 file, and suddenly it is the newest. I need *valid from* and *valid until*. For a new version, the old one gets an end date automatically.\n\n**2. Filter before the search.** Valid today: from ≤ today, and until is empty or later. So the price list for next year, which was uploaded early, is not used too soon.\n\n**3. If both are needed,** for example \"What has changed since 2023?\", I write the state into the text itself:\n\n`NOT VALID since 1 March 2026. Replaced by guideline 14.`\n\n**Why so clearly?** A study from 2026 gave models outdated documents on questions that they had answered correctly before. Depending on the model and the instruction, 30% to 75% of the right answers became wrong. A date alone helped only a little. A clear sentence about when the text stopped being valid helped large models almost completely.\n\n**4. Where does the information come from?** This is the real work. Often, it stands on page 1: \"This version replaces …\". A program can read it, and a person confirms it. For important documents, there is an owner and a check date. If nobody confirms the document after a year, it leaves the index.\n\n**5. For the current case, today:** I find all pairs with very similar titles and different years, and sort them by how often they were quoted last month. The first 20 are cleaned up by hand. This already solves most of the problem.\n\n**6. The test:** 30 questions whose answer differs between the versions. The assistant must give the current one, with its date. And three questions about the past: \"What was the rule in 2024?\" These must *not* give the current one.\n\n**A sentence for the user:** \"According to the guideline of March 2026.\" If the date is visible, people notice mistakes themselves.",
+      "followUps": [
+        "What do you do if nobody knows which version is valid?",
+        "How do you treat a law that comes into force next month?",
+        "Would you delete the old version?"
+      ],
+      "mistakes": [
+        "\"The model sees the date and takes the newer one.\"",
+        "Using the date of the last change.",
+        "Deleting all old versions, although people ask about the past."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2609.31342",
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/access-control",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/index-freshness"
+      ],
+      "reported": []
+    },
+    {
+      "id": "code-sync-plan",
+      "tier": "often",
+      "question": "Write a function that compares a source with the index and says what has to be done: add, change, rename, delete. It must stop if suspiciously much would be deleted.",
+      "tests": "Set comparison, hash, rename detection, safety brake, idempotence, order of work, failure halfway.",
+      "answer": "**I compare two tables: name → fingerprint in the source, and the same for the index. The differences are the plan. A new name with the fingerprint of a deleted document is only a rename. And before anything is deleted, a brake checks whether the plan is plausible.**\n\n```python\nimport hashlib\n\ndef fingerprint(text, program=\"cut-3/embed-2\"):       # a new program must also count as a change\n    return hashlib.sha256((program + \"\\0\" + text).encode()).hexdigest()[:12]\n\ndef plan(source, index, brake=0.2, force=False):\n    # source, index: name -> fingerprint\n    gone, new = set(index) - set(source), set(source) - set(index)\n    changed = sorted(n for n in set(source) & set(index) if source[n] != index[n])\n    by_print = {}\n    for name in sorted(gone):\n        by_print.setdefault(index[name], []).append(name)\n    renamed = []\n    for name in sorted(new):\n        if by_print.get(source[name]):\n            old = by_print[source[name]].pop()\n            renamed.append((old, name)); gone.discard(old); new.discard(name)\n    if index and len(gone) / len(index) > brake and not force:\n        raise RuntimeError(f\"stop: {len(gone)} of {len(index)} documents would be deleted\")\n    return {\"delete\": sorted(gone), \"rename\": renamed, \"change\": changed, \"add\": sorted(new)}\n\nmonday = {\"prices\": \"day ticket 7.50\", \"lost\": \"office 9 to 5\", \"dogs\": \"dogs need a ticket\", \"bikes\": \"after 9\", \"map\": \"lines\", \"jobs\": \"drivers\"}\nfriday = {\"prices\": \"day ticket 8.20\", \"lost\": \"office 9 to 5\", \"animals\": \"dogs need a ticket\", \"bikes\": \"after 9\", \"map\": \"lines\", \"night\": \"night bus\"}\nindex = {n: fingerprint(t) for n, t in monday.items()}\nsource = {n: fingerprint(t) for n, t in friday.items()}\nprint(plan(source, index))  # {'delete': ['jobs'], 'rename': [('dogs', 'animals')], 'change': ['prices'], 'add': ['night']}\nprint(plan(source, source))  # {'delete': [], 'rename': [], 'change': [], 'add': []}\ntry: message = plan({}, index)\nexcept RuntimeError as e: message = str(e)\nprint(message)  # stop: 6 of 6 documents would be deleted\n```\n\n**What the lines show:** four different changes are recognised, with only one new vector for \"prices\" and one for \"night\". A second run has nothing to do. An empty source does not delete the index.\n\n**The order of the work:** first deletions, then changes, then new ones. If the run stops in the middle, wrong information has at least disappeared. And because the plan is always calculated from the *current* state, I simply start again. Nothing has to be remembered.\n\n**What I would discuss:**\n- *Two files with the same text:* only one of them is treated as renamed. That is fine, because the text is the same.\n- *Rights:* a change of the access rights must also count, although the text is equal. I would keep a second fingerprint for the details, so that no new vector is needed.\n- *Very many documents:* the lists do not fit into memory. Then I read both sorted by name, side by side, or compare fingerprints of whole groups first.\n- *A document changes during the run:* harmless. The next run finds it.\n- *The brake at 20%* is only for this small example. In real use, I take 5%, and a person can release it.\n\n**The test that I trust most:** build a second index completely new, and compare it with the updated one. Every difference is a mistake in the synchronisation.",
+      "followUps": [
+        "How do you test the function with random changes?",
+        "What changes if the source only sends messages and no list?",
+        "How do you compare 100 million documents?"
+      ],
+      "mistakes": [
+        "Forgetting deletions.",
+        "Treating a rename as a new document plus an old one.",
+        "No protection against an empty source."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/resource-reconciler-plan-create-changes-then-create-resources-and-save-bindings",
+        "https://python.langchain.com/docs/how_to/indexing/",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/index-freshness"
+      ],
+      "reported": [
+        {
+          "company": "Perplexity",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/resource-reconciler-plan-create-changes-then-create-resources-and-save-bindings"
+        }
+      ]
+    },
+    {
+      "id": "code-as-of",
+      "tier": "often",
+      "question": "Documents have versions that become valid at different times, and they do not arrive in order. Write a store that answers: which text was valid on day X?",
+      "tests": "Sorted versions, binary search, late arrivals, ends, corrections, two time axes, RAG use.",
+      "answer": "**For each document, I keep a list of versions, sorted by the day from which they are valid. The answer for day X is the last version that began on or before X. I find it with a binary search. If an old version arrives late, it is put into its right place.**\n\n```python\nfrom bisect import bisect_right, insort\n\nclass Versions:\n    def __init__(self):\n        self.starts, self.texts = {}, {}               # document -> sorted days; (document, day) -> text\n\n    def put(self, document, valid_from, text):         # text None: withdrawn from this day on\n        days = self.starts.setdefault(document, [])\n        if (document, valid_from) not in self.texts:\n            insort(days, valid_from)\n        self.texts[document, valid_from] = text        # same day again: a correction\n\n    def on(self, document, day):\n        days = self.starts.get(document, [])\n        i = bisect_right(days, day)\n        return self.texts[document, days[i - 1]] if i else None\n\n    def period(self, document, day):\n        days = self.starts.get(document, [])\n        i = bisect_right(days, day)\n        return (days[i - 1] if i else None, days[i] if i < len(days) else None)\n\nv = Versions()\nv.put(\"day ticket\", \"2027-01-01\", \"8.20\")              # uploaded early\nv.put(\"day ticket\", \"2025-01-01\", \"7.10\")\nv.put(\"day ticket\", \"2026-01-01\", \"7.50\")              # arrives last\nprint(v.on(\"day ticket\", \"2026-12-31\"))  # 7.50\nprint(v.on(\"day ticket\", \"2027-01-01\"))  # 8.20\nprint(v.on(\"day ticket\", \"2024-06-01\"))  # None\nprint(v.period(\"day ticket\", \"2026-07-01\"))  # ('2026-01-01', '2027-01-01')\nv.put(\"day ticket\", \"2028-01-01\", None)\nprint(v.on(\"day ticket\", \"2030-01-01\"))  # None\n```\n\n**What the lines show:** the price for next year is already stored, but not used before its day. The order of arrival does not matter. Before the first version and after the withdrawal, there is no answer. Dates in the form year-month-day can be compared as text.\n\n**The time:** a question needs log(n) steps. Inserting needs n steps in the worst case, because the list is moved. For documents with some dozen versions, this does not matter.\n\n**How do I use it in a search?** I do not ask this store for each piece. When a version arrives, I write its *period* into the pieces: from, until. The new version also sets the end of the one before. Then the vector search filters: from ≤ day < until. The store is the truth from which these fields are calculated.\n\n**The deeper question: two time axes.** \"Which price was valid on 5 January?\" and \"Which price *did our system know* on 5 January?\" are different. If the price list was entered late, the assistant was wrong, but in good faith. For complaints and examiners, I store both: valid from, and known since. Nothing is overwritten. A correction is a new entry.\n\n**What I would add:** a warning if two versions begin on the same day, a check that the period is not negative, and protection if two processes write at the same time.",
+      "followUps": [
+        "How do you store both time axes?",
+        "What do you do with a version that is only valid for one weekend?",
+        "How would you do this with SQL?"
+      ],
+      "mistakes": [
+        "Always taking the version that arrived last.",
+        "Searching through all versions one by one.",
+        "Using future versions too early."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/versioned-key-value-store-with-out-of-order-writes-snapshots-and-read-freezing",
+        "https://arxiv.org/abs/2609.31342",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/index-freshness"
+      ],
+      "reported": []
+    },
+    {
+      "id": "new-embedding-model",
+      "tier": "often",
+      "question": "You want to change to a better embedding model. 50 million pieces are in the index. How do you do this without a break?",
+      "tests": "Incompatible spaces, parallel index, dual writes, test, gradual switch, rollback, cost, thresholds.",
+      "answer": "**Old and new vectors cannot be mixed. They live in different spaces, and the similarity between them is a meaningless number. So I build a second index beside the first one, keep both up to date, test, and switch over step by step. The old one stays for two weeks as a way back.**\n\n**The dangerous thing:** a mixed index does not crash. It gives a number for each comparison, only a wrong one. The answers slowly become worse, and nobody knows why. So each vector carries the name of its model, and the search refuses to compare different ones.\n\n**The plan:**\n\n1. **Is it worth it?** On 300 own questions with 100,000 pieces: how much better is the new model? A place on a public list says little about *my* texts. If it is 1 point, I leave it.\n2. **From now on, write twice.** Each change goes into both indexes.\n3. **Fill the new one** in the background, from the stored texts. Do not take the texts from the old index, if I also want to cut them differently.\n4. **Compare.** The same 300 questions. In addition, real questions are sent to both, but only the old one answers. Where do they differ? I look at 50 of these cases.\n5. **Set the limits again.** 0.8 means something else now. This concerns the limit for \"nothing found\", the semantic cache and the search for duplicates.\n6. **Switch:** 1%, 10%, 50%, 100% of the users, with one setting.\n7. **Clean up** after two weeks.\n\n**Time and money:** 50 million pieces with 300 tokens are 15 billion tokens. At 2 cents per million, this is 300 dollars. With one graphics card and 1,000 pieces per second, it takes 14 hours. So the calculation is not the problem. Storage for two indexes and the care are the larger part.\n\n**If a second index is too large,** I go section by section: customer 1 to 100 first. Each customer is completely in the old *or* completely in the new one. Within a section, nothing is ever mixed.\n\n**Between steps 2 and 3, there is a trap:** a document is deleted while the background job is filling. If the job still has it in its list, it comes back. So the job checks the current state for each document before writing.\n\n**What I prepare for the next time:** the model name on each vector, the original texts within reach, and the 300 questions. Then the next change is a routine, and not a project.",
+      "followUps": [
+        "What do you do if the new model is better for German and worse for English?",
+        "How do you choose the 300 questions?",
+        "Can you translate old vectors into new ones?"
+      ],
+      "mistakes": [
+        "Replacing the model and only embedding new documents with it.",
+        "Trusting a public ranking.",
+        "Keeping the old limits for the similarity."
+      ],
+      "sources": [
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/embedding-models",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/index-freshness"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported"
+        }
+      ]
+    },
+    {
+      "id": "last-hour",
+      "tier": "often",
+      "question": "Users ask an answer engine about things that happened in the last hour. The main index covers billions of pages. How do you do this?",
+      "tests": "Two indexes, need for freshness, crawl priority, live search, ranking by time, trust, evaluation.",
+      "answer": "**The large index is good for everything that is older than a day. Beside it stands a small, quick one for the last hours. And for some questions, the engine searches live. The first task is to recognise which questions need freshness at all.**\n\n**1. Does the question need it?**\n\n| Question | Needs |\n|---|---|\n| \"Capital of Peru\" | Nothing new |\n| \"Best phone 2026\" | Weeks |\n| \"Result of the match\" | Minutes |\n| \"Is the airport closed?\" | Now |\n\nA small model decides this, together with a simple signal: are suddenly many people asking about the same topic? Then something has happened.\n\n**2. Two indexes.** The small one contains the last 48 hours, about 0.1% of the pages. It lies in fast memory and is updated all the time. Both are asked at the same time, and the results are merged. After two days, the pages move to the large one.\n\n**3. Which pages are visited, and how often?** Nobody can visit billions of pages every hour. For each page, I estimate how often it changes, from its past. A news site: every minute. A page about the history of a village: every half year. In addition, many sites report changes themselves (feeds, sitemaps). These come first.\n\n**4. Live search** if both indexes have little. It costs 1 to 2 seconds, so only when needed.\n\n**5. Ranking.** For fresh questions, age counts much. But new is not good: in the first minutes, there are many false reports and copies. So sources with a good history come first, and I look for a *second, independent* source. Ten sites that copy from the same agency are one source.\n\n**6. The answer shows the time.** \"As of 14:05, according to …: the airport is closed.\" If reports contradict each other, it says so. A careful sentence is better than a wrong certainty.\n\n**7. Do not store such answers,** or only for a few minutes.\n\n**8. How do I measure it?**\n- Time from publication until it can be found, for the 1,000 most important sources.\n- Every day, 100 new questions about events of today. This test must be renewed each day, otherwise it only tests the past.\n- How often was an answer corrected later?\n\n**The question behind the question** is money. If the need for freshness is recognised too often, each search costs twice. If too seldom, the engine tells yesterday's news. I would tune this with the 100 daily questions.",
+      "followUps": [
+        "What do you do in the first minutes, when only one source reports?",
+        "How do you recognise that ten articles have the same origin?",
+        "How do you update a page that changes all the time, like a live ticker?"
+      ],
+      "mistakes": [
+        "Visiting all pages more often.",
+        "Only sorting by date.",
+        "Not telling the user the time."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiengineeringinsider.substack.com/p/50-rag-interview-questions-reported",
+        "https://prachub.com/interview-questions/perplexity-answer-engine-architecture-retrieval-grounded-generation-and-citations",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/index-freshness"
+      ],
+      "reported": [
+        {
+          "company": "Perplexity",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "five-days",
+      "tier": "often",
+      "question": "Keep a copy of a large wiki. No page of the copy may ever be older than five days. The wiki must not be overloaded. How do you plan this?",
+      "tests": "Calculate rate, deadline scheduling, cheap checks, change feed, politeness, retries reserve, monitoring worst page.",
+      "answer": "**This is first a small calculation: number of pages divided by the time. Then a plan with deadlines: the page that would become too old next is visited next. And I plan with four days, so that one day remains for problems.**\n\n**1. The calculation.** 60 million pages in 4 days = 174 pages per second. Is this allowed? If the operator permits 200, it is possible, but tight. So I need cheaper ways.\n\n**2. Three ways, the cheapest first:**\n\n| Way | Cost |\n|---|---|\n| The wiki offers a list of recent changes | One request for hundreds of changes |\n| \"Has it changed since Monday?\" (*conditional request*) | Very small answer, if not |\n| Fetch the whole page | Full |\n\nWith the list of changes, I learn about each edit within minutes. Then the five days are only a safety net: each page is *confirmed* once in four days, mostly with the second way.\n\n**3. The order.** Each page has a date: \"last confirmed\". The next one is always the oldest. A heap is not necessary for 60 million: I divide them into groups by the hour of their deadline. A visit moves the page to a new group.\n\n**4. Confirmed is not fetched.** If the wiki says, \"Not changed since Monday\", my copy from Monday is *fresh*. The age counts from the last confirmation, not from the last download. In an interview, I ask whether this is meant. It saves about 95% of the traffic.\n\n**5. Polite:** a fixed upper limit per second, honest name of the program, at night a little more. If the wiki answers slowly or with \"too many requests\", I reduce at once. The copy is my problem, not theirs.\n\n**6. Mistakes.** A page that fails three times gets a place in a special list. If it does not answer for four days, the promise is broken for this page. Then it is marked as \"not confirmed\" or hidden. Silently showing it as fresh would be a lie.\n\n**7. New and deleted pages:** new ones come from the list of changes and from links. For deleted ones, the wiki answers \"does not exist\". Then the copy is removed, too.\n\n**8. What I watch:** not the average age. It can be one day, while a thousand pages are three weeks old. I watch the *oldest* page, and how many deadlines fall into the next 24 hours, compared with what I can manage. This number shows a problem two days before it happens.\n\n**For a RAG system** I add one thing: a changed page is not finished when it is stored, but when its new pieces can be found.",
+      "followUps": [
+        "What do you do if the wiki is not reachable for two days?",
+        "How do you store old versions of the pages?",
+        "What changes if some pages are asked for much more often?"
+      ],
+      "mistakes": [
+        "Visiting all pages in the same order without deadlines.",
+        "Planning with exactly five days.",
+        "Looking only at the average age."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-wiki-crawler-that-keeps-every-stored-page-at-most-five-days-stale",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/index-freshness"
+      ],
+      "reported": [
+        {
+          "company": "Lyft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-wiki-crawler-that-keeps-every-stored-page-at-most-five-days-stale"
+        }
+      ]
+    },
+    {
+      "id": "cdc-pipeline",
+      "tier": "senior",
+      "question": "Several databases feed one search index: products, prices, reviews. Changes should be visible after a few seconds, also deletions. Design the pipeline.",
+      "tests": "Change capture, ordering per key, join state, idempotent writes, deletes, first fill, replay, schema change, monitoring.",
+      "answer": "**I read the diary of each database, bring all changes that belong to one product into the same line, keep the current state of each part, and from this write the complete document. Everything can be repeated from the beginning. This is the most important property.**\n\n**1. Why the diary and not the program?** If the shop program writes to the database *and* sends a message, one of the two will fail one day. Then both contradict each other for ever. The diary (*change data capture*) contains exactly what really happened, in the right order, also deletions and corrections by hand.\n\n**2. The way:**\n\n| Station | Task |\n|---|---|\n| Reader for each database | Diary → messages |\n| Lines, divided by product number | All changes of one product stay in order |\n| Joining | Knows the last state of product, price and reviews |\n| Document builder | Text, fingerprint, embedding only if the *text* changed |\n| Writer | Writes with a version number. Older ones are refused |\n\n**3. The join is the difficult part.** A new price arrives, but the product is not known yet. So I store it and wait. If the product never comes, the price is reported after an hour. The state lies in a small database beside the program and is saved regularly.\n\n**4. Separate what is embedded.** Prices change a hundred times as often as descriptions. A price is only a *field* in the index. It does not need a new vector. This one decision saves about 95% of the cost.\n\n**5. Deletions:** if the product is deleted, the document goes, with a mark that prevents late messages from bringing it back. If only a review is deleted, the document is built again without it.\n\n**6. The first fill.** The diary only contains the last days. So: note the current place in the diary, read a complete copy of the tables, then continue from the noted place. Some changes come twice. This does not matter, because older versions are refused.\n\n**7. If something fails:** each station remembers how far it has come. After a restart, it continues there. \"Exactly once\" does not have to be promised. \"At least once, and repeating does no harm\" is enough, and much easier.\n\n**8. A mass change:** somebody raises all prices by 3%. Ten million messages. They would block everything for an hour. So the pipeline groups them by product and only takes the last value. Single changes from people go through a fast lane.\n\n**9. A new column** in a database must not stop anything. Unknown fields are ignored and reported.\n\n**10. Watching:** delay from the database until the document can be found, for each source, slowest 1%. Length of the lines. Every night, 10,000 products are compared with the databases. And a test product whose price is changed every minute.\n\n**What I would ask first:** must it be seconds? If five minutes are enough, a simple program that asks every minute \"What has changed?\" does the same job with a tenth of the parts. Only deletions then need a solution of their own.",
+      "followUps": [
+        "How do you build the whole index again without a break?",
+        "What do you do if two databases contradict each other?",
+        "How do you test the order of messages?"
+      ],
+      "mistakes": [
+        "Program writes to two places.",
+        "New vector for each change of a price.",
+        "No plan for the first fill."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-real-time-multi-source-change-data-pipeline",
+        "https://debezium.io/documentation/",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/index-freshness"
+      ],
+      "reported": [
+        {
+          "company": "Autodesk",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-real-time-multi-source-change-data-pipeline"
+        }
+      ]
+    },
+    {
+      "id": "monorepo",
+      "tier": "senior",
+      "question": "Index a code base with 100,000 files, so that an AI editor finds the right places. The programmer types all the time, changes branches, and expects fresh results.",
+      "tests": "Local truth, hash tree, function chunks, content-addressed cache, branch switch, debounce, privacy, exact search, evaluation.",
+      "answer": "**The truth lies on the computer of the programmer, not on our server. So the editor finds the differences with a tree of fingerprints, and only sends pieces that nobody has embedded yet. Vectors are stored by their content. So a change of branch costs almost nothing.**\n\n**1. Cut by functions.** A parser knows where functions and classes begin. So a change inside one function changes one piece. In front of each piece stands its place: file, class. Otherwise, twenty functions `run()` look the same.\n\n**2. What has changed? A tree of fingerprints.** Each file has one. Each folder has one, made from those of its content. If the fingerprint at the top is equal, nothing has changed. If not, I only go down where it differs. For one changed file among 100,000, these are about 20 comparisons and not 100,000. (This is called a *Merkle tree*. Git works in the same way.)\n\n**3. Vectors by content.** The key is the fingerprint of the *piece*, not the file name. If a piece moves to another file, its vector is found again. If a colleague has the same code, they do not need to embed it again.\n\n| Event | New vectors |\n|---|---|\n| A letter in a function | 1 |\n| File renamed | 0, or few if the place is part of the text |\n| Changing the branch and back | Only what differs, the second time 0 |\n| New colleague opens the same project | Almost 0 |\n\n**Attention:** a common store for colleagues must not tell anybody whether *foreign* code exists. So only inside the same company, and only for those who can show that they have the text themselves.\n\n**4. While typing.** Not after each letter. After two seconds of rest, or when saving. For the file that is *open*, I do not need an index at all: it is given to the model directly, as it is now on the screen. This alone solves most of the \"outdated\" complaints.\n\n**5. Exact search beside it.** Programmers and agents search for names. A search by words runs locally on the current files. It is always fresh, because it has no copy. The vector search is for questions such as \"Where do we check the rights?\"\n\n**6. When the index is behind,** for example after a large change of branch: compare the fingerprint of each found piece with the file on the disk before using it. If they differ, take the current text from the disk. So the vector may be a little old, but the *text* never is.\n\n**7. Protection:** files with passwords and those on a block list never leave the computer. The server stores vectors and fingerprints, and the code only as long as the calculation needs it. Large customers get their own area.\n\n**8. How good is it?** From the history of the project: take a real change with its description. Does the search find the files that were changed? This gives thousands of test cases without work by people. In addition: how often did a found piece no longer agree with the disk? The goal is below 1%.\n\n**9. The size:** 100,000 files are about 1 million pieces. With 4 KB per vector, 4 GB, compressed 0.5 GB. The first time takes some minutes. In this time, the search by words already works, and the editor says so.",
+      "followUps": [
+        "How do you treat generated files and foreign libraries?",
+        "What do you do with 500 programmers in the same project?",
+        "How would you find out that the vector search is not needed?"
+      ],
+      "mistakes": [
+        "Embedding everything again after each change.",
+        "File names as keys for the vectors.",
+        "Searching for exact names with vectors."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiconceptory.vercel.app/learn/rag/advanced-retrieval/long-context-vs-rag",
+        "https://aiconceptory.vercel.app/learn/rag/rag-foundations/chunking-strategies",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/index-freshness"
+      ],
+      "reported": [
+        {
+          "company": "Cursor",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "stale-listings",
+      "tier": "senior",
+      "question": "On a job platform, many advertisements are no longer valid, but still online. Applicants are angry. Design a system that finds them and acts without harming honest companies.",
+      "tests": "Define stale, evidence with weights and age, probability, graduated reversible actions, appeal, audit, measurement, incentives.",
+      "answer": "**Nobody tells us that a job is filled. So I collect signs, calculate a probability that the job is still open, and act in steps: first ask, then show it lower, and only at the end take it offline. Each step can be undone, and the company can object.**\n\n**1. What does \"outdated\" mean?** Filled, stopped, or a company that only collects applications. I agree on one definition: \"Somebody who applies today has a real chance.\" This is what I want to estimate.\n\n**2. The signs:**\n\n| Sign | Strength |\n|---|---|\n| Company confirmed it this week | Very strong for *open* |\n| Page on the company's own website is gone | Strong for *filled* |\n| Applicants report, \"They said it is filled\" | Strong, if several say so |\n| No application opened for 30 days | Medium |\n| 90 days old | Weak alone. Some jobs are hard to fill |\n| Same advertisement posted again and again | Medium, for a pretended job |\n\nSigns get old, too. \"Confirmed\" from two months ago counts little.\n\n**3. The estimate.** A simple model with these signs, trained with cases that we know: asked companies, and applicants who were hired. It gives a probability and the reasons. The reasons are needed later for the letter to the company.\n\n**4. Act in steps:**\n\n| Probability that it is open | Action |\n|---|---|\n| Above 80% | Nothing |\n| 50% to 80% | One question to the company: \"Still open? Yes / no\" |\n| 20% to 50% | Shown lower, with the note \"not confirmed for 40 days\" |\n| Below 20%, and no answer for 7 days | Offline. One click brings it back |\n\n**The question in row 2 is the best part of the system.** It costs one click, and its answer is better than every model. But I do not ask everybody all the time. Otherwise, nobody answers any more.\n\n**5. Fair for companies.** Small firms answer more slowly and have no nice website. So a missing sign must not count like a bad sign. I compare the wrong decisions by size of the company and industry. Each action has a reason in simple words and a way to object, with an answer within one working day.\n\n**6. A record of each action:** which signs, which version of the model, who decided. If a company asks why its job was gone, we can answer.\n\n**7. How do I measure success?**\n- Every week, 200 random advertisements are checked by phone. This is the only honest number for \"How many are outdated?\"\n- Applications that got an answer.\n- Wrongly taken offline: below 1%.\n\nNot a goal: the number of deleted advertisements. This could be raised easily, and would harm everybody.\n\n**8. The incentive.** Why do companies leave old jobs online? Because it costs nothing, and closing is laborious. So: an automatic end after 45 days, with one click to extend. This simple rule may bring more than the whole model. I would test it first.\n\n**The same idea helps in a RAG system:** a document without a confirmation gets old. Ask the owner, show it lower, remove it at the end.",
+      "followUps": [
+        "How do you get training data at the beginning?",
+        "What do you do if a company always clicks \"still open\"?",
+        "How do you prevent competitors from reporting each other?"
+      ],
+      "mistakes": [
+        "Deleting everything after 60 days.",
+        "Only a model, no question to the company.",
+        "Counting the deleted advertisements as success."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/reduce-stale-listings-in-a-job-marketplace",
+        "https://aiconceptory.vercel.app/learn/rag/enterprise-rag/index-freshness"
+      ],
+      "reported": [
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/reduce-stale-listings-in-a-job-marketplace"
+        }
+      ]
+    }
+  ]
+}

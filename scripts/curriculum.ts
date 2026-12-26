@@ -245,8 +245,8 @@ export const curriculum: Tab[] = [
       mod(14, 'enterprise-rag', 'Enterprise RAG in production', true, 'advanced', [
         ['access-control', 'Access control in retrieval', 'h', 'Make retrieval respect document permissions.', ['Why retrieval leaks data by default', 'ACL-aware filtering', 'Pre-filter vs post-filter', 'Testing for leaks'], 25],
         ['multi-tenancy-pii', 'Multi-tenancy, PII, compliance', 'i', 'Isolate tenant data and handle personal data in a RAG system.', ['Tenant isolation patterns', 'Finding and masking PII', 'Retention and deletion', 'Compliance basics'], 26],
-        ['index-freshness', 'Keeping the index fresh', 'i', 'Keep the index in step with changing source documents.', ['Incremental indexing', 'Handling deletions', 'Versioned documents', 'Detecting stale answers']],
-        ['grounding-citations', 'Grounding, citations, refusing', 'i', 'Make answers cite sources and refuse when the answer is not there.', ['Grounded answers', 'Citation formats', 'Refusal behaviour', 'Checking citations']],
+        ['index-freshness', 'Keeping the index fresh', 'i', 'Keep the index in step with changing source documents.', ['Incremental indexing', 'Handling deletions', 'Versioned documents', 'Detecting stale answers'], 24],
+        ['grounding-citations', 'Grounding, citations, refusing', 'i', 'Make answers cite sources and refuse when the answer is not there.', ['Grounded answers', 'Citation formats', 'Refusal behaviour', 'Checking citations'], 25],
         ['evaluating-rag', 'Evaluating RAG', 'h', 'Evaluate retrieval and generation separately and together.', ['Recall@k, MRR and nDCG', 'Faithfulness and answer relevance', 'Golden datasets', 'LLM-as-judge in RAG evals']],
         ['rag-monitoring', 'Monitoring and feedback loops', 'i', 'Monitor a live RAG system and learn from user feedback.', ['What to log', 'User feedback signals', 'Latency and cost budgets', 'Closing the loop']],
         ['debugging-rag', 'Debugging RAG', 'h', 'Tell a retrieval failure from a generation failure and fix it.', ['A debugging flow', 'Retrieval failure patterns', 'Generation failure patterns', 'Worked examples']],
