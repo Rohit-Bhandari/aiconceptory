@@ -97,6 +97,8 @@ import { LostAnswer } from '@/components/lesson/LostAnswer';
 import { ContextBudget } from '@/components/lesson/ContextBudget';
 import { SameModel } from '@/components/lesson/SameModel';
 import { HelperCost } from '@/components/lesson/HelperCost';
+import { NineSeconds } from '@/components/lesson/NineSeconds';
+import { AskFirst } from '@/components/lesson/AskFirst';
 import { CoachMemory } from '@/components/lesson/CoachMemory';
 import { SecondLook } from '@/components/lesson/SecondLook';
 import { TraceDetective } from '@/components/lesson/TraceDetective';
@@ -220,6 +222,8 @@ export function getMDXComponents(components?: MDXComponents) {
     ContextBudget,
     SameModel,
     HelperCost,
+    NineSeconds,
+    AskFirst,
     CoachMemory,
     SecondLook,
     TraceDetective,

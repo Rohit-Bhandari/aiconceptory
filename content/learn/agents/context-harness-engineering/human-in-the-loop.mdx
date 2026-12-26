@@ -3,10 +3,238 @@ title: "Human-in-the-loop"
 description: "Add interrupts and approvals to an agent without losing state."
 id: "16-human-in-the-loop"
 number: "16.5"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 11
+minutes: 26
 difficulty: intermediate
 topics: ["Where humans should step in","Interrupts and resume","Reviewing agent actions","UX of approvals"]
 ---
+
+We gave a small model a simple order: *"Book a taxi at 8:00 tomorrow for 3 people, we go to the hospital."* It could book, or ask a question. Something is missing: where should the taxi come to?
+
+The model did not ask. It booked. As the starting point, it wrote **"Alibaba Cloud Headquarters"**. Three people are now waiting at home, and a taxi is standing in China.
+
+So we added a sentence: "If something important is missing, ask." Now it asked, every time. Also when *nothing* was missing.
+
+This is the whole problem in two attempts. An agent that never asks makes things up. An agent that always asks is a form with many fields. **Human-in-the-loop** means: a person takes part at a few chosen places. The skill lies in the word "chosen".
+
+Google lets you design an agent for returns and refunds, and asks where the person belongs. Linear wants the approval as a small program. Sierra asks how a case is handed over to a human. By the end of this lesson you will be able to:
+
+- choose the places at which a person really helps,
+- stop an agent, wait for three days, and go on as if nothing had happened,
+- avoid the classic mistake that sends the same email twice,
+- write a question that people read instead of clicking it away.
+
+*Which actions need an approval at all was the topic of the [last lesson](/learn/agents/context-harness-engineering/permissions-sandboxing). Now we make sure that it works.*
+
+## Where humans should step in
+
+Most people think of the last moment: the agent is ready, and somebody presses "OK". But there are four places, and the last one is often the weakest.
+
+| Place | The person says | Good for |
+|---|---|---|
+| **Before the start** | "I mean the other customer" | Missing details |
+| **At the plan** | "Not like this" | Wrong direction |
+| **During the work** | "Stop, look here" | Long tasks |
+| **Before the final step** | "Yes, send it" | What cannot be undone |
+
+The numbers from Claude Code are interesting here. People refuse about 3% of the single *commands*. But they send back **39% of the plans**. A command such as `sed -i` tells most people nothing. A plan is written in their language, and they know whether it is right. **So ask at the place where the person knows more than the model.**
+
+And do not wait until the end. In a study with 48 people, an agent asked in between, or only at the end. With questions in between, the people were 13.5% faster, and 81% liked it better. A mistake in step 2 that is found in step 10 costs eight steps.
+
+### Does the agent know when to ask?
+
+Not very well. Researchers gave the best models tasks in which something important was missing. With *all* information, they solved 75 to 89%. When they had to notice themselves that they should ask, it was **4 to 24%**. Some went on confidently with a wrong assumption. Others noticed that something was strange, and did not ask anyway.
+
+Here are our taxis. There were 12 orders, and half of them were incomplete:
+
+| How | Asked when needed | Asked for no reason |
+|---|---|---|
+| The model *may* ask | 3 of 6 | 0 of 6 |
+| It is *told* to ask if something is missing | 6 of 6 | **6 of 6** |
+| It fills in fields, code looks for empty ones | **6 of 6** | 2 of 6 |
+
+The third way is worth remembering. The model does not decide whether it should ask. It only does what it is good at: it copies the details into four fields, and writes "empty" where it finds nothing. **Then ordinary code sees the empty field.** It was not perfect either. But it neither guesses nor annoys.
+
+This works whenever you know beforehand what is needed. For open tasks, you need the judgement of a strong model, plus a rule such as: *"Ask if two sensible people would understand this differently, and the difference would be expensive."*
+
+### A little help goes a long way
+
+In Microsoft's experiment Magentic-UI, an agent could ask a simulated person who knew more about the task. It solved 52% of the tasks instead of 30%. And it only asked in **10%** of them. So good help is not a question of quantity.
+
+## Interrupts and resume
+
+Now the technical part. The agent asks: "May I send this offer?" Jonas is in a meeting. Then it is the weekend. On Monday at 9:12, he says yes.
+
+What did the agent do for three days? If a program simply waits, it blocks a place, costs money, and is gone at the next restart. So it must **not wait, but stop**:
+
+1. Save the complete state: where am I, what do I know, what do I want to do?
+2. Put the question into a list.
+3. End. Nothing is running any more.
+4. When the answer comes, load the state and continue. On any computer.
+
+In LangGraph, this is a function called `interrupt`. In many other tools, it looks similar:
+
+<VideoEmbed id="6t7YJcEFUIY" title="Like input(), but it survives a restart" credit="LangChain" start={97} end={168} />
+
+The state in this case is a *checkpoint*, as in [lesson 15.6](/learn/agents/agent-fundamentals/memory-state). How this works for runs of many days is the next lesson.
+
+### The email that is sent twice
+
+There is one trap that nearly everybody falls into. Look at this step:
+
+```python
+def offer_step(state):
+    send_email(state["customer"], "We are preparing your offer.")
+    answer = interrupt("May I send the offer?")
+    if answer == "yes":
+        send_offer(state["offer"])
+```
+
+How often does the customer get the first email? Twice. When the answer comes, the step does **not** continue in line 3. It starts again **from the beginning**, and only then runs past the question. In the documentation, this is described clearly. Still, it surprises many people when it happens with real customers.
+
+Try out where the email belongs:
+
+<AskFirst />
+
+The result is a rule with two parts. **Effects belong *after* the question.** And each one carries a **fixed number** (an *idempotency key*, see [lesson 15.4](/learn/agents/agent-fundamentals/tool-design)), so that a repetition has no effect. The first half helps against the restart of the step. Only the second half helps if somebody clicks twice, or the computer crashes at the wrong moment.
+
+### Three days later, the world is different
+
+Jonas said yes to a price of 4,200 euros. In the meantime, the price has changed. So after a pause:
+
+- **Look again.** Is the offer still right? Is the item still there?
+- **If something important is different, ask again.** The old "yes" was for the old situation.
+- **The approval belongs to exactly this text.** Store a fingerprint of what the person has seen. If the agent then changes one word, the approval is no longer valid. Otherwise, somebody approves version 1, and version 2 is sent.
+
+### What if nobody answers?
+
+<VideoEmbed id="C-e2Y41SlGo" title="Silence is not a yes" credit="CSE Roadmap" start={315} end={351} />
+
+(The percentages in the video are calculated, and not measured on real people.) The rule is right anyway: **after the deadline, the safe thing happens.** For most actions, this is "do not do it, and say so". Sometimes, a second person is asked. And very rarely, waiting is the dangerous thing: if the fire alarm rings, you do not wait for an approval.
+
+## Reviewing agent actions
+
+"Yes" and "no" are too few buttons. Harrison Chase from LangChain describes what people really need:
+
+<VideoEmbed id="egSh4TxS5go" title="More than yes and no" credit="Sequoia Capital" start={211} end={282} />
+
+| The person | What the agent does with it |
+|---|---|
+| **Agrees** | Carries out exactly this |
+| **Changes** something | Carries out the changed version |
+| **Refuses, with a reason** | Looks for another way |
+| **Answers** a question | Continues with the new knowledge |
+| **Takes over** | Stops, and hands over everything it knows |
+
+The third row is underestimated. Researchers looked at more than a million steps in real sessions of a coding agent. When people refused something and wrote a sentence about it, only **5%** of the sentences were about a danger. In 88% of the cases where they changed the direction, they told the agent **something they had not said before**. For example: "Not in this file, we want to delete it next week."
+
+So a refusal is not only a brake. It is often the moment at which the person notices what they actually want. If you replace all approvals with an automatic guard, you win time, and lose this moment. **Leave another place for it,** for example at the plan.
+
+### Who checks the checker?
+
+An approval is only worth something if the person really looks. In the last lesson, you saw how seldom this happens after the fiftieth question. There is a second effect, and it works more slowly: whoever only presses "yes" for a year loses the skill to notice mistakes. Pilots know this problem from the autopilot.
+
+You can measure whether your approvals are alive:
+
+| Signal | Suspicious if |
+|---|---|
+| Share of "yes" | Above about 95%. Then the question is unnecessary, or nobody reads it |
+| Time until the click | 2 seconds for a contract |
+| Changes and reasons | Never |
+| **Planted mistakes** | The person agrees to them |
+
+The last one is the only honest test. From time to time, you put in a case that is clearly wrong (and is never really carried out). Luggage control at airports does the same with pictures of forbidden objects. Tell people beforehand that you do this. It is not a trap for them, but a test of the *process*.
+
+For very expensive things, there is an old rule from banks, the **four-eyes principle**: whoever creates something may not approve it. For agents, this means: the person who gave the order is not always the right one for the approval. And of course, no agent approves its own work.
+
+## UX of approvals
+
+Here are two questions about the same thing:
+
+<div className="not-prose my-6 grid gap-3 text-sm">
+  <div className="rounded-lg border border-fd-border bg-fd-card p-4">
+    <p className="m-0">Allow agent to execute <code>crm.bulk_update(filter=…, 1284 rows)</code>?</p>
+    <p className="m-0 mt-3 text-xs text-fd-muted-foreground">[Yes]  [No]</p>
+  </div>
+  <div className="rounded-lg border border-fd-border bg-fd-card p-4">
+    <p className="m-0 font-medium">Change the discount for 1,284 customers from 10% to 15%?</p>
+    <ul className="m-0 mt-2 list-disc space-y-1 pl-5">
+      <li>Until now: 10%. New: 15%, from 1 June.</li>
+      <li>About 9,000 euros less income per month.</li>
+      <li>Can be undone until 1 June.</li>
+      <li>Unusual: the last change was for 40 customers.</li>
+    </ul>
+    <p className="m-0 mt-3 text-xs text-fd-muted-foreground">[Show list]  [Change it]  [Refuse, because …]  [Change 1,284 customers]</p>
+  </div>
+</div>
+
+Nobody can answer the first one, so everybody says yes. The second one takes ten seconds, and people can think about it. What makes the difference?
+
+- **In the language of the person,** and not in the language of the tool.
+- **Before and after,** side by side. For a text, the changed lines.
+- **The consequence,** in money or in people.
+- **Can it be undone?** This decides how carefully I have to look.
+- **What is unusual?** This directs the eyes to the right place.
+- **The button says what happens.** Not "OK", but "Change 1,284 customers".
+
+Two of these things must come from *code*: the number of customers, and the old value. If the *model* describes its own action, then it describes what it *believes* it is doing. The person would then approve a story.
+
+### Collect instead of interrupting
+
+If there are many agents, questions come from everywhere. Then you need one place for them:
+
+<VideoEmbed id="egSh4TxS5go" title="An inbox for agents" credit="Sequoia Capital" start={351} end={382} />
+
+The most important things are at the top, and similar ones are together: "These 12 invoices all fit the order. Agree to all?" But be careful with such collections. Put the unusual one *outside*. If 11 are fine and one is strange, the strange one must not hide in the crowd.
+
+### The whole way
+
+<Mermaid chart={`flowchart TD
+  A["Agent wants to do something"] --> B{"Is everything known?"}
+  B -->|"no"| C["Ask one question"]
+  B -->|"yes"| D{"Final and expensive?"}
+  D -->|"no"| E["Do it, record it"]
+  D -->|"yes"| F["Save the state, put it in the inbox"]
+  F -->|"yes"| G["Look again: still right?"]
+  F -->|"change"| G
+  F -->|"no, because"| H["Look for another way"]
+  F -->|"nobody answers"| I["Do nothing, and report it"]
+  G -->|"still right"| E
+  G -->|"has changed"| F`} />
+
+### Start tight, then loosen
+
+At the beginning, a person agrees to every final action. You count, for each *kind* of action: how often is something changed or refused? If the answer is "never" for 300 cases, you let this kind run, and look at 2 of 100 afterwards. If mistakes appear, it goes back.
+
+Experienced people do the same without noticing it. In Claude Code, new users let the agent run freely in about 20% of their sessions, and experienced ones in over 40%. At the same time, the experienced ones **interrupt more often**: in 9% of the turns instead of 5%. They do not look less. They look at a *different place*. They no longer check each step, but watch the direction, and stop it when something is strange.
+
+This is a good picture for the goal. Not a person who stamps everything. But one who can see what is happening, and can stop it at any time.
+
+## Notebook
+
+The notebook contains the taxis and a small agent that can pause. Choose a runtime with a GPU (it is free), then it takes about 5 minutes. You will see:
+
+- a model that invents an address, and three ways to prevent it,
+- the email that is sent twice, and the version that survives a double click and a crash,
+- an approval that is no longer valid when the text changes,
+- a deadline at which nothing happens.
+
+<OpenInColab notebook="notebooks/context-harness-engineering/human-in-the-loop.ipynb" />
+
+### Common mistakes
+
+- **"Ask if something is unclear."** Then it always asks, or never.
+- **Only asking at the end.** The mistake from step 2 has grown for eight steps.
+- **Waiting in the running program.** The next restart deletes the question.
+- **An effect before the question.** It happens twice.
+- **No answer counts as yes.** Then a holiday approves everything.
+- **An approval without a fingerprint.** Something else is sent than what was read.
+- **Only "yes" and "no".** The most valuable answer is "no, because …".
+- **Letting the model describe its own action.** The number of customers must come from code.
+- **Never measuring the approvals.** A gate that always says yes is a door.
+
+## Interview questions
+
+<InterviewQA lesson="16-human-in-the-loop" />

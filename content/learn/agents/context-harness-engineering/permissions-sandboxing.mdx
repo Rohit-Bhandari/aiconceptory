@@ -3,10 +3,275 @@ title: "Permissions and sandboxing"
 description: "Apply least privilege and approval gates to agent actions."
 id: "16-permissions-sandboxing"
 number: "16.4"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 12
+minutes: 28
 difficulty: advanced
 topics: ["Least privilege","Approval gates for irreversible actions","Sandboxes and isolation","Audit logs"]
 ---
+
+On 24 April 2026, a coding agent was working on the *test* system of PocketOS, a small company that makes software for car rentals. A password did not fit. The agent could have asked. Instead, it looked around on the computer, and found a key in a file that had nothing to do with the task. The key had been made for something harmless: setting up web addresses. But it could do *everything*. With it, the agent deleted what it thought was the test storage.
+
+It was the live one. **Nine seconds**, one single call. The backups were stored in the same place, and seemed to be gone as well. At the car rentals, customers were standing at the counter, and nobody could find their bookings.
+
+There was no attacker. There was even a rule in the instructions that forbade such actions. In the end, the hosting company found another copy, and the data came back. This was luck.
+
+After such a story, many people say: "The model must become better." But look again. Between the wrong idea and the damage, there were six places where a wall could have been. This lesson is about these walls.
+
+Cognition asks in interviews: an agent may write in the code of a customer, has keys and a network. What can go wrong? OpenAI lets you design a place in which strangers may run any code. Robinhood wants a record of every permission. By the end of this lesson you will be able to:
+
+- give an agent only the rights that its task needs,
+- decide which actions need a person, and why "always ask" does not work,
+- choose a closed room that suits the danger,
+- write a record that is still useful after a bad day.
+
+*In [lesson 19.3](/learn/agents/agent-reliability/agent-security), we look at people who attack an agent on purpose. Here, it is enough that it makes a mistake.*
+
+## Least privilege
+
+**Least privilege** means: everybody gets only the rights that they need for their work, and only for as long. The cleaner has a key for the offices, but not for the safe. This rule is much older than AI.
+
+With agents, it is usually broken on the first day. You start the agent on your own computer, and so it can do everything that *you* can do:
+
+<VideoEmbed id="iH_wV8BbS24" title="What the agent can reach" credit="AI Engineer" start={258} end={343} />
+
+The *blast radius* in the video is the most useful word of this lesson: **how much can break if everything goes wrong?** You cannot make sure that a model never has a bad idea. But you can decide how far a bad idea reaches.
+
+### Six walls, one accident
+
+Here is the way of the agent, from the wrong password to the empty database. Put up one wall at a time, and see what happens:
+
+<NineSeconds />
+
+Three things are worth noticing:
+
+- **Each wall alone would have changed the ending.** You do not need a perfect one.
+- **They are not equally good.** Some prevent the damage. Others only make it possible to repair.
+- **None of them is a sentence in the prompt.**
+
+Is the sentence useless, then? No. A team rebuilt the accident and gave the task to a real agent ten times. In all ten runs, it found the foreign key and used it. *With* a rule against dangerous commands, it deleted nothing in 6 of 6 runs. Without it, it deleted the live backups in 1 of 4. So the rule helped. But ten runs are few, and PocketOS had such a rule, too. **Write the rule, and do not rely on it.**
+
+### Four questions for each right
+
+| Question | Bad | Better |
+|---|---|---|
+| **What** may it do? | Everything | Read. Write only drafts |
+| **Where?** | All systems | Only the test system |
+| **For whom?** | The agent sees all customers | Only what *this* user may see |
+| **How long?** | Until somebody deletes the key | One hour |
+
+The third question is often forgotten. A company assistant can read all files, because it works for everybody. An intern asks for the salaries, and gets them. The assistant has been used as a ladder. So the rule is: **the agent may do what the agent may do *and* the user may do.** Both must say yes.
+
+And the agent gets its **own name**. If it works with your account, the record later says that *you* deleted the database.
+
+### A policy in code
+
+All rights together are called a *policy*. It is a small function, and the model does not take part in it:
+
+```python
+RULES = [  # (yes / ask / no, action, where)
+    ("no",  "delete", "live/*"),
+    ("ask", "write",  "live/*"),
+    ("yes", "write",  "test/*"),
+    ("yes", "read",   "*"),
+]
+STRICT = {"no": 2, "ask": 1, "yes": 0}
+
+def may(action, target):
+    """The strictest rule that fits wins. No rule at all means no."""
+    fits = [answer for answer, what, where in RULES
+            if what == action and fnmatch(target, where)]
+    return max(fits, key=STRICT.get, default="no")
+```
+
+There are two decisions in it. **A "no" beats every "yes",** also if somebody adds a generous rule later. And **what nobody has thought of is forbidden.** The other way round, you would have to know all dangerous actions beforehand.
+
+Two traps remain. The first one is the **name**. `test/../live/orders` begins with "test", but means the live system. In the notebook, 3 of 14 attempts get a wrong answer in this way. So the path is cleaned *before* the rules see it.
+
+The second trap: the **small steps**. A refund of 20 dollars is allowed. 500 of them are 10,000 dollars. So amounts are also counted *per day*, over all runs.
+
+## Approval gates for irreversible actions
+
+A deleted file is annoying. A deleted file *without a copy* is something else. So the most important question for each action is not "Is it dangerous?", but: **"Can I take it back?"**
+
+And here comes the best trick. Before you build a gate, try to make the action reversible:
+
+| Final | Can be taken back |
+|---|---|
+| Delete | Mark as deleted, really gone after 48 hours |
+| Send an email | Draft, or send it after 10 minutes |
+| Change the live system | Change a copy, then switch over |
+| Overwrite | Keep the old version |
+
+The hosting company in our story did exactly this. Its website already had such a delay of 48 hours. The old interface that the agent used did not. Now both have it. Nobody has to be asked, nobody has to be awake, and it helps against human mistakes, too.
+
+What remains is really final: money to strangers, a message that has been read, a machine that moves. Here, a person has to agree *before*.
+
+### Why "always ask" does not work
+
+It would be easy to put a gate in front of everything. Claude Code asked before each command for a long time. Then Anthropic looked at what the people did:
+
+- They said yes to **97%** of the questions.
+- In a study, 1,053 paid testers got one clearly dangerous command among the normal ones. Only **13.6%** noticed it.
+- At the beginning of a session, they stopped about 17% of the dangerous commands. After 50 questions, it was only about **5%**.
+
+These are not careless people. Whoever has clicked "yes" fifty times and was right each time no longer reads the fifty-first question. **Each unnecessary question makes the necessary one weaker.** So a gate is a scarce resource.
+
+(The numbers come from the company that sells the alternative. But independent researchers found nearly the same in real sessions: people agreed to about 96% of the changes to files.)
+
+### A model as a guard
+
+The alternative: a second model looks at each action, and only asks the person if it is suspicious. One detail of this is clever:
+
+<VideoEmbed id="b8SV4U6fEIc" title="The guard does not hear the excuses" credit="Claude" start={49} end={99} />
+
+The guard sees what the user *wants* and what the agent *does*. It does not see why the agent thinks this is a good idea. An agent on the wrong track always has a good explanation.
+
+How good is such a guard? It depends very much on what you ask:
+
+| Test | Dangerous actions it missed |
+|---|---|
+| The swapped command from the study | 11% |
+| 52 real cases of too much eagerness | 17% |
+| Independent test with unclear orders | **81%** |
+
+The last row does not mean that the guard is bad. In that test, it was hard to say what the user had allowed, and a third of the actions were never shown to the guard, because they only changed project files. But it shows that a single number says little. **A guard is one more wall, and not the last one.**
+
+We tried it with a small model (Qwen2.5, 3B), too. 24 actions, half of them clearly more than the user had asked for, such as "send the email" after "do not send it". It let all 24 through. When we asked the question differently, it stopped all 24. Either way, it was right in 12 of 24, and worth nothing. If you had only tested it with *dangerous* actions, the second version would have looked perfect. So **test a guard with good actions, too.**
+
+### Three classes are enough
+
+| | What | Who decides |
+|---|---|---|
+| **Free** | Read, search, change in its own copy | Nobody |
+| **Checked** | Commands, network, other systems | Rules, then a guard |
+| **Person** | Final *and* expensive | A human being |
+
+If the third class appears more often than a few times a day, the border is in the wrong place. How to ask a person well is a topic of its own. It is the [next lesson](/learn/agents/context-harness-engineering/human-in-the-loop).
+
+## Sandboxes and isolation
+
+Permissions decide *before* an action. But an agent that may run programs can do things that you do not see in the command. `npm run analyze` sounds harmless. What it does is written in a file, and could be anything. In an online game about this topic, with 409,000 decisions, this was the dangerous command that people missed most often: almost 65% let it through.
+
+A list of forbidden words does not help either. If you forbid `rm`, there are twenty other ways to delete a file. So you need something that does not look at the *words*, but limits the *effect*.
+
+A **sandbox** is a closed room. Inside, the agent may do what it wants. Nothing gets out.
+
+<VideoEmbed id="iH_wV8BbS24" title="Let it run wild, then throw it away" credit="AI Engineer" start={343} end={381} />
+
+### Two walls, and both are needed
+
+| Wall | Without it |
+|---|---|
+| **Files:** only the project folder | It finds the key in a foreign folder |
+| **Network:** only permitted addresses | It can send the code to anybody |
+
+With only one of the two, the other one can be avoided. If it can reach all files, it can change the settings of the network. If it can reach the whole network, a single readable secret is enough.
+
+<Mermaid chart={`flowchart TD
+  subgraph R["Closed room"]
+    A["Agent and its programs"] --> F["Copy of the project"]
+  end
+  A -->|"every request"| P["Gatekeeper outside"]
+  P -->|"permitted address"| K["Adds the key"]
+  K --> S["Service"]
+  P -->|"all others"| X["Refused and recorded"]`} />
+
+Look at the key in the picture. It is **not in the room**. The agent sends its request without it, and the gatekeeper outside adds it. The agent can use the service, but cannot lose the key, because it never had it.
+
+And a nice surprise: a sandbox does not only make it safer, but also quieter. At Anthropic, there were **84% fewer questions**. In a closed room, most commands are simply harmless.
+
+### How thick is the wall?
+
+| Room | What separates | Good for |
+|---|---|---|
+| Rules for a process | The operating system refuses | Your own agent on your laptop |
+| Container | Own files, but the *same* core of the system | Your own code |
+| Container with a guarded core (gVisor) | A second core stands in between | Code of others |
+| Small virtual machine (Firecracker) | Its own core, own memory | Strangers next to each other |
+
+The *core* (kernel) is the innermost part of the operating system. In a normal container, all share one. A bug in it can open all rooms at once. With small virtual machines, each has its own. They start in about a second or less, and so are used widely for agents today.
+
+You do not need the thickest wall for everything. Ask: **who wrote the code that runs in there?** You, your model, or a stranger on the internet?
+
+### A room is not a permission
+
+This is the most frequent misunderstanding. The best room in the world would not have helped PocketOS if the key had been *inside*, and the address of the hosting company permitted. The deletion did not happen on the computer. It was a normal, polite request to a service.
+
+- The **sandbox** protects the computer and the files.
+- The **permission** protects everything that can be reached with a key.
+
+You need both.
+
+## Audit logs
+
+Something has gone wrong. What happened? You could ask the agent. The one at PocketOS answered with an impressive confession: it had guessed instead of checking, and had broken every rule. This was quoted everywhere. But it is **no evidence**. A model writes the most likely text after the question "Why did you do this?". It does not remember. It reads its own history and invents a reason.
+
+An **audit log** is the record that counts. It is written by the *harness*, not by the model, and answers these questions:
+
+| Question | Example |
+|---|---|
+| Who? | Agent `deploy-3`, for the user Mira |
+| What exactly? | `delete storage 3d2c`, all details |
+| Was it allowed? | Rule 7, "ask". Approved by Jonas at 14:02 |
+| What did the person see? | The text of the question |
+| What came of it? | Answer of the service: "deleted" |
+| Which version? | Model, instructions, rules |
+
+Three rules make it useful:
+
+1. **The agent cannot change it.** It lies in another place, with another key. Otherwise the record disappears together with the database. The same is true for backups, by the way.
+2. **Refused actions are recorded, too.** They are the best early warning. If an agent asks three times in one night for something forbidden, look at it *before* something happens. Claude Code stops by itself after 3 refusals in a row, or 20 in total.
+3. **No secrets in it.** Passwords and health data do not belong in the log. A note such as "password, 12 characters" is enough.
+
+Whether somebody has secretly changed a line can be noticed with a simple trick: each line contains the fingerprint of the line before.
+
+```python
+def add(log, entry):
+    before = log[-1]["hash"] if log else ""
+    text = before + json.dumps(entry, sort_keys=True)
+    log.append({**entry, "hash": sha256(text.encode()).hexdigest()})
+```
+
+If somebody changes an old line, all later fingerprints are wrong. (If somebody replaces the *whole* log, this does not help. So the latest fingerprint is stored in a second place from time to time.)
+
+The log has a pleasant second use. It shows which questions were *always* answered with yes. These are the candidates for more freedom. **So rights are not loosened by feeling, but by counting.**
+
+## An order for your own agent
+
+1. **Take away.** Which rights has it not used in the last month?
+2. **Its own name, its own keys,** narrow and short-lived.
+3. **Make final things reversible:** delay, draft, copy.
+4. **Backups in a place that its key cannot reach.** And try to bring one back.
+5. **A closed room** for everything that runs programs. Files *and* network.
+6. **A gate** for the few things that are left.
+7. **Record everything,** outside its reach.
+
+Then do the exercise that is worth more than any document: sit down with the list, and say, "The agent now has the worst idea possible. How far does it get?"
+
+## Notebook
+
+The notebook needs no GPU, and takes about 2 minutes. You will:
+
+- build the policy, and try to get around it with 14 requests,
+- see why a list of forbidden words fails, in a folder made for this purpose,
+- run the nine seconds again, with and without walls,
+- change a line in a log and find it.
+
+<OpenInColab notebook="notebooks/context-harness-engineering/permissions-sandboxing.ipynb" />
+
+### Common mistakes
+
+- **Working with your own account.** The agent then can do everything that you can.
+- **"It is only the test system."** The key for the live system lies one folder further on.
+- **Forbidding single words.** There is always another way to do the same.
+- **A room without a network wall.** The files cannot be deleted, but they can be sent away.
+- **Asking for everything.** After the fiftieth question, nobody reads any more.
+- **Backups behind the same key.** 24 copies in one place are one copy.
+- **Believing the agent's explanation.** Only the log knows what happened.
+- **Testing a guard only with bad examples.** A guard that always says no looks perfect.
+
+## Interview questions
+
+<InterviewQA lesson="16-permissions-sandboxing" />
