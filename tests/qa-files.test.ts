@@ -27,6 +27,9 @@ describe('interview question files', () => {
     for (const q of data.questions) {
       expect(q.sources.length, `${q.id} cites a source`).toBeGreaterThan(0);
       expect(q.followUps.length, `${q.id} has follow-ups`).toBeGreaterThanOrEqual(2);
+      // The answer format shows these as raw characters.
+      expect(q.question, `${q.id} has no asterisks in the title`).not.toContain('*');
+      expect(q.answer.replace(/```[\s\S]*?```/g, ''), `${q.id} has no quote blocks`).not.toMatch(/^> /m);
     }
   });
 });
