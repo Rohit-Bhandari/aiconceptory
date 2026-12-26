@@ -271,7 +271,7 @@ export const curriculum: Tab[] = [
       mod(16, 'context-harness-engineering', 'Context & harness engineering', true, 'intermediate', [
         ['the-harness', 'The harness', 'h', 'Describe everything around the model that makes an agent useful and safe.', ['Tools, permissions, sandbox', 'Context and feedback loops', 'Evals as part of the harness', 'Why the harness matters as much as the model'], 26],
         ['context-budgets', 'Context budgets and compaction', '', 'Keep an agent inside its context window with compaction and truncation.', ['Context budgets', 'Compaction and summarisation', 'Truncating tool output', 'Deferred tool loading'], 26],
-        ['sub-agents', 'Sub-agents', 'ha', 'Use sub-agents to isolate context and parallelise work.', ['Why isolate context', 'Delegation patterns', 'Parallel research', 'Costs and pitfalls']],
+        ['sub-agents', 'Sub-agents', 'ha', 'Use sub-agents to isolate context and parallelise work.', ['Why isolate context', 'Delegation patterns', 'Parallel research', 'Costs and pitfalls'], 27],
         ['permissions-sandboxing', 'Permissions and sandboxing', 'a', 'Apply least privilege and approval gates to agent actions.', ['Least privilege', 'Approval gates for irreversible actions', 'Sandboxes and isolation', 'Audit logs']],
         ['human-in-the-loop', 'Human-in-the-loop', '', 'Add interrupts and approvals to an agent without losing state.', ['Where humans should step in', 'Interrupts and resume', 'Reviewing agent actions', 'UX of approvals']],
         ['durable-agents', 'Long-running, durable agents', 'a', 'Make agents survive failures with checkpoints and retries.', ['Checkpoints', 'Retries and idempotent steps', 'Resuming after a crash', 'Durable execution tools']],

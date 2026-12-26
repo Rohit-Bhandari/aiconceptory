@@ -96,6 +96,7 @@ import { StopLoop } from '@/components/lesson/StopLoop';
 import { LostAnswer } from '@/components/lesson/LostAnswer';
 import { ContextBudget } from '@/components/lesson/ContextBudget';
 import { SameModel } from '@/components/lesson/SameModel';
+import { HelperCost } from '@/components/lesson/HelperCost';
 import { CoachMemory } from '@/components/lesson/CoachMemory';
 import { SecondLook } from '@/components/lesson/SecondLook';
 import { TraceDetective } from '@/components/lesson/TraceDetective';
@@ -218,6 +219,7 @@ export function getMDXComponents(components?: MDXComponents) {
     LostAnswer,
     ContextBudget,
     SameModel,
+    HelperCost,
     CoachMemory,
     SecondLook,
     TraceDetective,
