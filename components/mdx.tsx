@@ -90,6 +90,8 @@ import { BetterOrLuck } from '@/components/lesson/BetterOrLuck';
 import { FaultFinder } from '@/components/lesson/FaultFinder';
 import { FeedbackBias } from '@/components/lesson/FeedbackBias';
 import { HandoverDesk } from '@/components/lesson/HandoverDesk';
+import { ThreeDesigns } from '@/components/lesson/ThreeDesigns';
+import { VotingPanel } from '@/components/lesson/VotingPanel';
 import { TraceDetective } from '@/components/lesson/TraceDetective';
 import { WhoSeesWhat } from '@/components/lesson/WhoSeesWhat';
 import { ErasureTrace } from '@/components/lesson/ErasureTrace';
@@ -204,6 +206,8 @@ export function getMDXComponents(components?: MDXComponents) {
     FaultFinder,
     FeedbackBias,
     HandoverDesk,
+    ThreeDesigns,
+    VotingPanel,
     TraceDetective,
     WhoSeesWhat,
     ErasureTrace,

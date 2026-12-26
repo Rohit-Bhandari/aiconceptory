@@ -3,10 +3,269 @@ title: "Workflow patterns"
 description: "Use the five core workflow patterns for LLM applications."
 id: "15-workflow-patterns"
 number: "15.2"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 28
 difficulty: intermediate
 topics: ["Prompt chaining and routing","Parallelisation","Orchestrator-workers","Evaluator-optimiser"]
 ---
+
+Airbnb has nearly 3,500 test files that use an old library. All of them must be rewritten. By hand, this would take a year and a half, the engineers estimate.
+
+They finish in **six weeks**. A language model does most of the work. After the first four hours, 75% of the files are done. Four days later, it is 97%. People do the rest.
+
+Which clever agent did this? None. Each file goes through fixed steps: rewrite, run the tests, check the style, check the types. If a check fails, the model gets the error message and tries again. Many files run at the same time.
+
+These are three simple patterns, put together. There are only five of them, and most real systems with language models are made from these five.
+
+Uber asks what you do if one step in a chain delivers the wrong format. Baseten lets you calculate a router. Harvey wants a contract checked against dozens of rules. By the end of this lesson you will be able to:
+
+- recognise and draw the five patterns,
+- say which one fits, and what it costs,
+- calculate how checks and votes change the quality,
+- avoid the typical failure of each pattern.
+
+### Our example
+
+A website for used things. People upload a photo and some words: *"bike, blue, old but good, 80, call me 555-0147"*. The site makes a proper offer from it. Each pattern solves another part of this work.
+
+In the code below, `ask(...)` is one call to a language model. You need nothing more. No framework, no special library.
+
+## Prompt chaining and routing
+
+### Chaining: one step after another
+
+A single prompt should do everything: read, write a title, write a text, translate it into French. It does everything a little badly. So we divide it:
+
+<Mermaid chart={`flowchart TD
+  A["Words of the seller"] --> B["Call 1: find the facts"]
+  B --> G{"Code: price there?"}
+  G -->|"no"| Q["Ask the seller"]
+  G -->|"yes"| C["Call 2: write the offer"]
+  C --> D["Call 3: translate"]`} />
+
+```python
+facts = ask("List the facts as JSON: item, colour, price.\n" + words)
+if not facts.get("price"):              # the gate: normal code, not a model
+    return "What should it cost?"
+offer = ask("Write a friendly offer from these facts only:\n" + str(facts))
+french = ask("Translate into French:\n" + offer)
+```
+
+The small diamond is the most important part. It is called a **gate**: a check between two steps. Why is it so valuable? Because mistakes multiply.
+
+Four steps, each one right in 95% of the cases:
+
+- without checks: 0.95 × 0.95 × 0.95 × 0.95 = **81%** right at the end,
+- if each mistake is noticed and tried once more: **99%**.
+
+The second number assumes that the check finds *every* mistake. In reality, you are somewhere between both. So look for steps whose result can really be checked.
+
+**Good for:** tasks that can be divided cleanly. **Price:** time, because each step waits for the one before.
+
+**Typical failure:** the format changes silently. Yesterday `"price": 80`, today `"price": "80 dollars"`. Step 2 still works somehow, and step 3 produces nonsense. The cure is a strict check of the format after each step, as in [lesson 11.3](/learn/llms/prompting-context/structured-outputs-tools). And if step 3 fails, repeat *step 3*, and not everything.
+
+### Routing: first sort, then work
+
+A bicycle, a sofa and a kitchen knife need different questions. One prompt for all of them becomes longer and longer. And if you improve it for bicycles, it may become worse for sofas.
+
+A **router** looks first, and chooses one way:
+
+```python
+kind = ask("Answer with one word: bicycle, furniture, or other.\n" + words)
+offer = {"bicycle": write_bicycle, "furniture": write_furniture}.get(kind, write_other)(words)
+```
+
+Notice `write_other`. The model may also answer "Bicycle!" or "a bike". So there must always be a way for everything unexpected.
+
+<VideoEmbed id="aHCDrAbH_go" title="A small trick for routers" credit="LangChain" start={648} end={735} />
+
+A router can also choose the **model**: easy questions to a small one, difficult ones to a large one. A nice calculation from an interview at Baseten:
+
+| | Right | Price |
+|---|---|---|
+| Small model | 80% | 1 |
+| Large model | 95% | 10 |
+
+You need 90%. If you send questions to the large model *at random*, you need two thirds of them there: 80% + ⅔ × 15% = 90%. The average price is **7**.
+
+A router that knows exactly where the small model fails would only send 10% to the large one, those that the large model repairs. The price: **1.9**. Real routers lie between both numbers. Researchers of RouteLLM reduced the cost to less than half in some tests, without losing quality.
+
+**Good for:** clearly different kinds of input. **Typical failure:** the router is wrong, and then the best specialist gives a perfect answer to the wrong question. So measure the router *alone*, with its own small test set.
+
+## Parallelisation
+
+Several calls at the same time. There are two reasons for it, and people often mix them up.
+
+### Reason 1: divide the work
+
+Before an offer appears, four things are checked: forbidden item? Phone number in the text? Insult? Fraud?
+
+<Mermaid chart={`flowchart TD
+  O["Offer"] --> A["Forbidden?"]
+  O --> B["Phone number?"]
+  O --> C["Insult?"]
+  O --> D["Fraud?"]
+  A --> Z["Code: publish only if all say no"]
+  B --> Z
+  C --> Z
+  D --> Z`} />
+
+Two advantages. It is **quicker**: if the checks take 2, 3, 2 and 4 seconds, then all of them together take 4 seconds, and not 11. And it is often **better**, because each call thinks about one question only.
+
+The money stays about the same or rises a little, because each call reads the offer again.
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+with ThreadPoolExecutor(4) as pool:
+    answers = list(pool.map(lambda check: ask(check + offer), CHECKS))
+publish = not any(answers)
+```
+
+<VideoEmbed id="GDm_uH6VxPY" title="Museum, concert and restaurant at once" credit="Google Cloud Tech" start={300} end={364} />
+
+**Typical failure:** the slowest one decides. If each call is very slow in 5% of the cases, then with four calls, somebody waits in 19% of the cases. So set a time limit. And decide *before* what happens if one check does not answer. For "forbidden item?", the offer must wait. For "is the title nice?", you go on without it.
+
+The parts must also be independent. If check B needs the result of check A, this is a chain.
+
+### Reason 2: vote
+
+The same question, asked several times. Then the votes are counted. This helps for difficult decisions: is this offer a fraud?
+
+One checker finds 70% of the frauds, and wrongly accuses 10% of the honest sellers. Now we ask five of them. How many votes should be needed? Try it:
+
+<VotingPanel />
+
+You see two things.
+
+**The limit is a decision about people.** With one vote, you catch nearly every fraud, but you annoy hundreds of honest sellers. With three votes, the wrong accusations nearly disappear.
+
+**Voting only helps if the voters make *different* mistakes.** Press "same mistakes". Now the five checkers are mostly one checker, asked five times. So give them different prompts, different information, or different models. The same prompt five times costs five times as much, and brings much less.
+
+Voting is older than all agents. In 2022, Google researchers let a model solve each maths problem many times, and took the most frequent answer. On one well-known test, this brought almost 18 points.
+
+## Orchestrator-workers
+
+A woman writes: *"I am clearing my grandmother's house. Here are 40 photos."*
+
+How many offers are needed? Nobody knows before somebody has looked. So a model looks first, and makes a plan: *one lamp, a set of six chairs, a box with books …* Then each item gets its own worker.
+
+<Mermaid chart={`flowchart TD
+  U["40 photos"] --> O["Orchestrator: what is there? Makes a list"]
+  O --> W1["Worker: lamp"]
+  O --> W2["Worker: six chairs"]
+  O --> W3["Worker: … as many as needed"]
+  W1 --> S["Put together, remove doubles"]
+  W2 --> S
+  W3 --> S`} />
+
+```python
+items = ask_json("List all separate items for sale. At most 30.\n", photos)
+offers = parallel(write_offer, items)       # one worker per item
+result = remove_doubles(offers)
+```
+
+It looks like the picture before. The difference: there, *you* wrote the four checks. Here, **the model decides how many parts there are, and which ones.** So this pattern is already a little nearer to an agent.
+
+<VideoEmbed id="aHCDrAbH_go" title="You do not know how many workers" credit="LangChain" start={836} end={894} />
+
+A large example is the research function in Claude. A leading model makes a plan, and sends out helpers that search at the same time. In Anthropic's own test, this was **90% better** than a single agent. It also used about **15 times** as many tokens as a chat.
+
+The reports about its first versions are more useful than the success:
+
+- For simple questions, it started **50 helpers**. The cure: a rule for the effort. A simple fact gets one helper, a comparison two to four.
+- The orders were too short: "Research the chip shortage." Three helpers understood it differently, and two of them did the same work. The cure: each order gets a **goal, a format, the sources, and a border**: what is *not* your task?
+
+**Good for:** tasks whose parts are only known after a look. **Not good for:** work in which every part depends on the others. Two workers who change the same page destroy each other's work.
+
+**Typical failure:** the plan misses something. If the lamp is not on the list, no worker will ever look for it. So check the *plan* before the expensive part begins.
+
+## Evaluator-optimiser
+
+One writes, another one checks. If it is not good enough, it goes back, with a reason.
+
+<Mermaid chart={`flowchart TD
+  F["Facts"] --> W["Writer"]
+  W --> E{"Checker"}
+  E -->|"good"| D["Finished"]
+  E -->|"The price is missing"| W
+  E -.->|"after 3 rounds"| P["To a person, or the best one so far"]`} />
+
+A small example with a trip: the hotel must be at most 30 minutes from the concert.
+
+<VideoEmbed id="89KKm_a4M7A" title="Reject it, and say why" credit="Google Cloud Tech" start={51} end={113} />
+
+This is also the heart of the Airbnb story. The checker was not a model there, but the **test program**. It says exactly which line is wrong. They found that simply trying again brought more than better prompts. Most of the simpler files worked within ten attempts.
+
+### The checker needs its own eyes
+
+This is where most people make a mistake. They ask the same model: *"Is your answer right? Improve it."*
+
+Researchers from Google and the University of Illinois measured this in 2023, with questions that have one right answer:
+
+| | First answer | After one round | After two rounds |
+|---|---|---|---|
+| GPT-4, maths | **95.5%** | 91.5% | 89.0% |
+| GPT-3.5, everyday questions | **75.8%** | 38.1% | 41.8% |
+
+It became *worse*. If you ask "Are you sure?", the model often gives up a right answer. The models are older, but the reason is still true: **who does not know more than the writer cannot check better than the writer.**
+
+A study from December 2026 shows the same with a hospital system. A model orders medicine, and another one checks for double orders. With the list of earlier orders in front of it, the checker let the system stop *all* double orders. Without the list, it searched and searched. The cost was 13 times as high as without any checker, and about 12 of 30 correct orders were never placed.
+
+So give the checker something that the writer does not have:
+
+| Checker | What it knows more | Trust |
+|---|---|---|
+| Program: tests, calculation, format | The truth | High |
+| Model with the source beside it | The original text | Good |
+| Model with a clear list | "Price? Size? No phone number?" | Medium |
+| The same model, "is it good?" | Nothing | Low |
+
+For matters of taste, such as style and friendly words, even the last ones help. In a study called Self-Refine, texts were preferred after such rounds. For facts, take the first two.
+
+**Good for:** clear criteria, and feedback that really helps. **Typical failure:** it goes round and round. So always set a limit, keep the *best* version and not the last one, and stop if nothing improves.
+
+## Which pattern do I need?
+
+| Question | Pattern | You pay with |
+|---|---|---|
+| Can I divide it into fixed steps? | Chain | Time |
+| Are there different kinds of input? | Router | A wrong turn |
+| Are the parts independent? | Parallel, divided | Some more tokens |
+| Is one opinion too uncertain? | Parallel, voting | Several times the price |
+| Do I not know the parts before? | Orchestrator | Many tokens, control |
+| Can somebody say what is wrong? | Evaluator | Rounds |
+
+They can be put together like bricks. Our website: a **router** separates single things from whole houses. For a house, an **orchestrator** makes a list. Each item goes through a **chain**. At the end, **four checks run in parallel**. And if something is missing, it goes **back** once.
+
+Two rules for this:
+
+**1. Begin with one call, and add a brick only if your test improves.** Each brick is one more place where something can break.
+
+**2. Save the result after each step.** Airbnb wrote a comment into each file, with the steps that were done. So they could run only the failed step again, only for the failed files. This is not exciting. But without it, 3% failures mean that you begin again from zero.
+
+## Notebook
+
+The notebook tries three patterns with a small model. It takes about 10 minutes. You will see:
+
+- one prompt with six checks against six small prompts,
+- the calculation of a chain, with and without checks,
+- a writer whose text is checked by code, and one who checks himself,
+- how voting changes with equal and different mistakes.
+
+<OpenInColab notebook="notebooks/agent-fundamentals/workflow-patterns.ipynb" />
+
+### Common mistakes
+
+- **All five patterns on the first day.** Begin with one call.
+- **No gate in the chain.** A small mistake at the beginning becomes a large one at the end.
+- **No "other" in the router.** Something unexpected always comes.
+- **The same prompt five times, called a vote.** Equal voters make equal mistakes.
+- **An orchestrator without a limit.** It will use 50 workers for a simple question.
+- **"Check yourself."** A checker needs information that the writer does not have.
+- **Free text between the steps.** "Could be broken" becomes "is broken" two steps later. Pass on fields, not stories.
+
+## Interview questions
+
+<InterviewQA lesson="15-workflow-patterns" />
