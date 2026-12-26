@@ -35,6 +35,7 @@ describe('every published answer', () => {
         container.querySelectorAll('code').forEach((c) => c.remove());
         const left = container.textContent!;
         expect(left, q.id).not.toMatch(/\|\s*-{3}|\*\*|(?<![\w*])\*[A-Za-z][^*\n]*[A-Za-z.,]\*(?!\w)/);
+        for (const p of container.querySelectorAll('p')) expect(p.textContent, q.id).not.toMatch(/^\s*- |[.:;,?] - \S/);
         unmount();
       }
     });

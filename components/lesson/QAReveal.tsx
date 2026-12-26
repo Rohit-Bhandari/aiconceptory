@@ -71,9 +71,13 @@ function AnswerTable({ lines }: { lines: string[] }) {
   );
 }
 
+/** One line of a run; `sub` and `after` hold the indented lines under a list item. */
+type ListLine = { text: string; sub: string[]; after: string[] };
+
 /**
  * Answers are plain text: blank lines separate paragraphs, lines starting with "- " form a bullet
- * list, lines starting with "1. ", "2. " … form a numbered list, ```fenced``` blocks are shown as
+ * list, lines starting with "1. ", "2. " … form a numbered list, indented lines under a list item
+ * belong to that item ("  - " gives bullets inside it), ```fenced``` blocks are shown as
  * code, lines starting with "|" form a table, and **bold**, *italic* and `code` work inside a line.
  */
 export function AnswerBody({ text }: { text: string }) {
@@ -99,14 +103,22 @@ export function AnswerBody({ text }: { text: string }) {
           out.push(<AnswerTable key={`${i}-${j}-table`} lines={rows} />);
           return;
         }
-        const runs: { kind: 'p' | 'ul' | 'ol'; start: number; lines: string[] }[] = [];
+        const runs: { kind: 'p' | 'ul' | 'ol'; start: number; lines: ListLine[] }[] = [];
         for (const line of block.trim().split('\n')) {
+          const open = runs[runs.length - 1];
+          if (/^\s+\S/.test(line) && open && open.kind !== 'p') {
+            const item = open.lines[open.lines.length - 1];
+            const inner = line.trim();
+            if (inner.startsWith('- ')) item.sub.push(inner.slice(2));
+            else item.after.push(inner);
+            continue;
+          }
           const num = line.match(/^(\d+)\. (.*)$/);
           const kind = line.startsWith('- ') ? 'ul' : num ? 'ol' : 'p';
           const body = kind === 'ul' ? line.slice(2) : num ? num[2] : line;
-          const last = runs[runs.length - 1];
-          if (last && last.kind === kind) last.lines.push(body);
-          else runs.push({ kind, start: num ? Number(num[1]) : 1, lines: [body] });
+          const entry: ListLine = { text: body, sub: [], after: [] };
+          if (open && open.kind === kind) open.lines.push(entry);
+          else runs.push({ kind, start: num ? Number(num[1]) : 1, lines: [entry] });
         }
         runs.forEach((run, k) =>
           out.push(
@@ -114,7 +126,21 @@ export function AnswerBody({ text }: { text: string }) {
               (() => {
                 const items = run.lines.map((l, n) => (
                   <li key={n}>
-                    <Inline text={l} />
+                    <Inline text={l.text} />
+                    {l.sub.length > 0 ? (
+                      <ul className="mt-1 list-disc space-y-1 pl-5">
+                        {l.sub.map((s, m) => (
+                          <li key={m}>
+                            <Inline text={s} />
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                    {l.after.length > 0 ? (
+                      <p className="mt-1">
+                        <Inline text={l.after.join(' ')} />
+                      </p>
+                    ) : null}
                   </li>
                 ));
                 return run.kind === 'ul' ? (
@@ -129,7 +155,7 @@ export function AnswerBody({ text }: { text: string }) {
               })()
             ) : (
               <p key={`${i}-${j}-${k}`}>
-                <Inline text={run.lines.join(' ')} />
+                <Inline text={run.lines.map((l) => l.text).join(' ')} />
               </p>
             ),
           ),

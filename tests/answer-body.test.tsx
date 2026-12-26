@@ -38,4 +38,15 @@ describe('AnswerBody', () => {
     expect(container.querySelectorAll('ol li')).toHaveLength(3);
     expect(container.querySelector('ol li strong')?.textContent).toBe('Score');
   });
+
+  it('puts indented bullets inside the step above them, and keeps the numbering', () => {
+    const text = '1. Fit\n2. Choose:\n   - **small**\n   - large\n   Then save it.\n3. Stop';
+    const { container } = render(<AnswerBody text={text} />);
+    expect([...container.children].map((el) => el.tagName)).toEqual(['OL']);
+    const steps = [...container.querySelectorAll('ol > li')];
+    expect(steps).toHaveLength(3);
+    expect([...steps[1].querySelectorAll('ul > li')].map((l) => l.textContent)).toEqual(['small', 'large']);
+    expect(steps[1].textContent).toBe('Choose:smalllargeThen save it.');
+    expect(steps[2].textContent).toBe('Stop');
+  });
 });
