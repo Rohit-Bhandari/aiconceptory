@@ -94,6 +94,8 @@ import { ThreeDesigns } from '@/components/lesson/ThreeDesigns';
 import { VotingPanel } from '@/components/lesson/VotingPanel';
 import { StopLoop } from '@/components/lesson/StopLoop';
 import { LostAnswer } from '@/components/lesson/LostAnswer';
+import { CoachMemory } from '@/components/lesson/CoachMemory';
+import { SecondLook } from '@/components/lesson/SecondLook';
 import { TraceDetective } from '@/components/lesson/TraceDetective';
 import { WhoSeesWhat } from '@/components/lesson/WhoSeesWhat';
 import { ErasureTrace } from '@/components/lesson/ErasureTrace';
@@ -212,6 +214,8 @@ export function getMDXComponents(components?: MDXComponents) {
     VotingPanel,
     StopLoop,
     LostAnswer,
+    CoachMemory,
+    SecondLook,
     TraceDetective,
     WhoSeesWhat,
     ErasureTrace,
