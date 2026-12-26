@@ -243,8 +243,8 @@ export const curriculum: Tab[] = [
         ['semantic-caching', 'Semantic caching', '', 'Cache answers to similar questions to cut cost and latency.', ['Exact vs semantic cache', 'Similarity thresholds', 'Staleness and safety', 'Measuring the saving'], 22],
       ]),
       mod(14, 'enterprise-rag', 'Enterprise RAG in production', true, 'advanced', [
-        ['access-control', 'Access control in retrieval', 'h', 'Make retrieval respect document permissions.', ['Why retrieval leaks data by default', 'ACL-aware filtering', 'Pre-filter vs post-filter', 'Testing for leaks']],
-        ['multi-tenancy-pii', 'Multi-tenancy, PII, compliance', 'i', 'Isolate tenant data and handle personal data in a RAG system.', ['Tenant isolation patterns', 'Finding and masking PII', 'Retention and deletion', 'Compliance basics']],
+        ['access-control', 'Access control in retrieval', 'h', 'Make retrieval respect document permissions.', ['Why retrieval leaks data by default', 'ACL-aware filtering', 'Pre-filter vs post-filter', 'Testing for leaks'], 25],
+        ['multi-tenancy-pii', 'Multi-tenancy, PII, compliance', 'i', 'Isolate tenant data and handle personal data in a RAG system.', ['Tenant isolation patterns', 'Finding and masking PII', 'Retention and deletion', 'Compliance basics'], 26],
         ['index-freshness', 'Keeping the index fresh', 'i', 'Keep the index in step with changing source documents.', ['Incremental indexing', 'Handling deletions', 'Versioned documents', 'Detecting stale answers']],
         ['grounding-citations', 'Grounding, citations, refusing', 'i', 'Make answers cite sources and refuse when the answer is not there.', ['Grounded answers', 'Citation formats', 'Refusal behaviour', 'Checking citations']],
         ['evaluating-rag', 'Evaluating RAG', 'h', 'Evaluate retrieval and generation separately and together.', ['Recall@k, MRR and nDCG', 'Faithfulness and answer relevance', 'Golden datasets', 'LLM-as-judge in RAG evals']],

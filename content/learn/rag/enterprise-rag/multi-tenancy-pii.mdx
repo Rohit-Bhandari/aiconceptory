@@ -3,10 +3,231 @@ title: "Multi-tenancy, PII, compliance"
 description: "Isolate tenant data and handle personal data in a RAG system."
 id: "14-multi-tenancy-pii"
 number: "14.2"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 26
 difficulty: intermediate
 topics: ["Tenant isolation patterns","Finding and masking PII","Retention and deletion","Compliance basics"]
 ---
+
+A small company sells an assistant to 400 dental practices. Each practice uploads its letters, price lists and patient notes. One morning, two e-mails arrive. A dentist writes, "Your assistant just told me about a patient whom I do not know." And a patient writes, "Please delete everything you have about me." The first e-mail is a data leak between two customers. The second one sounds harmless. But nobody in the team can say in how many places this patient is stored.
+
+Qualified Health asks how you keep customers apart in the search, the caches, the prompts and the tools. TikTok wants a system that finds personal data in billions of records. Abridge asks how you treat personal data in prompts and logs. By the end of this lesson you will be able to:
+
+- compare three ways to separate customers, and choose one,
+- find personal data in texts and replace it, without making the search useless,
+- delete one person from a RAG system completely, and prove it,
+- explain the most important rules of data protection in simple words.
+
+*This lesson explains technology. It is not legal advice. For a real product, talk to a data protection expert.*
+
+## Tenant isolation patterns
+
+A **tenant** is a customer who shares one system with others: here, one dental practice. The word comes from renting a flat. All live in the same house, but each has their own key:
+
+<VideoEmbed id="60ccSmOxpMw" title="One house, many flats" credit="IBM Technology" start={27} end={64} />
+
+In the [last lesson](/learn/rag/enterprise-rag/access-control), we separated people *inside* one company. Now we separate *companies*. A mistake is much worse here: you must report it, and the customer leaves. On the other hand, the rule is simpler. There are no exceptions: **practice A never sees anything from practice B.**
+
+### Three patterns
+
+| | Silo | Bridge | Pool |
+|---|---|---|---|
+| Idea | Own database per tenant | Own section in a common database | Everything together, with a tenant number |
+| One forgotten filter | Harmless | Harmless | **Leak** |
+| Costs with 400 small tenants | High | Low | Low |
+| Deleting a tenant | Delete the database | Delete the section | Search and delete all pieces |
+| Good for | Hospitals, banks, special contracts | **Most RAG products** | Very many tiny tenants |
+
+The "section" has a different name in every product: *namespace*, *partition*, *shard* or *tenant*. The important point: a search always goes into *exactly one* section. There is no search over all of them by mistake.
+
+It is often cheaper, too. An example from the documentation of Pinecone: 100 tenants with 1 GB each. A search in one section reads 1 GB. A search in the common pot *with a filter* is charged for 100 GB.
+
+**You can mix them.** The 390 small practices share one database with sections. The big chain with 60 practices gets its own one. It then also cannot slow down the small ones. This problem is called the *noisy neighbour*.
+
+### Nobody may be able to forget it
+
+A programmer writes a new function at 6 p.m. on a Friday, and forgets the filter. This will happen. So build it in a way that it cannot do harm:
+
+```python
+class PracticeSearch:
+    def __init__(self, login):
+        self._section = index.section(login.tenant_id)   # from the login, never from the chat
+
+    def search(self, question, top_k=5):
+        return self._section.query(embed(question), top_k=top_k)
+```
+
+There is no function *without* a tenant. In addition, let the database refuse. Qdrant can reject every query without a tenant filter. Postgres can add the condition to each query by itself.
+
+### The other places where tenants meet
+
+The vector index is the place that everybody thinks of. Leaks also happen elsewhere:
+
+| Place | What can happen |
+|---|---|
+| Cache for answers | "What does a crown cost?" The price list of the wrong practice |
+| Chat history | Another person's conversation appears |
+| Keyword search | How rare is a word? Usually, this is counted over *all* tenants |
+| Models trained on all data | One customer's texts come out at another |
+| Logs, test sets | A colleague copies real questions into a table for everybody |
+
+Row 2 really happened. In March 2023, some ChatGPT users saw the *titles of other people's chats*. The reason was not the model, but a mistake in a library for the cache. Payment details of 1.2% of the paying users of those hours may have been visible, too. Since then, the program also checks whether data from the cache really belongs to the person who asks.
+
+Row 3 is a small leak: the ranking for practice A changes when practice B uploads texts. For most products, this is no danger, but the results get worse. Good databases let you count per tenant.
+
+## Finding and masking PII
+
+**PII** (*personally identifiable information*) means everything that points to a person. European law speaks of **personal data**, and means even more:
+
+- **Direct:** name, e-mail, phone, insurance number, face.
+- **Indirect:** "the only female judge in Norwick, 61". No name, and yet everybody knows who it is.
+- **Specially protected:** health, religion, sexual life, trade union, origin. In our dental notes, almost every line.
+
+### Three ways to find it
+
+| Way | Good at | Bad at |
+|---|---|---|
+| **Pattern and check digit** | E-mail, bank account, card number | Names |
+| **Trained model** that marks names (*NER*) | Names, places | Rare names, short notes, other languages |
+| **Language model** | Indirect hints, context | Speed, price, always the same result |
+
+Real tools combine them. The free tool **Presidio** uses patterns, check digits, words nearby, and a model for names:
+
+<VideoEmbed id="RPJ3-kEUybU" title="Presidio finds and replaces private data" credit="omri374ms" start={0} end={48} />
+
+**None of them finds everything.** "May called, Dale has pain again." Two names, a month and a landscape? Mark 200 *own* texts by hand, and count for each kind: how many were found? This number is called **recall**. A missed name is a leak. A word that was replaced by mistake is only annoying. So accept more false alarms.
+
+### What to do with it
+
+Take this sentence: *"Maria Lund, 0171 555 0182, is allergic to penicillin."*
+
+| Method | Result | Can it be undone? |
+|---|---|---|
+| Remove | "…, …, is allergic to penicillin." | No |
+| Label | "[NAME], [PHONE], is allergic to …" | No |
+| **Placeholder** | "PATIENT_17, PHONE_4, is allergic to …" | Yes, with the table |
+| Encrypt | "x8Fq…, is allergic to …" | Yes, with the key |
+
+For RAG, the placeholder is often the best, *if it is always the same*. Maria must be PATIENT_17 in **every** document. Then the search still finds what belongs together:
+
+<Mermaid chart={`flowchart TD
+  Q["What is Maria Lund allergic to?"] --> S["Replace: PATIENT_17"]
+  S --> I["Search in replaced texts"]
+  I --> M["Language model at a provider"]
+  M --> B["Put the name back"]
+  B --> A["Maria Lund: penicillin"]
+  T["Secret table: PATIENT_17 = Maria Lund"] --- S
+  T --- B`} />
+
+The provider of the model sees no name, as long as the replacement has found it. The dentist notices nothing.
+
+**But be honest about it.** The data is now **pseudonymous**, not **anonymous**. Whoever has the table can go back. The rules for data protection still apply. Anonymous means that *nobody* can find the person any more, and with free texts this is very hard.
+
+### "Vectors are only numbers"
+
+Many people believe that a vector contains no personal data. This is wrong. In 2023, researchers could recover 92% of short texts *exactly* from the vector alone:
+
+<VideoEmbed id="M0lEwt7f1is" title="An embedding is a folded letter" credit="Model Under Attack" start={21} end={61} />
+
+So a vector needs the same protection as its text. Replace names *before* you make the vector. And do not give a table of vectors to somebody who may not read the texts.
+
+### Do you have to mask everything?
+
+No. A dentist *needs* the name of the patient. Ask first: **who needs this for which task?** For the dentist's own search, access control is the right tool. For the logs, for the test set and for external services, replace the names. And the best protection is data that you never collected. Must the date of birth be in the index at all?
+
+## Retention and deletion
+
+**Retention** means: how long do you keep something? "For ever, storage is cheap" is not an answer. Each kind of data gets an end date and an owner:
+
+| Data | Keep (example) |
+|---|---|
+| Documents of a practice | As long as the practice wants, then 30 days |
+| Chat history | 90 days |
+| Logs with full text | 14 days |
+| Logs with numbers only | 1 year |
+| Backup copies | 35 days |
+
+### One person wants to be deleted
+
+In Europe, everybody may ask for this. You normally have **one month**. Now it gets difficult, because a RAG system makes copies everywhere. Mrs Lund asks. **Tick the places that you clean, and look at what still knows her:**
+
+<ErasureTrace />
+
+Most teams think of the document and the vectors. Few think of the answers in the cache, of the test set, or of the placeholder table.
+
+**So give everything an origin.** Each piece, each vector, each stored answer remembers from which document it came, and which person it is about. You cannot add this later:
+
+<VideoEmbed id="ylGKEXBYLco" title="Where do you look?" credit="Protecto" start={42} end={76} />
+
+**A good order:**
+
+1. **Block at once.** Nobody finds the data any more, from the first minute.
+2. **Delete really,** in all places.
+3. **Remember the number, not the content.** Write "document 4711 is deleted" on a list. Otherwise, tonight's import brings it back.
+4. **Prove it.** Search for her name and for sentences from her documents. Write down when and by whom it was done.
+
+### Four traps
+
+- **"Deleted" is sometimes only hidden.** Many databases first only *mark* an entry, and remove it later when they tidy up. Find out when this happens, or start it yourself.
+- **Hiding in the answer is not deleting.** A filter that suppresses her name leaves the data where it is.
+- **Backup copies** cannot be changed one by one. The British data protection office accepts that they run out, if you really do not use them, and tell the person so. If you restore a backup, the list from step 3 must run again.
+- **A trained model cannot forget one person.** So never train a model on such texts. Keep them in the index. This is a strong argument for RAG.
+
+**And sometimes, you must not delete.** Dentists must keep treatment notes for years, by law. Then the *notes* stay in the practice software. But the copy in your assistant has no such reason. Tell the person honestly what stays, and why.
+
+## Compliance basics
+
+*Compliance* means: you follow the rules, **and you can show it.** The most important rules of the European law, the GDPR, in words of a RAG system:
+
+| Rule | For us |
+|---|---|
+| A purpose | "Answers for the staff." Not later: "training for our model" |
+| Only what is needed | Do we need all letters, or only the last two years? |
+| Correct | A corrected document must also change in the index |
+| Not for ever | End dates that really run |
+| Safe | Access rights, encryption, tenants separated |
+| Show it | Records, tests, contracts |
+
+**Who is responsible?** The practice decides about the data. It is the *controller*. We only work for it. We are the *processor*. The provider of the language model is our *sub-processor*. Each step needs a contract. And the practice must know the whole chain.
+
+So ask the provider of your model five questions, and get the answers in writing:
+
+1. How long do you store our texts?
+2. Do you train on them?
+3. In which country are they processed?
+4. Who of your people can read them?
+5. How do you delete, and how fast do you tell us about an incident?
+
+**Other names that you will hear:**
+
+- **HIPAA:** American rules for health data. You need a special contract (*BAA*) with everybody who touches the data.
+- **SOC 2 and ISO 27001:** an examiner checks whether you really do what you say. Large customers ask for it before they buy.
+- **EU AI Act:** rules according to the risk of the *use*. A search in documents is mostly harmless. If the system helps to decide who gets a job, there are many duties.
+
+**And if something happens?** In Europe, a serious data leak must be reported to the authority within **72 hours**. We tell our customer without delay. Without a log, you cannot even say who is affected. So you prepare for this day, before it comes.
+
+## Notebook
+
+A small exercise, 5 to 10 minutes, without a GPU:
+
+- Build a search in which nobody can forget the tenant.
+- Find personal data with patterns, check digits and a small model, and count what it misses.
+- Replace names in the same way everywhere, search, and put them back.
+- Delete one person in all places, and prove it.
+
+<OpenInColab notebook="notebooks/enterprise-rag/multi-tenancy-pii.ipynb" />
+
+### Common mistakes
+
+- **A tenant filter that each programmer must remember.** Make the wrong call impossible.
+- **Only thinking of the vector index.** Caches, histories and logs leak, too.
+- **Calling placeholders "anonymous".** Whoever has the table can go back.
+- **Treating vectors as harmless numbers.**
+- **Deleting only the document.** Its copies live on.
+- **Starting without origins.** Then nobody can find all copies of a person.
+
+## Interview questions
+
+<InterviewQA lesson="14-multi-tenancy-pii" />

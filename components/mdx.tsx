@@ -84,6 +84,8 @@ import { EmbeddingPicker } from '@/components/lesson/EmbeddingPicker';
 import { FusionExplorer } from '@/components/lesson/FusionExplorer';
 import { ContextOrSearch } from '@/components/lesson/ContextOrSearch';
 import { CacheLimit } from '@/components/lesson/CacheLimit';
+import { WhoSeesWhat } from '@/components/lesson/WhoSeesWhat';
+import { ErasureTrace } from '@/components/lesson/ErasureTrace';
 import { PageHeat } from '@/components/lesson/PageHeat';
 import { AgentRun } from '@/components/lesson/AgentRun';
 import { GraphWalk } from '@/components/lesson/GraphWalk';
@@ -189,6 +191,8 @@ export function getMDXComponents(components?: MDXComponents) {
     PageHeat,
     ContextOrSearch,
     CacheLimit,
+    WhoSeesWhat,
+    ErasureTrace,
     AgentRun,
     SourceChecker,
     VectorMap,
