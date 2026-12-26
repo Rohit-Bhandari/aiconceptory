@@ -274,8 +274,8 @@ export const curriculum: Tab[] = [
         ['sub-agents', 'Sub-agents', 'ha', 'Use sub-agents to isolate context and parallelise work.', ['Why isolate context', 'Delegation patterns', 'Parallel research', 'Costs and pitfalls'], 27],
         ['permissions-sandboxing', 'Permissions and sandboxing', 'a', 'Apply least privilege and approval gates to agent actions.', ['Least privilege', 'Approval gates for irreversible actions', 'Sandboxes and isolation', 'Audit logs'], 28],
         ['human-in-the-loop', 'Human-in-the-loop', '', 'Add interrupts and approvals to an agent without losing state.', ['Where humans should step in', 'Interrupts and resume', 'Reviewing agent actions', 'UX of approvals'], 26],
-        ['durable-agents', 'Long-running, durable agents', 'a', 'Make agents survive failures with checkpoints and retries.', ['Checkpoints', 'Retries and idempotent steps', 'Resuming after a crash', 'Durable execution tools']],
-        ['coding-computer-use-agents', 'Coding and computer-use agents', '', 'Explain how coding agents and browser or computer-use agents work.', ['The coding-agent loop', 'Screen and DOM based control', 'Typical failure modes', 'Safety considerations']],
+        ['durable-agents', 'Long-running, durable agents', 'a', 'Make agents survive failures with checkpoints and retries.', ['Checkpoints', 'Retries and idempotent steps', 'Resuming after a crash', 'Durable execution tools'], 27],
+        ['coding-computer-use-agents', 'Coding and computer-use agents', '', 'Explain how coding agents and browser or computer-use agents work.', ['The coding-agent loop', 'Screen and DOM based control', 'Typical failure modes', 'Safety considerations'], 27],
       ]),
       mod(17, 'multi-agent-frameworks', 'Multi-agent systems & frameworks', false, 'intermediate', [
         ['single-vs-multi-agent', 'Single vs multi-agent', 'h', 'Decide when extra agents help and when they only add cost.', ['What multi-agent buys you', 'Coordination costs', 'Cases where one agent is better', 'A decision test']],

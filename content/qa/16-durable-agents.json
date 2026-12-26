@@ -1,0 +1,346 @@
+{
+  "lesson": "16-durable-agents",
+  "researched": "2026-12-27",
+  "questions": [
+    {
+      "id": "worker-crashes",
+      "tier": "must",
+      "question": "Design a system that distributes jobs to workers. Then: a worker crashes in the middle of a job. What happens?",
+      "tests": "Job states, lease + heartbeat, fencing token, at-least-once, idempotent effects, checkpoint within job, poison jobs, zombie worker, visibility.",
+      "answer": "**A worker does not own a job, it only borrows it for a time. As long as it is alive, it extends the loan. If it stays silent, the loan ends, and another worker takes over. So a job is never lost, but it can run twice. This is why every effect needs a fixed number.**\n\n*Example: a service that turns recorded lectures into text.*\n\n**The table `jobs`:** number, state (`waiting`, `running`, `done`, `failed`), who, *borrowed until*, attempt, last checkpoint.\n\n**The normal way:**\n1. The worker takes a free job, in one indivisible step: \"set me as the owner, until 10:05, if nobody else has it\".\n2. Every 20 seconds, it extends the loan by a minute.\n3. After each part (5 minutes of the lecture), it stores the text and the position.\n4. At the end: result and `done`, both in one transaction.\n\n**The crash:** nobody extends the loan. After a minute, the job is free again. The next worker begins at the last checkpoint, and not at the beginning.\n\n**The nasty case: the worker was not dead, only slow.** A break of 90 seconds, and now two are working. So each takeover increases the number of the attempt. When the first one wakes up and wants to store \"attempt 3\", the table already says 4, and refuses. Without this, the old one overwrites the work of the new one.\n\n**What it has done outside,** the table cannot take back: an email, an invoice. For this, there is a fixed number per job and step. The other side recognises it.\n\n**A job that kills every worker** (a broken file): after 4 attempts, it goes to a separate list, with the reason. Otherwise it wanders through all workers and brings them down one after the other.\n\n**How long should the loan be?** Short: quick takeover, but more false alarms. Long: the other way round. I take three to four times the interval of the sign of life.\n\n**What I watch:** age of the oldest waiting job, number of takeovers per hour, size of the list of broken jobs. If the takeovers rise suddenly, it is usually memory.\n\n**The test:** I kill a random worker every minute, and let 1,000 jobs run. At the end: 1,000 results, none twice.",
+      "followUps": [
+        "The table itself fails. What happens?",
+        "How do you stop a job that is running at the moment?",
+        "Some jobs take 5 seconds, others 5 hours. What changes?"
+      ],
+      "mistakes": [
+        "\"The queue gives it to somebody else\", without the slow worker.",
+        "Beginning from zero each time.",
+        "No end for broken jobs."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-job-scheduler-that-recovers-when-a-worker-crashes-mid-job",
+        "https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/durable-agents"
+      ],
+      "reported": [
+        {
+          "company": "Nuro",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-job-scheduler-that-recovers-when-a-worker-crashes-mid-job"
+        }
+      ]
+    },
+    {
+      "id": "async-retry-code",
+      "tier": "must",
+      "question": "A call to an unreliable service sometimes fails, and sometimes hangs. Write the repetition: a time limit for each attempt, growing waiting times, an end. What do people often do wrong here?",
+      "tests": "Fresh coroutine per attempt, per-attempt vs total timeout, retryable classification, jitter, non-blocking sleep, final error, cancellation, unknown outcome.",
+      "answer": "**Each attempt needs a new call, its own time limit, and then a waiting time that grows and contains some chance. I only repeat what can heal. And after the last attempt, the error goes out, and is not swallowed.**\n\n```python\nimport asyncio, random\n\nclass Temporary(Exception):\n    pass\n\nasync def retry(make_call, tries=4, limit=1.0, first=0.5, longest=8.0, sleep=asyncio.sleep):\n    for attempt in range(tries):\n        try:\n            return await asyncio.wait_for(make_call(), limit)   # a new call each time\n        except (Temporary, asyncio.TimeoutError):\n            if attempt == tries - 1:\n                raise\n            await sleep(random.uniform(0, min(longest, first * 2 ** attempt)))\n\n# A test without waiting: the service hangs, fails, and then works.\nlog = []\nasync def service():\n    log.append(\"call\")\n    if len(log) == 1: await asyncio.sleep(60)\n    if len(log) == 2: raise Temporary(\"busy\")\n    return \"ok\"\n\nwaits = []\nasync def no_wait(seconds): waits.append(seconds)\n\nanswer = asyncio.run(retry(service, limit=0.05, sleep=no_wait))\nprint(answer, len(log))                                       # ok 3\nprint(len(waits), waits[0] <= 0.5, waits[1] <= 1.0)           # 2 True True\n```\n\n**The three mistakes that I would look for in the existing code:**\n\n1. **The same call is awaited twice.** `call = service()` outside of the loop, and `await call` inside. The second time, there is an error, because a coroutine can only be used once. That is why my function gets something that *makes* a call.\n2. **`time.sleep` in asynchronous code.** Then the whole program stands still, and not only this one task.\n3. **One time limit around everything.** Then a hanging first attempt uses up all the time.\n\n**\"Until it works\", without an end?** I would ask. A person is waiting? Then a total limit of perhaps 10 seconds. A task at night? Then many attempts, but still with an end and a message.\n\n**The most important question does not concern the code:** what does the call *do*? If it only reads, everything is fine. If it books something, then a time limit means: *I do not know whether it happened.* Repeating without a fixed number books twice. So I would not use this function for such calls before the service accepts a number.\n\n**What is missing for real use:** a common limit for all callers. If the service is down for ten minutes, each request makes four attempts, so four times the load. A simple counter, \"at most 10% of the calls are repetitions\", prevents this.",
+      "followUps": [
+        "What happens to the hanging call after the time limit?",
+        "The service says \"try again in 30 seconds\". How do you take this into account?",
+        "How do you test the waiting times?"
+      ],
+      "mistakes": [
+        "Repeating every error.",
+        "Waiting without chance.",
+        "Returning `None` at the end."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/fixing-a-flaky-async-python-call-path-with-timeouts-and-exponential-backoff-retries",
+        "https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/durable-agents"
+      ],
+      "reported": [
+        {
+          "company": "Sierra",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/fixing-a-flaky-async-python-call-path-with-timeouts-and-exponential-backoff-retries"
+        }
+      ]
+    },
+    {
+      "id": "message-twice",
+      "tier": "must",
+      "question": "A service reads messages from a queue and writes to a database. Sometimes the same message arrives twice. How do you make sure that nothing happens twice, and that no message gets lost?",
+      "tests": "At-least-once, dedupe in same transaction, ordering commit vs offset, concurrency on same key, return old result vs throw, second store via outbox, retention of keys.",
+      "answer": "**I accept that messages arrive twice, and make the second time harmless. For this, I store the number of the message in the same transaction as the effect. And I only tell the queue \"done\" when this transaction is finished.**\n\n*Example: a library books fees for books returned late.*\n\n**Why does it arrive twice at all?** The service books the fee, and crashes before it says \"done\". The queue does not know anything, and delivers again. The other way round, \"done\" first and then booking, loses messages. So: *at least once*, and dealing with it.\n\n**The way of a message:**\n\n1. Begin a transaction.\n2. Insert the number into the table `seen`. This table allows each number only once.\n3. If it worked: book the fee.\n4. End the transaction. Both are there, or neither.\n5. Only now: \"done\" to the queue.\n\n**Two at the same moment?** Both try to insert. The database lets one through, and the other one waits and then fails. I do not first *ask* and then *insert*, because between the two, the other one could slip in.\n\n**An error, or the old result?** For the queue: neither. A message seen before is a success, so \"done\", otherwise it comes back forever. For a person who calls an interface: the *old result*, so that a repetition looks the same as the first answer. An error only if the same number arrives with *different* content. Then somebody has made a mistake.\n\n**Which number?** Not the place in the queue, but the *event*: `loan 4711, returned`. If the sender itself sends twice, the places are different, and the event is the same.\n\n**A second system must know it, too,** for example the search. I do not write directly into both. If the second one fails, they contradict each other. Instead, I put a line \"tell the search\" into the same database, in the same transaction. A small helper carries these lines on, and repeats until it works.\n\n**How long do I keep the numbers?** Longer than a message can come back. If the queue keeps them for 7 days, then 14. After that, they are deleted.\n\n**A broken message** must not stop all the others. After five attempts, it goes to the side, and somebody is told.",
+      "followUps": [
+        "The effect is not in your database, but at a payment service. What now?",
+        "Must messages of the same customer remain in order?",
+        "How do you find out whether something was lost?"
+      ],
+      "mistakes": [
+        "\"Exactly once\" as an answer without an explanation.",
+        "First asking, then inserting.",
+        "Reporting \"done\" before the work."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/idempotent-kafka-consumer-duplicate-writes-offset-commits-and-a-second-database",
+        "https://kafka.apache.org/documentation/#semantics",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/durable-agents"
+      ],
+      "reported": [
+        {
+          "company": "Alibaba",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/idempotent-kafka-consumer-duplicate-writes-offset-commits-and-a-second-database"
+        }
+      ]
+    },
+    {
+      "id": "explain-durable-execution",
+      "tier": "must",
+      "question": "What is durable execution? How does it work inside, and what must you pay attention to if one of the steps is a language model?",
+      "tests": "Event log + replay, determinism, model call as step, at-least-once effects, versioning, history growth, waiting, when not.",
+      "answer": "**A tool writes down the result of each step. After a crash, my program runs again from the beginning, but finished steps immediately return their old result. So it is back at the same place within a moment. The condition: the code between the steps always takes the same way. This is why the call of the model must be a step itself.**\n\n*Example: an agent organises a move. Ask for offers → the model chooses → a person agrees → book → remind on the day before.*\n\n**What happens in a crash after the model's choice?**\n\n| Step | In the log | When it runs again |\n|---|---|---|\n| Ask for offers | 3 offers | From the log, no request |\n| Model chooses | \"Company Lind\" | From the log, *no model* |\n| Wait for a person | – | Goes on waiting |\n\nWithout the log, the model would be asked again, and might now say \"Company Berg\". The person would then have approved one company, and the other one would be booked.\n\n**What does \"always the same way\" mean?** Between the steps, there must be no clock, no chance, no reading of files. `if today() is Monday` gives a different result on Wednesday, and the program looks for a step that is not in the log. Such things belong in a step, too.\n\n**Three things that surprise people:**\n\n1. **A step can run twice.** If it crashes after the booking and before the note, the tool does not know that it worked. So it repeats. *No* tool prevents this. The booking needs a fixed number.\n2. **New versions.** If I insert a step while 300 moves are running, their logs no longer fit. Either old runs finish with the old code, or I mark the place in the code.\n3. **The log grows.** An agent with 5,000 steps reads 5,000 lines after each crash. So from time to time, a new run begins, with a summary.\n\n**Special about models:** the answers are long. I put large texts into a file store, and only the address into the log. And the log contains everything that the user has said. So the rules for personal data apply to it, too.\n\n**What I like most about it is the waiting.** \"Wait until 14 June\" is one line. Nothing is running until then.\n\n**When not?** For a chat answer of five seconds. Then I simply start again. And for a single kind of run with four steps, a table in my own database is enough.",
+      "followUps": [
+        "How do you test that a new version fits old runs?",
+        "The model should answer *differently* on the second attempt. How do you do this?",
+        "What is the difference from a queue?"
+      ],
+      "mistakes": [
+        "\"It stores the memory of the program.\"",
+        "Promising that each step runs exactly once.",
+        "Calling the model outside of a step."
+      ],
+      "sources": [
+        "https://martinfowler.com/articles/durable-execution-agents.html",
+        "https://docs.temporal.io/workflows",
+        "https://arxiv.org/abs/2603.20625",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/durable-agents"
+      ],
+      "reported": []
+    },
+    {
+      "id": "waiting-for-ci",
+      "tier": "often",
+      "question": "Thousands of coding agents work in the cloud. Each one often waits 40 minutes for its tests. Design the environment so that this works and is affordable.",
+      "tests": "Separate brain from box, suspend/snapshot, event wake-up, cost arithmetic, warm resume, durable run state, isolation, stale base, quotas, lost webhook fallback.",
+      "answer": "**While an agent waits, nothing of it may be running: no program, no machine, no open connection. It notes \"I am waiting for test run 812\", its machine is frozen, and the message about the result wakes it up. The rest follows from this.**\n\n**First the calculation, because it shows why.** 5,000 agents, each works for 20 minutes and waits for 40. If the machines go on running, I pay for 5,000. If they sleep, for about 1,700. Two thirds of the bill are waiting.\n\n**Two halves that are kept apart:**\n\n| | The run | The machine |\n|---|---|---|\n| Contains | Steps, plan, history | Files, installed programs |\n| Lies in | Database | Virtual machine + picture of it |\n| If it is lost | Must not happen | Can be built again |\n\nThe loop itself does *not* run inside the machine. Otherwise it dies with it.\n\n**The way of the waiting:**\n1. The agent pushes its branch and calls `wait_for_tests(812)`.\n2. The run stores this, with a deadline of 90 minutes.\n3. After one minute of silence: memory and disk are saved, the machine is given back.\n4. The test system reports \"812 is finished\". The run is woken up.\n5. A machine is loaded from the picture, in 2 to 5 seconds. If the picture is missing: a new one, load the branch, install. This takes two minutes, but works.\n\n**Messages get lost.** So there is a second way: every 5 minutes, one single program asks for the state of all open test runs. It is boring, and it saves me every month.\n\n**In 40 minutes, the world has changed.** Before the agent goes on: is the main branch newer? Has a person commented? Has the ticket been closed? Then it goes on with this knowledge, or ends.\n\n**Fairness:** 200 agents of one customer must not fill the test system for all the others. So limits per customer, for machines *and* for test runs. Often it is the tests that are the bottleneck, not the agents.\n\n**Separated:** each run has its own machine, never used again. The keys are not in it, because the picture of the memory would contain them.\n\n**What I measure:** time from \"tests finished\" until the agent works again, share of runs that were woken up by the second way, cost per finished pull request.\n\n**The best saving, by the way, is somewhere else:** shorter tests. If the agent only runs those that concern its change and leaves the rest for the end, it waits for 4 minutes and not for 40.",
+      "followUps": [
+        "The user writes something while the agent is sleeping. What happens?",
+        "How do you deliver a new version of the agent while 5,000 runs are sleeping?",
+        "How do you prevent an agent from waiting forever?"
+      ],
+      "mistakes": [
+        "The loop runs in the machine itself.",
+        "Asking every second whether it is finished.",
+        "Relying on the message alone."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://martinfowler.com/articles/durable-execution-agents.html",
+        "https://temporal.io/resources/case-studies/replit-uses-temporal-to-power-replit-agent-reliably-at-scale",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/durable-agents"
+      ],
+      "reported": [
+        {
+          "company": "Cognition",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "task-queue-code",
+      "tier": "often",
+      "question": "Write a queue for tasks in memory: enqueue, reserve, fail. A failed task waits for a while and then comes back in its original order. After too many failures, it goes to a separate list. Then add dependencies between tasks.",
+      "tests": "Two heaps, original order key, clock injection, cooldown from failure time, dead-letter, dependency counts, failure propagation, complexity, reserve lost.",
+      "answer": "**I use two sorted heaps: one with tasks that are ready, sorted by their original number, and one with sleeping tasks, sorted by their wake-up time. At each `reserve`, those whose time has come move over. The time comes from outside, so that I can test without waiting.**\n\n```python\nimport heapq\n\nclass Tasks:\n    def __init__(self, cooldown=10, tries=3):\n        self.cooldown, self.tries = cooldown, tries\n        self.number, self.failures = {}, {}\n        self.ready, self.asleep, self.dead = [], [], []\n        self.open, self.waiting_for_me, self.finished = {}, {}, set()\n\n    def enqueue(self, name, after=()):\n        self.number[name], self.failures[name] = len(self.number), 0\n        missing = {a for a in after if a not in self.finished}\n        self.open[name] = missing\n        for a in missing:\n            self.waiting_for_me.setdefault(a, []).append(name)\n        if not missing:\n            heapq.heappush(self.ready, (self.number[name], name))\n\n    def reserve(self, now):\n        while self.asleep and self.asleep[0][0] <= now:\n            _, name = heapq.heappop(self.asleep)\n            heapq.heappush(self.ready, (self.number[name], name))\n        return heapq.heappop(self.ready)[1] if self.ready else None\n\n    def fail(self, name, now):\n        self.failures[name] += 1\n        if self.failures[name] >= self.tries:\n            self.dead.append(name)\n        else:\n            heapq.heappush(self.asleep, (now + self.cooldown, name))\n\n    def done(self, name):\n        self.finished.add(name)\n        for other in self.waiting_for_me.pop(name, []):\n            self.open[other].discard(name)\n            if not self.open[other]:\n                heapq.heappush(self.ready, (self.number[other], other))\n\nq = Tasks(cooldown=10, tries=2)\nq.enqueue(\"a\"); q.enqueue(\"b\"); q.enqueue(\"c\", after=[\"a\"])\nprint(q.reserve(0), q.reserve(0), q.reserve(0))     # a b None\nq.fail(\"a\", now=1); q.done(\"b\")\nprint(q.reserve(5), q.reserve(11))                  # None a\nq.done(\"a\")\nprint(q.reserve(12))                                # c\n```\n\n**The decisions I would say aloud:**\n\n- **\"Original order\"** means: when `a` wakes up, it stands *in front of* tasks that were added later. That is why I sort by the number, and not by the wake-up time.\n- **The waiting time counts from the failure,** not from the beginning of the work.\n- **Cost:** each operation takes logarithmic time. A simple list that is searched each time would be fine for 100 tasks, and not for a million.\n\n**What is still missing, and I would ask about it:**\n\n1. *What happens to `c` if `a` finally fails?* Now it waits forever. I would also move everything that depends on it to the separate list, with the reason \"a has failed\".\n2. *Circles:* a after b, b after a. In my version this cannot arise, because a task can only depend on names that are already known, *if* I check this. The check is one line.\n3. *A worker reserves and never comes back.* Then `reserve` needs a time limit, after which the task is free again.\n4. *Several threads:* one lock around each method is enough at first.\n\n**How I test it:** random sequences of operations, compared with a very simple, slow version that searches a list. If both always give the same, I trust the fast one.",
+      "followUps": [
+        "How do you add priorities?",
+        "How do you make it survive a restart?",
+        "A task should be cancelled while it is sleeping. What do you do?"
+      ],
+      "mistakes": [
+        "Waking up in the order of the waking times.",
+        "Using the real clock in the tests.",
+        "Ignoring the tasks that depend on a failed one."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/fault-tolerant-task-queue-with-retry-cooldowns-a-dead-letter-queue-and-dependencies",
+        "https://docs.python.org/3/library/heapq.html",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/durable-agents"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/fault-tolerant-task-queue-with-retry-cooldowns-a-dead-letter-queue-and-dependencies"
+        }
+      ]
+    },
+    {
+      "id": "prompt-backend",
+      "tier": "often",
+      "question": "Design a backend that processes prompts in the background: accept, distribute, repeat, deliver results. How do you deal with priorities, costs and broken requests? Later, partial answers and cancelling are added.",
+      "tests": "API w/ idempotency key, job states, token-aware admission, priority w/ aging, attempts/unknown billing, prompt/model version pinned, DLQ, result TTL, webhooks, streaming with sequence, cancel semantics.",
+      "answer": "**Accept quickly, store safely, process calmly. A request gets a number and is in the database before I say \"received\". The scarce thing is not the servers, but the tokens per minute. So the distribution is planned in tokens.**\n\n*Example: a publisher sends 200,000 book descriptions at night to have them translated.*\n\n**The interface:**\n- `POST /jobs` with prompt, model, priority, *own number of the client*. The same number twice returns the same job.\n- `GET /jobs/77` → state, result, consumption.\n- A message to the client's address when it is finished. In addition, asking always works, because messages get lost.\n\n**In the database:** state, attempts, **version of the prompt and of the model**. Without the version, nobody can explain in March why January sounds different.\n\n**Distribution:** before a worker begins, it estimates the tokens and takes them from a common account per minute. If the account is empty, the job waits. So the provider refuses hardly anything.\n\n**Priorities:** three queues, *urgent, normal, night*. 70% of the tokens go to urgent, 25% to normal, 5% to night. With fixed shares, nothing starves. Unused shares go to the others. And within each queue, the customers take turns.\n\n**Which error, and what then?**\n\n| Error | Reaction |\n|---|---|\n| 429, 503 | Wait longer each time, with chance |\n| Time limit | Repeat. *I may have paid already* |\n| Prompt too long | No repetition, message to the client |\n| Answer does not have the form | Once again with the error text, then give up |\n| Five attempts | To the separate list, with everything needed for a repair |\n\n**Costs:** a limit per customer and day, checked when accepting. \"Night\" may run on the provider's cheaper batch service. Identical prompts at temperature 0 come from a store, but only within the same customer.\n\n**Then partial answers:** the worker writes pieces with numbers: `77/1, 77/2, …`. The client reads from the last number that it has. If the worker dies halfway, the next one *cannot* continue exactly there, because the model would write something different. So the client gets \"start again\", and throws away the pieces. I say this openly in the documentation.\n\n**And cancelling:** before the start, it is free. While it is running, I close the connection to the model, and usually pay for what has been written until then. The state is called `cancelling` and only later `cancelled`. If it finishes in between, then it is finished.\n\n**Data protection:** prompts and results are deleted after 30 days, and do not appear in the logs. There, only number, length and duration.",
+      "followUps": [
+        "The provider is down for two hours. What do your customers notice?",
+        "How do you roll out a new version of the prompt?",
+        "How would you notice that one customer's results have become worse?"
+      ],
+      "mistakes": [
+        "Counting requests instead of tokens.",
+        "No own number of the client.",
+        "Continuing a half answer with another worker."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-prompt-processing-backend",
+        "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/durable-agents"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-prompt-processing-backend"
+        }
+      ]
+    },
+    {
+      "id": "crawler-once",
+      "tier": "often",
+      "question": "Write a program that visits all pages reachable from a start page, each one exactly once. Then make it parallel. How do you know when it is finished, and what happens if a page fails?",
+      "tests": "Mark on discovery atomically, bounded workers, completion = queue empty AND none in flight, failure semantics, normalise URLs, politeness, persistence for resume.",
+      "answer": "**I mark a page as \"known\" when I discover it, and not when I visit it. With several workers, checking and marking must be one single step. And it is finished only when the list is empty and nobody is working any more, because the last worker may still find something new.**\n\n```python\nimport threading\nfrom concurrent.futures import ThreadPoolExecutor\n\ndef crawl(start, links_of, workers=4):\n    known, failed = {start}, {}\n    lock, finished = threading.Lock(), threading.Event()\n    in_flight = 1                                    # the start page\n    with ThreadPoolExecutor(workers) as pool:\n        def visit(page):\n            nonlocal in_flight\n            new = []\n            try:\n                found = links_of(page)\n                with lock:                           # check and mark together\n                    for link in found:\n                        if link not in known:\n                            known.add(link); new.append(link)\n            except Exception as error:\n                failed[page] = str(error)\n            with lock:\n                in_flight += len(new) - 1            # the new ones in, this one out\n                last = in_flight == 0\n            for link in new:\n                pool.submit(visit, link)\n            if last:\n                finished.set()\n        pool.submit(visit, start)\n        finished.wait()\n    return known, failed\n\nWEB = {\"a\": [\"b\", \"c\"], \"b\": [\"c\", \"d\"], \"c\": [\"a\"], \"d\": [\"x\"]}\nvisits = []\ndef links_of(page):\n    visits.append(page)\n    if page == \"x\": raise OSError(\"404\")\n    return WEB[page]\n\nknown, failed = crawl(\"a\", links_of)\nprint(sorted(known))                      # ['a', 'b', 'c', 'd', 'x']\nprint(sorted(visits) == sorted(known))    # True\nprint(failed)                             # {'x': '404'}\n```\n\n**The three places where it usually goes wrong:**\n\n1. **Marking when visiting.** Then `c` stands in the list twice, because `a` and `b` both link to it.\n2. **\"The list is empty, so finished.\"** At this moment, a worker is still reading page `d`, and will find `x`. That is why I count what is *on its way*. The new ones are added in the same step in which the old one is taken away. So the number never falls to zero too early.\n3. **An error eats the counter.** If the exception flies out of `visit`, the number never becomes zero, and the program waits forever.\n\n**What does \"exactly once\" mean if a page fails?** I ask. My version: *visited* once, and the failure is in the list. Repetitions belong into `links_of`, with waiting times. Then \"once\" is still true from the outside.\n\n**In the real internet, more is needed:** writing addresses in the same way (`/a`, `/a/`, `/a#top`), a limit per server, respecting `robots.txt`, and a maximum depth, because calendars produce endless pages.\n\n**And if it crashes after 3 million pages?** `known` and the open ones are then in a database. \"Mark as known\" and \"put on the list\" in the same transaction. After a restart, open ones are visited again. So: *at least* once. For reading, this is fine.",
+      "followUps": [
+        "How do you distribute this over 20 computers?",
+        "A page has a million links. What happens to your memory?",
+        "How would you limit it to two requests per second per server?"
+      ],
+      "mistakes": [
+        "Marking too late.",
+        "Ending when the list is empty.",
+        "Losing errors silently."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/build-an-exactly-once-crawler-and-add-safe-concurrency",
+        "https://docs.python.org/3/library/concurrent.futures.html",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/durable-agents"
+      ],
+      "reported": [
+        {
+          "company": "MongoDB",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/build-an-exactly-once-crawler-and-add-safe-concurrency"
+        }
+      ]
+    },
+    {
+      "id": "reverse-huge-file",
+      "tier": "often",
+      "question": "Turn a file round byte by byte. It is much larger than the memory. Then: the computer loses its power in the middle. After the restart, the program should go on, and the result must be exactly right.",
+      "tests": "Chunked read from end, progress derivable from output length, fsync ordering, progress after data, truncate to chunk boundary, atomic finish, input unchanged check, verify.",
+      "answer": "**I read blocks from the end, turn each one round, and append it to the output. The nice thing: the length of the output already says how far I am. So I do not need a separate progress file that could contradict it. After a crash, I throw away the last block, write it again, and go on.**\n\n```python\nimport os\n\ndef reverse_file(source, target, block=4, stop_after=None):\n    size, part = os.path.getsize(source), target + \".part\"\n    done = os.path.getsize(part) if os.path.exists(part) else 0\n    done = max(0, done // block - 1) * block   # never trust the last block\n    with open(source, \"rb\") as src, open(part, \"ab\") as out:\n        out.truncate(done)\n        blocks = 0\n        while done < size:\n            length = min(block, size - done)\n            src.seek(size - done - length)\n            out.write(src.read(length)[::-1])\n            out.flush(); os.fsync(out.fileno())\n            done += length; blocks += 1\n            if blocks == stop_after:\n                raise SystemExit(\"power failure\")   # only for the test\n    os.replace(part, target)                   # finished: visible in one step\n\nimport tempfile\nfolder = tempfile.mkdtemp(); a, b = folder + \"/a\", folder + \"/b\"\ndata = bytes(range(23))\nopen(a, \"wb\").write(data)\ncrashes = 0\nwhile not os.path.exists(b):\n    try: reverse_file(a, b, stop_after=2)\n    except SystemExit:\n        crashes += 1\n        with open(b + \".part\", \"ab\") as f: f.write(b\"?\")    # half written rubbish\nprint(crashes, open(b, \"rb\").read() == data[::-1])   # 5 True\n```\n\n**Why this survives a crash:**\n\n- **The output is its own progress.** With a separate file \"I am at block 812\", there is always a moment in which one of the two is ahead.\n- **Do not trust the end.** After a power failure, half a block or rubbish may stand there. It is not enough to cut off the *half* block: if the rubbish happens to fill it up exactly, it looks complete. As only one block is written at a time, I simply throw away the last complete one, too. This costs one block of extra work, and is always right. (My first version did not do this. The test with the question mark found it.)\n- **`fsync`** says: really onto the disk. Without it, the file can be *longer* after the power failure than its contents. Then there would be zeros in the middle, and my trick with the length would be wrong.\n- **The final name appears at the end.** So nobody reads a half file by accident.\n\n**How large is a block?** In reality 8 to 64 MB, not 4 bytes. With `fsync` after each block, small ones would be terribly slow. Larger ones lose more after a crash. With 16 MB, this is a fraction of a second.\n\n**What I would still protect:** has the *source* changed in the meantime? I note its size and time of change at the beginning, and stop if they are different. For very important data, I also write a checksum per block and check it when continuing.\n\n**In place, without a second file?** This is possible: exchange a block at the front with one at the back. But a crash in the middle of an exchange destroys the original. Then I need a small file with the two blocks *before* I overwrite them, as databases do.",
+      "followUps": [
+        "What changes if you may only write and never append?",
+        "How would you use four processes at the same time?",
+        "The disk is full at 90%. What happens?"
+      ],
+      "mistakes": [
+        "Loading the file completely.",
+        "Noting the progress before the data are on the disk.",
+        "Continuing without checking the end."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/reverse-a-file-larger-than-memory-with-crash-safe-resume",
+        "https://arxiv.org/abs/2612.18011",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/durable-agents"
+      ],
+      "reported": [
+        {
+          "company": "Augment Code",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/reverse-a-file-larger-than-memory-with-crash-safe-resume"
+        }
+      ]
+    },
+    {
+      "id": "resume-huge-workspace",
+      "tier": "senior",
+      "question": "Each user has a workspace in their own virtual machine, with a disk of 120 GB. If they come back, or if the computer below fails, it must be usable again within 5 seconds. How?",
+      "tests": "Arithmetic: can't copy; lazy loading, layered/CoW base image, working set prefetch, block store replication vs local snapshot, memory snapshot vs boot, placement, failure case differs from stop, tail latency, security of memory snapshots.",
+      "answer": "**First a calculation: 120 GB in 5 seconds would be 24 GB per second. This is not possible, so nothing may be copied. The machine starts with an empty-looking disk, and each block is fetched when it is needed. The trick is to know beforehand which few blocks are needed first.**\n\n**Clarify first:** \"usable\" for me means: the editor shows the files and accepts typing. The language server may take a few seconds longer. And I separate two cases, because they need different solutions.\n\n| | User comes back | Computer has failed |\n|---|---|---|\n| Was there a warning? | Yes, we stopped it ourselves | No |\n| Memory saved? | **Yes** | No |\n| What is possible | Go on exactly where it was | Start again on the same disk |\n\n**The disk in three layers:**\n1. *Base:* system and tools, the same for thousands. It already lies on every computer.\n2. *The project:* the state of the last save, in blocks, in a central store.\n3. *Changes* since then, written to two other computers at once.\n\nMostly, of the 120 GB, less than 5 belong to this user alone.\n\n**What is needed first?** I note which blocks were read in the first 10 seconds last time. Usually it is 200 to 500 MB. These are fetched at once and in parallel, everything else on demand or later in the background.\n\n**The time, when a user comes back:**\n\n| Step | Seconds |\n|---|---|\n| Find a place, network | 0.3 |\n| Machine from the saved memory, pages on demand | 0.8 |\n| First blocks (400 MB at 1 GB/s, partly later) | 1–2 |\n| Editor connects | 0.5 |\n| **Total** | about 3 |\n\nI prefer a computer on which the workspace was before. Its blocks are often still there.\n\n**After a failure:** the memory is gone. But the changes were on two other computers. A new machine starts from a finished picture (1 s), the disk is attached, the editor restores the open files. Running programs are lost. I tell the user this: \"Your server was restarted. The program `npm run dev` is no longer running.\"\n\n**The number that counts is not the average,** but the slowest 1%. On Monday at nine, 10,000 come back at the same time. So machines are ready in reserve, and the central store is tested with exactly this load.\n\n**Two dangers:**\n- *The saved memory contains secrets,* keys and passwords. It is encrypted per user and deleted after days.\n- *After waking up,* the clock is wrong, connections are dead, and random numbers may repeat. The machine must be told that it has slept.\n\n**First version:** no saved memory, only a quick start with the layers. This solves both cases with one way, in perhaps 6 to 8 seconds. Then I add the memory for the frequent case.",
+      "followUps": [
+        "The central store fails. Who can still work?",
+        "How do you save the 120 GB without disturbing the user?",
+        "How would you halve the cost?"
+      ],
+      "mistakes": [
+        "Wanting to copy the disk.",
+        "The same solution for stopping and failing.",
+        "Only naming the average."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/cloud-editor-vms-resume-a-120-gb-workspace-in-under-5-seconds",
+        "https://www.usenix.org/conference/nsdi20/presentation/agache",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/durable-agents"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/cloud-editor-vms-resume-a-120-gb-workspace-in-under-5-seconds"
+        }
+      ]
+    },
+    {
+      "id": "rules-become-configurable",
+      "tier": "senior",
+      "question": "A workflow is fixed in the code. Now customers should be able to change it themselves, and AI steps should be added. How do you go about it without anything breaking?",
+      "tests": "Discover variance, versioned definitions, running instances pinned, limited vocabulary not a language, validation+simulation, AI step contract (schema, fallback, confidence), audit, rollout, support burden.",
+      "answer": "**I do not build a construction kit for everything. I first look for the five places at which customers really differ, and make exactly these adjustable. Each version of a workflow is unchangeable, and a running case finishes with the version it began with. An AI step is a step like any other: fixed input, fixed form of the output, and a plan for the case that it fails.**\n\n*Example: software for insurance claims. Report → check → decide → pay.*\n\n**1. Look first.** I read the special wishes of the last two years. Usually it is limits (\"from 500 euros a second person\"), order, messages, and additional fields. Hardly ever a completely new way. So a table with settings covers 80%, and a graphical editor is not needed for the start.\n\n**2. The definition becomes data:**\n\n`version 7: report → check(limit=500) → ai_read_photo → decide → pay`\n\n- A change creates version 8. Version 7 remains.\n- 1,200 open claims stay on 7. New ones begin with 8. Otherwise a claim stands at a step that no longer exists.\n- Some things *cannot* be switched off: the check of the identity, the limit for payments. The customer sees them, in grey, with the reason.\n\n**3. Before the customer presses \"active\":**\n- *Does it make sense?* No step without an exit, no payment without a decision.\n- *What would have happened?* The new version runs over the last 500 claims, without any effect: \"38 would now go to a person, before it was 12.\" This one page prevents more mistakes than any training.\n\n**4. The AI step.** Suitable for *reading*: photo, letter, free text. Not for *deciding about the payment*. Its contract:\n\n| | |\n|---|---|\n| Input | Photo, type of damage |\n| Output | `{damage: glass / water / other, visible: yes / no, evidence: text}` |\n| Not certain, or wrong form | To a person |\n| Takes too long | To a person, after 30 seconds |\n| Version | Model and instructions are part of version 8 |\n\nThe last row is often forgotten. If the model changes silently, the workflow has changed, although nobody has touched it.\n\n**5. Traceable.** For each claim: which version, which step, who or what decided, on what basis. The customer must be able to explain this to *their* customer.\n\n**6. Introduction:** first, the old fixed workflow becomes version 1 in the new system. Nobody notices anything, and I compare the results for a month. Then three customers with settings. Then the AI step as a *suggestion*. Only then alone.\n\n**What I would tell the management:** every freedom of the customer costs support. \"Why does the claim not go on?\" will be the most frequent question. So the page \"Where is my claim, and what is it waiting for?\" is not an extra, but part of the first version.\n\n**Success:** special wishes that need a developer fall from 30 per quarter to 5. And the number of wrong payments does *not* rise.",
+      "followUps": [
+        "A customer has built a circle. What happens?",
+        "An urgent change in the law must apply to running claims, too. How?",
+        "When would you take a finished product instead?"
+      ],
+      "mistakes": [
+        "Beginning with the graphical editor.",
+        "Changing running cases.",
+        "An AI step without a way out."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/adding-configurable-rules-and-ai-steps-to-a-hard-coded-workflow-engine",
+        "https://martinfowler.com/articles/durable-execution-agents.html",
+        "https://docs.temporal.io/workflows",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/durable-agents"
+      ],
+      "reported": [
+        {
+          "company": "Stitch",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/adding-configurable-rules-and-ai-steps-to-a-hard-coded-workflow-engine"
+        }
+      ]
+    },
+    {
+      "id": "three-week-task",
+      "tier": "senior",
+      "question": "An agent should work for three weeks on one large task, for example move an old program into a new language. How do you organise this so that it does not get lost, and so that you notice early if it does?",
+      "tests": "External list as state, small verifiable units, shift handoff, oracle, regression gate, progress metric not self-report, drift, cost budget, human checkpoints, failure modes (premature done, half-done), stop rule.",
+      "answer": "**There is no agent that works for three weeks. There are 800 short runs, each with an empty head, that work on a common list. So I do not organise the agent, but the list, the handover, and the judge. And I do not believe any report about the progress. I count what the judge has accepted.**\n\n*Example: 1,100 functions of an old billing program from COBOL to Java.*\n\n**Before the start: is there a judge?** The old program is one. I record 20,000 real calculations with input and output. The new one must give the same, to the cent. Without such a comparison, I would not begin. Three weeks of work that nobody can check are worth nothing.\n\n**The list:** one line per function: depends on, state (`open`, `in progress`, `accepted`), number of attempts, notes. It lies in a file or table, and only the *judge* may set `accepted`, not the agent. I begin with those that depend on nothing.\n\n**One run, 20 to 60 minutes:**\n1. Read: rules (one page), diary (the last 10 entries), *one* open line.\n2. Check that everything so far is still green.\n3. Move this function. Compare.\n4. Green: save, line to `accepted`, two sentences into the diary.\n5. After 3 attempts still red: take everything back, write down *what was tried*, take the next one.\n\nPoint 5 is important. A half-finished function that is left lying around confuses the next ten runs.\n\n**The two typical mistakes** are known from reports: the agent wants to do everything at once and leaves a construction site. Or it sees much finished work and declares the whole thing done. The list prevents both.\n\n**How do I notice early that it is going wrong?**\n\n| Sign | Meaning |\n|---|---|\n| Accepted per day falls | The difficult ones are coming, or it is stuck |\n| Something green becomes red again | A shared part was changed carelessly |\n| Attempts per function rise | A rule is missing |\n| The same mistake in several notes | **A rule is missing, stop everything** |\n| Code grows, accepted does not | It is building something for itself |\n\nI look at this once a day, for ten minutes. In addition, I read three randomly chosen accepted functions completely. The comparison says that they are *right*, but not that they are *readable*.\n\n**Fixed points for people:** after 20 functions (do we like the style?), after a quarter, and before every change of a rule that applies to all.\n\n**The money:** I calculate after the first 50. If one costs 4 dollars, 1,100 cost 4,400. If the cost per function doubles, it stops and asks.\n\n**When do I end it?** Not at 100%. Perhaps 60 functions remain that fail three times each. People do these. An agent that works for a week on the last 5% costs more than all the rest.",
+      "followUps": [
+        "There are no recorded calculations. How do you get a judge?",
+        "Would you let ten agents work at the same time?",
+        "In week 2, a better model appears. Do you change?"
+      ],
+      "mistakes": [
+        "One long run with summaries.",
+        "Believing the progress that the agent reports.",
+        "Leaving half-finished work lying around."
+      ],
+      "sources": [
+        "https://www.anthropic.com/engineering/effective-harnesses-for-long-running-agents",
+        "https://cursor.com/blog/scaling-agents",
+        "https://www.anthropic.com/engineering/building-c-compiler",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/durable-agents"
+      ],
+      "reported": []
+    }
+  ]
+}

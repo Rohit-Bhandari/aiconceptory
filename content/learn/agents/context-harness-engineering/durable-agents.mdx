@@ -3,10 +3,262 @@ title: "Long-running, durable agents"
 description: "Make agents survive failures with checkpoints and retries."
 id: "16-durable-agents"
 number: "16.6"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 10
+minutes: 27
 difficulty: advanced
 topics: ["Checkpoints","Retries and idempotent steps","Resuming after a crash","Durable execution tools"]
 ---
+
+An agent buys spare parts for a factory. On Monday, it asks three suppliers for a price. On Tuesday, it waits for the manager. On Wednesday, the order goes out. Then it waits for three weeks until the parts arrive. In total, it *works* for perhaps four minutes. The rest is waiting.
+
+In these three weeks, nearly everything happens that can happen. The server is restarted, twice. A new version of the program is delivered. The supplier's system does not answer for an hour. And on day 9, somebody unplugs the wrong cable.
+
+What should happen then? **Nothing.** The agent should simply go on, as if it had only blinked. It must not ask for the prices again, and above all, it must not order again.
+
+This is called **durable**. It is not a question of intelligence. The best model in the world loses everything if the program around it only keeps its state in memory. In a survey by Temporal among 554 engineers, about one in five said that they lose work because of crashes and restarts. (The company sells a solution for this. But the problem is easy to believe.)
+
+Nuro asks in interviews: what happens if a worker crashes in the middle of a job? OpenAI lets you write a queue with retries. Cognition wants a place for thousands of coding agents that survives the forty minutes in which an agent waits for its tests. By the end of this lesson you will be able to:
+
+- decide what is saved, when, and how a half-written file is prevented,
+- try again without making things worse,
+- continue after a crash at exactly the right place,
+- say when a special tool for this is worth it.
+
+*You know the basics: the state from [lesson 15.6](/learn/agents/agent-fundamentals/memory-state), the double order from [lesson 15.4](/learn/agents/agent-fundamentals/tool-design), and the pause for a person from [lesson 16.5](/learn/agents/context-harness-engineering/human-in-the-loop). Now we put them together, and look at what remains difficult.*
+
+## Checkpoints
+
+What exactly is lost when a program dies? This speaker has just killed his on the stage, in the middle of a payment:
+
+<VideoEmbed id="mJ7q8CuVmbw" title="What do we lose?" credit="AI Engineer" start={734} end={782} />
+
+The money is reserved at the bank, but the program no longer knows about it. This is the unpleasant thing about agents: **a part of their state is outside.** You can throw the program away, but not what it has already done in the world.
+
+A **checkpoint** is a saved state from which you can go on. The question is how often you save.
+
+| When | Advantage | Disadvantage |
+|---|---|---|
+| Only at the end | Simple | A crash costs everything |
+| After each step | At most one step is lost | Many small writes |
+| Before *and* after each step | You know what was *begun* | A little more work |
+
+For agents, the third way is right. A step with a model costs seconds and cents. Writing a line costs a thousandth of a second. So saving is never the expensive part.
+
+### What belongs in it?
+
+- **Every result from outside:** the answer of the model, the prices, the reply of the manager. Also the answer of the model! If you ask it again, it may decide differently.
+- **Intentions:** "I am going to order now, number `job-7/order`."
+- **Versions:** of the program, the instructions and the model.
+- **Not in it:** passwords, and things that you can calculate again.
+
+### Half a file is worse than none
+
+A small detail with large consequences: what if it crashes *while* you are saving? Then there is a file with half a state in it.
+
+```python
+import json, os
+
+def save(path, state):
+    """Either the old state or the new one, but never half of it."""
+    with open(path + ".new", "w") as file:
+        json.dump(state, file)
+        file.flush()
+        os.fsync(file.fileno())          # really on the disk, not only on its way
+    os.replace(path + ".new", path)      # one single, indivisible step
+```
+
+Databases do this for you. But agents like to write files, and most of them do it carelessly. In December 2026, researchers simulated power cuts for Claude Code and Codex, in 767 tasks. They found **185 bugs** in which something remained broken on the disk. And the stronger models were not automatically more careful.
+
+If you have a database, then use it. The simplest durable agent is a table with one row per step.
+
+### And for work of many days?
+
+A long task does not fit into one context. So it is divided into *shifts*, and each one begins with an empty head. Anthropic had an agent build a complete web application in this way. Two mistakes appeared again and again: it wanted to do everything at once, and was interrupted in the middle. Or it looked around, saw much finished work, and declared: "Done!"
+
+A list helped against both. At the beginning, an agent writes down more than **200 small requirements**, all marked as "does not work yet". Each shift takes exactly *one*, tests it, marks it, and saves the project cleanly. The list is a checkpoint, too. It does not store the program, but the *work*.
+
+## Retries and idempotent steps
+
+Something fails. Try again? Often this is right. But look at what happens if everybody does it at the same time:
+
+<VideoEmbed id="igUE4q93DtY" title="Wait longer, and not all together" credit="Manoj Fernando" start={95} end={172} />
+
+So: **wait longer each time** (*backoff*), **add chance** (*jitter*), and **stop at some point**.
+
+```python
+import random, time
+
+def with_retries(call, tries=4, first=1.0, longest=30.0):
+    for attempt in range(tries):
+        try:
+            return call()
+        except Temporary:                              # only what may heal by itself
+            if attempt == tries - 1:
+                raise
+            time.sleep(random.uniform(0, min(longest, first * 2 ** attempt)))
+```
+
+Two things are easily overlooked.
+
+**Not everything heals.** "Too many requests" and "no answer" are worth a second attempt. "This customer does not exist" will also be wrong tomorrow.
+
+**Only one level may repeat.** If your tool tries three times, the framework three times, and the agent three times, then this is not 3, but **27 calls**. With models, each one costs money. Choose the level that is closest to the failure. The others pass the error on.
+
+### The three answers of a service
+
+| Answer | What it means | What you do |
+|---|---|---|
+| "Done" | It happened | Go on |
+| "No, because …" | It did not happen | Correct it, or give up |
+| *Nothing* | **You do not know** | This is the difficult one |
+
+You know the third row from the lost loan of the violin. There were two solutions: look first, or send a number. Now there is new research on which one really holds.
+
+In September 2026, a study let nine modern models act in more than 25,000 runs, and built in such failures:
+
+| What happened | Good models did it twice |
+|---|---|
+| Only the answer got lost | in **0.5%** of the runs |
+| The request was still *on its way* | in **56%** |
+| The network delivered it two times | in **74%** |
+
+In the first row, looking helps: the agent sees the order and is content. But in the second one, it looks, finds *nothing*, orders again, and then both arrive. **A look can only show what has already arrived.** No model is clever enough to see something that is still on its way.
+
+When every action accepted a number, the doubles fell from 28% to 4%, over all cases. The best agents could not do what one additional field could do.
+
+And one more number from this study: when the agents had done something twice, they still reported **success in 90%** of the cases. So do not ask the agent. Look into the system.
+
+### Where does the number come from?
+
+"The model can invent one." We tried it. Our small model should write a message and give it a unique number. Then we let it do the same thing a second time, as after a crash:
+
+| | The same as the first time |
+|---|---|
+| The text of the message | 0 of 8 |
+| The number | **2 of 8** |
+
+It wrote `unique-key-123` the first time, and `unique-key-for-this-message-1` the second time. For the server, these are two messages. The text does not help either. "10:00 AM" or "10:00": it is never exactly the same.
+
+This is the special thing about agents. A normal program sends exactly the same request again after a restart. **A model writes a new one.** So:
+
+- The number comes from the *place in the plan*: run + step, for example `job-7/order`. Code makes it, once, and saves it *before* the call.
+- The *content* is also saved before the call. After a crash, the saved request is sent again, and not a newly written one.
+
+## Resuming after a crash
+
+Now everything comes together. Here is a small agent with four steps. Choose where it crashes, and how it was built:
+
+<CrashPoint />
+
+"Status after each step" looks sufficient. Most people build it like this. Try it with a crash after *step 3*. The order went out, and the note about it was never written. So it goes out again. This gap can be made small, but it cannot be closed, because the order and the note are in two different systems. Only the number closes it, because the *other side* recognises it.
+
+### The three possible states
+
+After a restart, the program goes through its notes. For each step, there are only three cases:
+
+<Mermaid chart={`flowchart TD
+  A["Next step: what do the notes say?"] -->|"done"| B["Take the saved result"]
+  A -->|"nothing"| C["Write: I am beginning, number ..."]
+  A -->|"begun, no result"| D{"Is it harmless to repeat?"}
+  C --> E["Do it"]
+  D -->|"yes, or it has a number"| E
+  D -->|"no"| F["Look, then ask a person"]
+  E --> G["Write the result"]
+  G --> A
+  B --> A`} />
+
+The way at the bottom right is honest. There are services without numbers and without a possibility to look: a fax, an old machine, some banks. Then no program can be certain. It says so, and a person checks.
+
+### Only one may work
+
+Server 1 does not answer any more. So server 2 takes over its agent. But server 1 was not dead, only slow. Now two of them are ordering.
+
+The solution is a **lease**: a right that expires. "Server 1 may work on job 7 until 10:05." It extends the time again and again as long as it is alive. If it stays silent, another one may take over. In addition, each takeover gets a higher number, and the database only accepts notes with the *highest* one. So the slow server 1 is refused when it wakes up. At Replit, there is exactly one such process per user session.
+
+### While you slept
+
+After three weeks, not only the program is back, but also a different world:
+
+- **The price has changed.** Read important things again before you act.
+- **The program has changed.** Version 15 finds a state written by version 14. Either you convert it, or old runs finish with the old version.
+- **The model has been switched off.** Its name is in the saved state. Plan for a successor.
+- **The history has become long.** An agent that has been running for a year cannot read all its notes. It writes a summary, and begins a new chapter.
+
+### Test it by killing it
+
+You cannot see from the code whether it works. But there is a simple test: **let it crash after each single step**, start it again, and count. Is there exactly one order? Exactly one email? This loop has ten lines, and is in the notebook. It is the most valuable test in this whole lesson.
+
+## Durable execution tools
+
+You can build all this yourself. After the third agent, you will notice that you are writing the same thing again and again. For this, there are tools. The idea is called **durable execution**:
+
+<VideoEmbed id="-3gloS12eoE" title="A log, and a second run through it" credit="Restate" start={95} end={150} />
+
+You write normal code, from top to bottom. The tool notes the result of each step. After a crash, your code runs again *from the beginning*, but every step that is in the log immediately returns its old result. This is called **replay**. In a second, you are back where you were.
+
+It is elegant, but there is one rule, and it surprises everybody:
+
+<VideoEmbed id="5qOKCAeNL38" title="The same way each time" credit="DevDecoded" start={297} end={341} />
+
+So the code between the steps must always take the same way. For agents, this sounds impossible, because a model never says the same thing. The solution: **the call of the model is a step, too.** Its answer is in the log. During the replay, nobody asks it again.
+
+| In the code between the steps | In a step |
+|---|---|
+| "If the price is above 500, ask" | Ask the model |
+| Count, sort, decide by rules | Call a service |
+| – | Time, chance, random numbers |
+
+### Which one?
+
+| Tool | Good if |
+|---|---|
+| **A table in your database** | One kind of run, few steps |
+| **LangGraph with a real store** | Your agent is a graph already |
+| **DBOS, Inngest, Restate** | You want durable steps without much to operate |
+| **Temporal** | Many kinds of runs, weeks of waiting, several teams |
+| **Step Functions, Durable Functions** | You already live in this cloud |
+
+They do not differ in the idea, but in the work that they take from you. OpenAI's Codex on the web and the agent of Replit use Temporal, for example.
+
+**What none of them can do:** close the gap at the foreign system. They repeat a step if they are not sure. In their manuals, this is called "at least once". So the number remains *your* task. And they do not make an agent cleverer. An agent that does the wrong thing now does it reliably.
+
+**When not?** If a run takes ten seconds and only reads. Then start it again.
+
+## The order for your own agent
+
+1. **Write each step into a table.** Before and after.
+2. **Give every effect a number,** made by code from run and step.
+3. **Repeat at one level only,** with growing waiting times and an end.
+4. **Do not wait in the program.** Save, end, and be woken up.
+5. **One worker per run,** with a right that expires.
+6. **Kill it after each step,** automatically, in your tests.
+7. **Take a tool,** when you notice that you are building one.
+
+## Notebook
+
+The notebook needs no GPU, and takes about 2 minutes. You will:
+
+- build a durable agent with a small database, in about 40 lines,
+- let it crash at every possible place, and count the orders,
+- see how a slow server comes back and is refused,
+- compare a thousand clients with and without chance in their waiting times.
+
+<OpenInColab notebook="notebooks/context-harness-engineering/durable-agents.ipynb" />
+
+### Common mistakes
+
+- **State only in memory.** The next delivery of the program deletes it.
+- **Saving only after the step.** Then "never begun" and "begun, unknown" look the same.
+- **Asking the model again after a crash.** It decides differently, or writes a different text.
+- **Letting the model invent the number.** It invents a new one each time.
+- **Looking, finding nothing, and ordering again.** The first order may still be on its way.
+- **Repeating at three levels.** 3 × 3 × 3 is 27.
+- **Repeating what cannot heal.** A wrong address does not become right by waiting.
+- **Believing the agent.** It reports success, also when it has ordered twice.
+- **Never testing a crash.** Then your customers test it.
+
+## Interview questions
+
+<InterviewQA lesson="16-durable-agents" />

@@ -99,6 +99,8 @@ import { SameModel } from '@/components/lesson/SameModel';
 import { HelperCost } from '@/components/lesson/HelperCost';
 import { NineSeconds } from '@/components/lesson/NineSeconds';
 import { AskFirst } from '@/components/lesson/AskFirst';
+import { CrashPoint } from '@/components/lesson/CrashPoint';
+import { ClickTarget } from '@/components/lesson/ClickTarget';
 import { CoachMemory } from '@/components/lesson/CoachMemory';
 import { SecondLook } from '@/components/lesson/SecondLook';
 import { TraceDetective } from '@/components/lesson/TraceDetective';
@@ -224,6 +226,8 @@ export function getMDXComponents(components?: MDXComponents) {
     HelperCost,
     NineSeconds,
     AskFirst,
+    CrashPoint,
+    ClickTarget,
     CoachMemory,
     SecondLook,
     TraceDetective,
