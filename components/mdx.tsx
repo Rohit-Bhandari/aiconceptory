@@ -92,6 +92,8 @@ import { FeedbackBias } from '@/components/lesson/FeedbackBias';
 import { HandoverDesk } from '@/components/lesson/HandoverDesk';
 import { ThreeDesigns } from '@/components/lesson/ThreeDesigns';
 import { VotingPanel } from '@/components/lesson/VotingPanel';
+import { StopLoop } from '@/components/lesson/StopLoop';
+import { LostAnswer } from '@/components/lesson/LostAnswer';
 import { TraceDetective } from '@/components/lesson/TraceDetective';
 import { WhoSeesWhat } from '@/components/lesson/WhoSeesWhat';
 import { ErasureTrace } from '@/components/lesson/ErasureTrace';
@@ -208,6 +210,8 @@ export function getMDXComponents(components?: MDXComponents) {
     HandoverDesk,
     ThreeDesigns,
     VotingPanel,
+    StopLoop,
+    LostAnswer,
     TraceDetective,
     WhoSeesWhat,
     ErasureTrace,

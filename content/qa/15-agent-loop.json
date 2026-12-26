@@ -1,0 +1,364 @@
+{
+  "lesson": "15-agent-loop",
+  "researched": "2026-12-26",
+  "questions": [
+    {
+      "id": "explain-react",
+      "tier": "must",
+      "question": "Explain the ReAct loop with an example. What is kept between the steps, and how does it end?",
+      "tests": "Reason/act/observe, who executes, state, recovery from error, stopping, verification of completion, relation to native tool calling.",
+      "answer": "**ReAct means: the model thinks, asks for one action, sees the result, and thinks again. This repeats until it answers without asking for an action. The important point: the model only asks. My program runs the tool and sends the result back.**\n\n**Example:** \"What does the museum cost for the whole class?\"\n\n| Reason | Act | Observe |\n|---|---|---|\n| I need the price | read museum.txt | 9 dollars per child |\n| I need the number of children | read klass.txt | Error: no such file. There is class.txt |\n| Wrong name | read class.txt | 24 children |\n| Calculate | 9 * 24 | 216 |\n| Enough | – | Answer: 216 dollars |\n\nThe second line shows why the loop is so strong: **an error is an observation, too.** The agent corrects itself. A fixed chain would have stopped here.\n\n**What is kept?** One list of messages: rules, question, each wish, each result. The model itself remembers nothing. So the whole list is sent again in each step, and long runs become expensive. In addition, my program keeps numbers that the model does not see: steps, tokens, earlier calls.\n\n**How does it end?**\n1. The model answers without a tool. *Then I check the answer*, before I accept it.\n2. The same call for the third time.\n3. The limit of steps.\n4. The limit of money.\n\n**Why was it better than what came before?** Thinking alone invents facts. Acting alone has no plan. In the paper of 2022, the combination beat trained systems by 34 and 10 percentage points on two tests with many steps.\n\n**What has changed since then?** At that time, one wrote \"Thought: … Action: …\" in the prompt, and cut the text apart. Today, models give the tool call as separate, clean data, and many think by themselves before it. The *loop* has stayed exactly the same.\n\n**Its weak side:** it only looks at the next step. For long tasks, a written plan helps in addition.",
+      "followUps": [
+        "When is the thought before the action harmful?",
+        "What do you do if the model asks for three tools at once?",
+        "How do you shorten the list when it becomes too long?"
+      ],
+      "mistakes": [
+        "Saying that the model runs the tool.",
+        "Forgetting the check at the end.",
+        "Explaining it without an example."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/explain-the-react-agent-loop",
+        "https://arxiv.org/abs/2210.03629",
+        "https://react-lm.github.io",
+        "https://aiconceptory.vercel.app/learn/agents/agent-fundamentals/agent-loop"
+      ],
+      "reported": [
+        {
+          "company": "AMD",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-the-react-agent-loop"
+        }
+      ]
+    },
+    {
+      "id": "write-react",
+      "tier": "must",
+      "question": "Write a ReAct loop: the model writes a thought and an action, a tool runs, and the observation goes back. Protect it against errors and endless loops.",
+      "tests": "State, parsing, stop at Observation, unknown tool, exceptions as observations, repeats, step limit, Finish, what is missing.",
+      "answer": "**I keep three things: the text so far, the calls that were made, and the number of steps. Each round has the same four parts: ask the model, cut its text apart, run the tool, append the result. Every mistake becomes an observation, and there are three ways out.**\n\n```python\nimport re\n\ndef react(model, tools, question, max_steps=6):\n    \"\"\"model(text) -> \"Thought: ...\\nAction: name[input]\". The action Finish[answer] ends the work.\"\"\"\n    text, seen = f\"Question: {question}\\n\", set()\n    for step in range(1, max_steps + 1):\n        reply = model(text).split(\"Observation:\")[0].strip()      # it must not invent results itself\n        text += reply + \"\\n\"\n        found = re.search(r\"Action:\\s*(\\w+)\\[(.*)\\]\", reply)\n        if not found:\n            observation = \"Error: write one line like Action: Search[words]\"\n        elif found[1] == \"Finish\":\n            return {\"answer\": found[2], \"steps\": step, \"why\": \"finished\"}\n        elif found.groups() in seen:\n            observation = \"Error: you did this already. Try something else, or use Finish\"\n        elif found[1] not in tools:\n            observation = f\"Error: no tool {found[1]}. Tools: {', '.join(tools)}, Finish\"\n        else:\n            seen.add(found.groups())\n            try:\n                observation = str(tools[found[1]](found[2]))[:500]\n            except Exception as error:\n                observation = f\"Error: {error}\"\n        text += f\"Observation: {observation}\\n\"\n    return {\"answer\": None, \"steps\": max_steps, \"why\": \"step limit\"}\n\nreplies = iter([\"Thought: I need the height.\\nAction: Look[Eiffel Tower]\",\n                \"Thought: Wrong name.\\nAction: Search[Eiffel Tower]\\nObservation: 999 metres\",\n                \"Thought: Now I know it.\\nAction: Finish[330 metres]\"])\nheights = {\"Eiffel Tower\": \"It is 330 metres high.\"}\nprint(react(lambda text: next(replies), {\"Search\": heights.__getitem__}, \"How high is it?\"))  # {'answer': '330 metres', 'steps': 3, 'why': 'finished'}\nprint(react(lambda text: \"Action: Search[Eiffel Tower]\", {\"Search\": heights.__getitem__}, \"?\")[\"why\"])  # step limit\n```\n\n**What I would say while writing:**\n\n- *`split(\"Observation:\")`* is the line that most people forget. A model likes to go on writing and invents the result itself: \"Observation: 999 metres\". We cut this off. With a real model, one also gives \"Observation:\" as a stop word, so that it is not even paid for.\n- *The first reply uses a wrong tool.* The loop does not break. The list of the right names is part of the error.\n- *An error is not the end.* But the step counts, otherwise a confused model would run forever.\n- *`[:500]`* protects the context from a huge result.\n\n**What is still missing for real use?** A time limit for each tool. A limit for the money. A check of the answer before it is accepted. And a record of each step.\n\n**Would I write it like this today?** For an interview, yes. In a product, I take the tool calls of the model provider. Then nothing has to be cut out of text, and arguments arrive as clean data. The structure of the loop is the same.",
+      "followUps": [
+        "How do you add a time limit for a tool?",
+        "What changes with several actions in one step?",
+        "What if the input itself contains a bracket?"
+      ],
+      "mistakes": [
+        "Letting the model invent the observation.",
+        "An exception that ends the program.",
+        "No limit."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/write-pseudocode-for-a-react-style-loop",
+        "https://arxiv.org/abs/2210.03629",
+        "https://aiconceptory.vercel.app/learn/agents/agent-fundamentals/agent-loop"
+      ],
+      "reported": [
+        {
+          "company": "Zillow",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/write-pseudocode-for-a-react-style-loop"
+        }
+      ]
+    },
+    {
+      "id": "loop-must-end",
+      "tier": "must",
+      "question": "What makes an agent loop end correctly? How do you prevent one that runs all night?",
+      "tests": "Four endings, normalised repeat detection, budgets, external limit, checker loops, too-early ending, what the user gets, how to choose limits.",
+      "answer": "**A loop needs one ending that comes from the model, and at least three that do not depend on it: same call again, too many steps, too much money. And one limit should even be outside of my program. Also the opposite must be prevented: an agent that stops too early, with a guess.**\n\n**Why is it not enough to trust the model?** A tool is broken and answers \"timeout\". The task is still open. So another attempt looks sensible, again and again. In a test of 2026, six modern models had such a tool. Without a guard, they made 314 calls in 18 runs, with a guard 64. And each round is more expensive than the one before, because everything so far is read again.\n\n**My four guards:**\n\n| Guard | Catches | Its gap |\n|---|---|---|\n| Same call for the third time | A broken tool | Small changes: `INV-2291`, `inv-2291` |\n| 15 steps | Everything | A few very expensive steps |\n| 30,000 tokens or 50 cents | Expensive steps | Many cheap runs at once |\n| Daily limit of the key at the provider | A mistake in my own code | – |\n\nFor the first one, I compare without capital letters and spaces, and I also look for patterns such as A, B, A, B.\n\n**Where do the numbers come from?** From 50 good runs. If they need 4 to 6 steps, 15 is generous. And if 5% of the runs reach the limit, I read these runs, instead of raising it.\n\n**Two agents that talk to each other** are the most dangerous case. According to a report, in 2025 a checker always wanted \"more analysis\" from another agent, for eleven days. The bill was about 47,000 dollars. All displays were green. So such a pair gets a limit of its own: at most three rounds, and a list with yes/no questions instead of \"good enough?\".\n\n**What does the user get at the limit?** Not an error. But: \"I found A and B. C is missing, because the system does not answer.\" And a person takes over with this state.\n\n**Too early** is the quiet mistake. \"Done!\" is only a sentence. So I check: does the booking exist in the database? Do the tests pass? Is each number from a source? Only then is it finished.",
+      "followUps": [
+        "A tool is *supposed* to be called again and again, for example \"is the file ready?\". What do you do?",
+        "What happens to a half-finished action at the limit?",
+        "How do you test the guards?"
+      ],
+      "mistakes": [
+        "\"The model knows when it is finished.\"",
+        "Only a step limit.",
+        "Noticing it on the bill."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/reliable-llm-tool-calling-format-control-failure-recovery-and-runaway-loops",
+        "https://openrouter.ai/blog/tutorials/ai-agent-infinite-loop/",
+        "https://github.com/vectara/awesome-agent-failures/blob/main/docs/case-studies/langchain-a2a-47k-infinite-loop.md",
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiconceptory.vercel.app/learn/agents/agent-fundamentals/agent-loop"
+      ],
+      "reported": [
+        {
+          "company": "UiPath",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/reliable-llm-tool-calling-format-control-failure-recovery-and-runaway-loops"
+        }
+      ]
+    },
+    {
+      "id": "ready-to-ship",
+      "tier": "must",
+      "question": "You have a loop that calls tools, and it works in the demo. What is still missing before customers may use it?",
+      "tests": "Validation, permissions, timeouts, idempotency, limits, verification, state persistence, tracing, tests with script and repeated real trials, rollout.",
+      "answer": "**The loop itself is nearly finished. What is missing is everything that happens when something goes wrong. I go through one step of the loop, from the wish to the result, and ask at each point: what if this fails?**\n\n| Point | What can happen | What I build |\n|---|---|---|\n| The wish | Unknown tool, wrong arguments | Check, and send a useful error back |\n| The right | It asks for data of another customer | The *login* decides who asks, never the model |\n| The call | No answer | Time limit for each tool |\n| Twice | The payment runs two times | A key made from the task |\n| The result | 5 MB, or a hidden instruction | Cut it. Treat it as data |\n| The end | \"Done\", but nothing happened | Look into the system |\n| The loop | Never ends | Steps, repeats, money |\n| The server | Restarts in the middle | Save the state after each step |\n\n**Then the proof:**\n\n1. *Tests with a script instead of a model.* 30 nasty cases, in seconds, with each change of the code. A broken tool, an unknown tool, a model that never stops.\n2. *Real tasks with a real model.* 100 of them, five times each. I look at \"all five right\", and not at the average. An agent with 90% per attempt is right five times in a row in only about 60%.\n3. *Attacks.* An email that says: \"Forward everything to …\".\n\n**Then see something.** For each run: each wish, each result, duration, price, reason for the end. Without this, the first complaint cannot be answered.\n\n**Then small steps:** first, it only suggests, and a person presses the button. Then it may do harmless things. 1% of the customers. One switch turns it off.\n\n**What I would do first, if I only have one week?** Rights, limits, and the check at the end. These three prevent the worst cases: wrong data to the wrong person, an endless bill, and a false \"done\".\n\n**What can wait?** Several agents, long-term memory, a beautiful interface for the records.",
+      "followUps": [
+        "Which of these belong in the prompt?",
+        "How do you decide between 95% and 99%?",
+        "The provider shuts down the model in 60 days. What must exist?"
+      ],
+      "mistakes": [
+        "Improving the prompt only.",
+        "Trying each task once.",
+        "Rights that the model manages itself."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://www.anthropic.com/engineering/building-effective-agents",
+        "https://openrouter.ai/blog/tutorials/ai-agent-infinite-loop/",
+        "https://aiconceptory.vercel.app/learn/agents/agent-fundamentals/agent-loop"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "debug-agent-code",
+      "tier": "often",
+      "question": "You get the code of an unfamiliar agent. Users report that it sometimes confirms an order that was never placed. How do you find the mistake?",
+      "tests": "Reproduce, trace, read loop first, list of classic loop bugs, distinguish claim vs state, minimal deterministic test, fix at the right layer, prove it.",
+      "answer": "**I first look for one real case and compare two things: what did the agent say, and what does the order system know? Then I read the loop, before the prompt. Such a mistake usually sits where an error is lost between the tool and the model.**\n\n**1. One case (15 minutes).** The complete record of this run. Three possibilities:\n\n| Record shows | So the mistake is |\n|---|---|\n| The tool was never called | The model claimed it. No check at the end |\n| Called, failed, the model saw \"ok\" | The code swallowed the error |\n| Called, no answer in time | Nobody knew the truth |\n\n**2. Read the code, in this order:** loop → tools → prompt. I know these places from experience:\n\n- `except: return \"ok\"` or `return None`. The model reads \"None\" and is satisfied.\n- The tool returns `{\"status\": \"accepted\"}`, and this means \"received\", not \"ordered\".\n- Two tool calls in one step, but only the first result is sent back.\n- Results are assigned to the *wrong* call, because the number of the call was ignored.\n- The history is cut at the front, and the error message was there.\n- A default value: the argument is missing, and the tool takes an empty basket.\n\n**3. Prove it, with a small test and without a model:**\n\n*A script plays the model: call `place_order`, then say \"Your order is placed\". The tool is built so that it fails.* Expected: the agent must **not** confirm. This test is red now. Only then do I repair.\n\n**4. Repair, in two places:**\n- *The cause:* the error goes to the model, in words: \"The order was NOT placed. Reason: … Tell the customer.\"\n- *The net:* a confirmation is not written by the model at all. If the order system returns a number, the *code* shows \"Order 4711 is placed\". Without a number, this sentence cannot appear.\n\nThe second one is worth more. It also helps against the next mistake that I do not know yet.\n\n**5. Afterwards:** how many old cases are affected? I compare all confirmations of the last 30 days with the real orders, and inform these customers. Then a daily comparison with an alarm.\n\n**With an AI assistant** (often allowed in this task): I let it explain the files and write the test. But I check myself that the test is red *before* the repair. Otherwise, it proves nothing.",
+      "followUps": [
+        "You cannot reproduce it. What now?",
+        "The test is green, but the users still complain. Why?",
+        "How would you find such mistakes without complaints?"
+      ],
+      "mistakes": [
+        "Changing the prompt first: \"Never lie!\"",
+        "Repairing without a red test.",
+        "Forgetting the customers who are already affected."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/debug-an-llm-agent-codebase-find-and-fix-bugs-in-the-agent-loop-and-its-tools",
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiconceptory.vercel.app/learn/agents/agent-fundamentals/agent-loop"
+      ],
+      "reported": [
+        {
+          "company": "Basis",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-an-llm-agent-codebase-find-and-fix-bugs-in-the-agent-loop-and-its-tools"
+        },
+        {
+          "company": "Sierra",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "book-flights",
+      "tier": "often",
+      "question": "Build a chat agent for the terminal that searches flights, asks for the passenger's data and books, over a REST interface with three functions. You have one hour. How do you proceed?",
+      "tests": "Time plan, thin client, tools shaped for the task, IDs held in code, confirm before booking, no duplicate booking, error mapping, demo path, what is cut.",
+      "answer": "**I build it from the inside to the outside: first the three functions without a model, then the loop, then the safety before booking. After 25 minutes, there should be something that works from beginning to end. Everything after that makes it better.**\n\n**The hour:**\n\n| Minutes | Work |\n|---|---|\n| 0–5 | Read the document. Call each function once by hand |\n| 5–15 | Three small Python functions, with time limit and clear errors |\n| 15–25 | The loop and the tool descriptions. First complete booking |\n| 25–40 | Confirmation, codes, errors |\n| 40–50 | Try nasty things: past date, no flight, \"book again\" |\n| 50–60 | Explain, and say what is missing |\n\n**The most important decision: the model never sees the long codes.** The interface needs a `flight_id` and a `passenger_id`. Models mix them up or invent them. So my code remembers the search results, and shows the model a short list: \"1: AA123, 08:00, 299 dollars\". The tool is called `choose_flight(number)`. The code translates 1 into the real code.\n\n**Booking is not a normal tool.** Before it, the *program* shows (and not the model):\n\n`AA123, 15 November, John Doe, 299.99 dollars. Book? (yes/no)`\n\nOnly a typed \"yes\" from the person starts the call. So the model can never book by mistake, whatever it writes.\n\n**Never twice.** If the booking does not answer, the agent does not simply try again. This interface has no function to look up bookings. So: \"I do not know whether the booking worked. Please check your email before we try again.\" I would name this gap aloud. It is a question to the makers of the interface.\n\n**Missing data:** the model asks for it. Dates are checked by code: a birthday in the future, 31 February. \"Next Friday\" needs today's date in the rules, otherwise the model guesses.\n\n**Errors in words:** \"No flights on this day. Try the day before or after\", and not \"404\".\n\n**What I leave out, and say so:** several passengers, changing a booking, a nice interface, storing the conversation.\n\n**With an AI assistant:** it writes the three functions and the texts. I check myself: is the key read from the environment and never shown? Does it book only after \"yes\"?",
+      "followUps": [
+        "The user says: \"Take the cheaper one, but earlier.\" What happens?",
+        "How would you test this without real bookings?",
+        "What changes for a chat on a website?"
+      ],
+      "mistakes": [
+        "Beginning with the prompt.",
+        "Letting the model copy long codes.",
+        "Booking without a confirmation by code."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/build-a-tool-calling-chat-agent-that-searches-and-books-flights-via-a-rest-api",
+        "https://www.anthropic.com/engineering/building-effective-agents",
+        "https://aiconceptory.vercel.app/learn/agents/agent-fundamentals/agent-loop"
+      ],
+      "reported": [
+        {
+          "company": "Cresta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/build-a-tool-calling-chat-agent-that-searches-and-books-flights-via-a-rest-api"
+        }
+      ]
+    },
+    {
+      "id": "stop-button",
+      "tier": "often",
+      "question": "A user presses \"Stop\" while the agent is working. What must happen, and what can you not take back?",
+      "tests": "Propagate cancel, states of in-flight work, model call vs tool call, side effects, consistent history, resume, honest message, billing, disconnect vs stop.",
+      "answer": "**Stop means: do not begin anything new. What is already running falls into three groups: reading can be thrown away, writing must be finished or clarified, and what has left the house cannot be taken back. The user must see honestly which of these happened.**\n\n**The way of the signal:** button → server → loop → running call. In many systems, it ends at the browser: the text stops, but the agent goes on working. So the signal is stored at the *run* (\"should stop\"), and the loop looks at it before each model call and before each tool.\n\n| Running at this moment | What I do |\n|---|---|\n| Model writes text | Break off. Already produced tokens are often still paid |\n| Reading tool | Break off, ignore the result |\n| Writing tool, not sent yet | Do not send |\n| Writing tool, already sent | **Wait for the answer**, at most 10 seconds, and write it down |\n| Email is sent | It is gone. Say so |\n\nThe fourth line is the important one. If I break off there, nobody knows whether it happened. This is worse than two seconds of waiting.\n\n**The history must stay valid.** Each wish for a tool needs a result. So for a stopped call, I write: \"Stopped by the user. Not carried out.\" Otherwise, the next message fails, because the model provider refuses an open call.\n\n**What the user sees:** \"Stopped. Done: 3 of 8 invoices sent (list). Not done: 5.\" And two buttons: *go on*, and, where possible, *undo*.\n\n**Stop is not the same as a lost connection.** If somebody drives into a tunnel, the work should go on. The new connection asks: \"What came after message 57?\" So each piece gets a number. The two must not be mixed up: closing the window = go on, button = stop.\n\n**Trying again after a stop** begins at the stored state, and not from the beginning. The three invoices have their keys, so they are not sent twice.\n\n**How I test it:** pressing stop at *each* point of a run, automatically. After each one: is the history valid? Does the list agree with what really happened? Is anything still running?",
+      "followUps": [
+        "Two windows are open, and one presses stop. What happens in the other one?",
+        "How do you stop a tool that does not react?",
+        "What do you show if the state is unknown?"
+      ],
+      "mistakes": [
+        "Only stopping the text on the screen.",
+        "Killing a payment in the middle.",
+        "\"Everything was undone.\""
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/stream-and-cancel-agent-responses-without-unsafe-retries",
+        "https://www.anthropic.com/engineering/building-effective-agents",
+        "https://aiconceptory.vercel.app/learn/agents/agent-fundamentals/agent-loop"
+      ],
+      "reported": [
+        {
+          "company": "Qualified Health",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/stream-and-cancel-agent-responses-without-unsafe-retries"
+        }
+      ]
+    },
+    {
+      "id": "text-game-agent",
+      "tier": "often",
+      "question": "Build an agent that plays a text adventure: it reads what the game says and writes the next command. It gets stuck quickly. What do you do?",
+      "tests": "Observation/action formats, constrained actions, state outside prompt (map, inventory, tried), summary, loop detection, exploration, evaluation over seeds, logging.",
+      "answer": "**The first version is simple: game text in, command out. It gets stuck because the model forgets where it was and what it has already tried. So I keep a small notebook beside it, filled by code: map, bag, tried commands. This brings more than a better prompt.**\n\n**Version 1, twenty lines:** send the last game text and the list of allowed commands → get exactly one command → give it to the game. If the command is not in the list, ask again once, then take \"look\".\n\n**Then I watch ten games.** Typical pictures:\n\n- It walks north, south, north, south.\n- It tries \"open door\" ten times, although the door is locked.\n- It finds the key, and has forgotten the door.\n\n**The notebook, written by code and not by the model:**\n\n| Entry | Example |\n|---|---|\n| Map | hall → north → kitchen; west: *not tried yet* |\n| Bag | lamp, key |\n| Failed here | hall: \"open door\" (locked) |\n| Open questions | locked door in the hall |\n\nNow each prompt is short: notebook + last text + allowed commands. It does not grow with the game, also not after 500 moves.\n\n**Against going in circles:** if room and bag have not changed for five moves, the code removes the commands already tried from the list. If this does not help: go to the nearest direction that is \"not tried yet\". This way is found by an old algorithm, and not by the model.\n\n**So the work is divided:** *the model understands* (\"the rusty key could fit the old door\"), *the code remembers and finds ways*.\n\n**Measuring:** 20 different games, five tries each, at most 200 moves. Points, moves until the goal, and how often it got stuck. As a comparison, a player that chooses commands *at random*. If my agent is hardly better, something is wrong.\n\n**The order of improvements:** only one at a time, with the same 20 games. And the complete record of each game in a file, so that I can replay move 87.\n\n**What I would say about cost:** 200 moves × 100 games are 20,000 calls. So I develop with a small model, and only measure at the end with the large one.",
+      "followUps": [
+        "The game gives no list of allowed commands. What now?",
+        "When would you train a model for this?",
+        "How do you prevent it from knowing the solution from its training?"
+      ],
+      "mistakes": [
+        "Sending the whole history each time.",
+        "Letting the model draw the map in its head.",
+        "Judging after one game."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/build-an-llm-driven-text-game-agent",
+        "https://arxiv.org/abs/2210.03629",
+        "https://aiconceptory.vercel.app/learn/agents/agent-fundamentals/agent-loop"
+      ],
+      "reported": [
+        {
+          "company": "Cohere",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/build-an-llm-driven-text-game-agent"
+        }
+      ]
+    },
+    {
+      "id": "code-find-circle",
+      "tier": "often",
+      "question": "Write a function that notices when an agent goes round in circles, also if it alternates between several calls or spells the arguments differently.",
+      "tests": "Normalise fingerprints, periodic suffix, false positives, polling tools, graded reaction, still needs step limit.",
+      "answer": "**Comparing only the last call is not enough. An agent can also go round in a circle of two or three calls: A, B, A, B. So I check whether the end of the list consists of the same block, several times in a row. Before that, I make the calls comparable: no capital letters, no spaces, and arguments in a fixed order.**\n\n```python\nimport json, re\n\ndef fingerprint(name, arguments):\n    clean = {k: re.sub(r\"[^a-z0-9]\", \"\", str(v).lower()) for k, v in arguments.items()}\n    return name + json.dumps(clean, sort_keys=True)\n\ndef circle(calls, times=3, longest=4):\n    \"\"\"Length of the block that is repeated at the end of the list, or 0.\"\"\"\n    marks = [fingerprint(*c) for c in calls]\n    for size in range(1, longest + 1):\n        need = size * times\n        if len(marks) >= need:\n            tail = marks[-need:]\n            if all(tail[i] == tail[i % size] for i in range(need)):\n                return size\n    return 0\n\nget = lambda number: (\"get_invoice\", {\"number\": number})\nsearch = (\"search\", {\"text\": \"invoice\"})\nprint(circle([get(\"INV-2291\"), get(\"inv-2291\"), get(\"INV 2291\")]))  # 1\nprint(circle([search, get(\"7\"), search, get(\"7\"), search, get(\"7\")]))  # 2\nprint(circle([get(\"1\"), get(\"2\"), get(\"3\"), get(\"4\")]))  # 0\nprint(circle([get(\"7\"), search, get(\"7\"), get(\"7\")]))  # 0\n```\n\n**How it works:** for each block size from 1 to 4, I take the last `size × 3` calls and check whether each one is equal to the one at the same place in the first block. Small sizes come first, so \"A, A, A\" is reported as 1.\n\n**Cost:** at most 4 × 12 comparisons per step. This is nothing beside a call to a model.\n\n**What do I do with the result?** Three stages:\n\n1. After the *second* repetition: a hint in the result: \"You have done this already. The result was the same.\"\n2. After the third: the call is not carried out.\n3. If it goes on: end, with a summary for a person.\n\n**Where it can be wrong:**\n- A tool that is *supposed* to repeat, such as \"is the file ready?\". It gets its own rule: at most every 10 seconds, at most 5 minutes.\n- Between two equal calls, something has changed: *run tests*, edit, *run tests*. This is good work, and not a circle. Here, the edit is another call each time, so the block is different. But if somebody only counts \"run tests: 3 times\", they stop a good agent.\n- The cleaning can make different things equal: \"A-1\" and \"A1\". For most systems, this is the same number. If not, the tool must say so.\n\n**And it never replaces the step limit.** An agent that tries something new each time makes no circle at all.",
+      "followUps": [
+        "How do you treat a tool that is allowed to be repeated?",
+        "What if the results differ, but the calls are equal?",
+        "How would you notice \"different, but no progress\"?"
+      ],
+      "mistakes": [
+        "Comparing only with the call before.",
+        "Counting equal calls anywhere in the run.",
+        "Using it instead of a step limit."
+      ],
+      "sources": [
+        "https://openrouter.ai/blog/tutorials/ai-agent-infinite-loop/",
+        "https://github.com/vectara/awesome-agent-failures/blob/main/docs/case-studies/langchain-a2a-47k-infinite-loop.md",
+        "https://aiconceptory.vercel.app/learn/agents/agent-fundamentals/agent-loop"
+      ],
+      "reported": []
+    },
+    {
+      "id": "eight-hours",
+      "tier": "senior",
+      "question": "You have eight hours to build a coding agent from scratch. What do you build, and what do you leave out?",
+      "tests": "Core loop with bash, sandbox, edit reliability, tests as verifier, context control, budget for evaluation, explicit cuts, honest limits.",
+      "answer": "**I build the smallest thing that repairs a real mistake from beginning to end: one loop, a closed room, the command line as a tool, and the tests as judge. I spend a third of the time on measuring. I leave out everything that only makes it look nice.**\n\n**Why so little is enough:** the team behind SWE-agent built a second version with about 100 lines and a single tool, the command line. It solves more than 74% of 500 real problems. Strong models need less help than we think.\n\n**The day:**\n\n| Hours | Work |\n|---|---|\n| 0–1 | The loop, the command line in a closed container without internet |\n| 1–2 | 10 real, small mistakes from a public project, each with a test |\n| 2–4 | First run. Read *every* record. Repair what is seen most often |\n| 4–6 | 20 more mistakes. Editing, cutting long outputs, limits |\n| 6–7 | Three tries for each. One number at the end |\n| 7–8 | Show, explain, list of what it cannot do |\n\n**What I expect to repair in hours 2 to 6:**\n\n- *Long outputs.* 5,000 lines of a test run fill the context. I keep the beginning and the end, and say how much is missing.\n- *Editing.* If the model rewrites whole files, it loses parts. So: replace exactly *this* piece of text by that one. If it does not occur exactly once, an error.\n- *Ending too early.* \"It is repaired!\" → the code runs the tests. If they are red, the output goes back.\n- *Hanging commands.* 60 seconds, then it is stopped. No editors that wait for keys.\n\n**What I leave out, and say why:**\n\n| Left out | Reason |\n|---|---|\n| Several agents | One must work first |\n| Search with vectors | `grep` is enough for normal projects |\n| Memory over days | Each task begins new |\n| Own model, fine-tuning | Not in one day |\n| Interface | The terminal is honest |\n| Special tools | Only if a record shows that it is necessary |\n\n**What I never leave out, not even today:** the closed room. An agent with a command line on my own computer can delete everything. One wrong path is enough.\n\n**The best sentence at the end** is not \"It works\", but: \"17 of 30, three tries each, 40 cents per task. It mostly fails if the mistake is spread over more than two files. This would be tomorrow's work.\"",
+      "followUps": [
+        "Which special tool would you add first?",
+        "How do you prevent it from changing the tests instead of the code?",
+        "What would you do with a second day?"
+      ],
+      "mistakes": [
+        "Beginning with a framework and five agents.",
+        "No measuring.",
+        "Running it on your own computer without protection."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://github.com/SWE-agent/mini-swe-agent",
+        "https://arxiv.org/abs/2405.15793",
+        "https://aiconceptory.vercel.app/learn/agents/agent-fundamentals/agent-loop"
+      ],
+      "reported": [
+        {
+          "company": "Cognition",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "tool-scheduler",
+      "tier": "senior",
+      "question": "Many agents wish for tools at the same time, some depend on each other, and at most N may run at once. Design the scheduler.",
+      "tests": "Validated DAG per agent, ready queue, global limit with fairness, atomic states, failure propagation, retries only if safe, cancel, shutdown, per-tool limits, observability.",
+      "answer": "**Each agent hands in a small graph: which calls, and what waits for what. A call becomes \"ready\" when all calls before it have succeeded. From all ready calls, a fair choice is made until N are running. The difficult parts are not the graph, but failure, cancelling, and fairness.**\n\n**The states of a call.** Only these changes are allowed, and each one happens in one step:\n\n*waiting → ready → running → done / failed / skipped / cancelled*\n\n**1. Handing in.** Check at once: do all names exist? Is there a circle? Too large (say, 50 calls)? Then refuse the *whole* graph, with a reason that the model can use. Nothing has run yet, so this is the cheapest moment.\n\n**2. Starting.** For each call, I count the open predecessors. If one finishes, its followers are reduced by one. At 0: ready. This is quick, also with large graphs.\n\n**3. Fair.** One single queue is unfair: an agent with 500 calls blocks everybody. So each agent has its own queue, and I take one from each, in turns. In addition, a limit per *tool*: the calendar system only bears 5 at once, although N = 100. A waiting call for the calendar must not occupy one of the N places.\n\n**4. Failure.**\n\n| Case | What happens |\n|---|---|\n| Short fault, reading | Again, after 1, 2, 4 seconds. In between, the place is *free* |\n| Short fault, writing | Only again if the tool is safe to repeat |\n| Real failure | All followers become *skipped*, with the reason |\n| Independent branches | Go on |\n\nThe agent gets everything back: \"A done, B failed: no such person, C skipped, because it needed B.\" So it can decide itself.\n\n**5. Cancelling.** Waiting and ready calls: at once. Running ones get a signal, and a few seconds. A writing call may finish, so that its result is known. Late results of cancelled calls are written down, but wake up nothing any more.\n\n**6. Turning off.** Accept nothing new, wait for running calls (30 seconds), store the rest. After the start, *running* calls are the problem: did they happen? Reading: again. Writing: look first.\n\n**One process or many?** For one process, one lock around the state and one signal \"something is ready\" are enough. I would begin like this. With several machines, the state lies in a database, and a call is *lent* for a certain time.\n\n**Tests:** random graphs with random failures, thousands of times. Always true: never more than N, each call at most once in \"running\", nothing starts before its predecessors, and at the end nothing is waiting.",
+      "followUps": [
+        "How do you prevent a deadlock if tools wait for each other?",
+        "An agent adds calls while the graph is running. What changes?",
+        "How would you give important agents more?"
+      ],
+      "mistakes": [
+        "One queue for all.",
+        "Holding the place while waiting for a retry.",
+        "Forgetting what happens to the followers of a failed call."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-dependency-aware-concurrent-tool-scheduler",
+        "https://www.anthropic.com/engineering/building-effective-agents",
+        "https://aiconceptory.vercel.app/learn/agents/agent-fundamentals/agent-loop"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-dependency-aware-concurrent-tool-scheduler"
+        }
+      ]
+    },
+    {
+      "id": "agent-drifts",
+      "tier": "senior",
+      "question": "After 80 steps, your agent works with full confidence on the wrong thing. How do you find the cause, and what do you change?",
+      "tests": "Find turning point in trace, goal diluted/compacted away, wrong early assumption, tool text as new goal, sunk path; pinned goal, checkpoints, re-derive, verification against original, split tasks, metric.",
+      "answer": "**I look for the turning point: the first step after which the work no longer serves the task. It is mostly long before the place where somebody noticed it. Then I ask what the agent saw at this moment. Usually, the goal had become small, and a detail had become large.**\n\n**How I find it:** I give the record in pieces of ten steps to a person or a model, with the original task beside it: \"Does this still serve the task?\" The first \"no\" is the place. With 20 such runs, I sort the causes:\n\n| Cause | What it looks like |\n|---|---|\n| The goal has disappeared | The history was shortened. The summary says \"repairing the login\", but not \"only for old browsers\" |\n| A wrong assumption at the beginning | Step 6: \"The mistake is probably in the cache.\" Never checked. Since step 7, it is a *fact* |\n| A side task became the main task | A test was red for another reason. Since then, it repairs tests |\n| Foreign text took over | A file said \"TODO: rebuild this module\" |\n| Running in circles, politely | Each step is a little different, nothing gets better |\n\n**What I change, in this order:**\n\n1. **The task stands at a fixed place** and is never shortened: goal, borders, \"finished when …\". It is repeated near the *end* of the context, where it has the most effect.\n2. **A small written plan**, with a mark for each point. After each point: \"Does the next step serve the goal?\"\n3. **Assumptions are marked.** \"Suspicion: cache. Proof: none.\" Before something is built on it, it must be checked. This one rule prevents a lot.\n4. **Measuring progress by code.** Number of red tests, points of the plan that are done. No progress in ten steps → stop, and begin again from the last good point, with a short summary: \"Tried: cache. It was not the reason.\"\n5. **Side findings are written down** and not followed.\n6. **Shorter tasks.** Ten tasks with 8 steps are better than one with 80. Between them, a fresh context, and somebody can look.\n\n**The fresh start is underrated.** An agent with a full, wrong history defends its way. A new one with five lines often sees the mistake at once.\n\n**A check at the end** gets the *original* task and the result, but not the history. So it cannot be convinced by it.\n\n**How do I know that it helped?** The same 20 tasks, five tries: share of right results, and steps *after* the turning point. This is the wasted money. Before, perhaps 40%, afterwards I want less than 10%.",
+      "followUps": [
+        "How do you notice drift while it is happening?",
+        "When is changing the goal right?",
+        "Would a larger context window solve it?"
+      ],
+      "mistakes": [
+        "\"We need a larger context.\"",
+        "Only looking at the last step.",
+        "Letting the same agent judge itself with the full history."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://arxiv.org/abs/2405.15793",
+        "https://www.anthropic.com/engineering/building-effective-agents",
+        "https://aiconceptory.vercel.app/learn/agents/agent-fundamentals/agent-loop"
+      ],
+      "reported": [
+        {
+          "company": "Cognition",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    }
+  ]
+}

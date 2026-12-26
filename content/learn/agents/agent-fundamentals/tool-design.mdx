@@ -3,10 +3,234 @@ title: "Tool design"
 description: "Design tools that agents use correctly."
 id: "15-tool-design"
 number: "15.4"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 12
+minutes: 28
 difficulty: intermediate
 topics: ["Names and descriptions","Schemas and argument design","Useful error messages","Idempotency"]
 ---
+
+The company Vercel has an agent that answers questions about its business numbers. Over months, it gets 17 special tools: search the catalogue, check the syntax, find connections between tables, make a plan …
+
+Then the team deletes nearly all of them. Two tools remain: run a command, and run a database query.
+
+On their five test questions, the agent becomes 3.5 times quicker, needs 37% fewer tokens, and solves five instead of four. Only five questions, so be careful with the numbers. But GitHub reports the same direction for Copilot: 13 tools instead of 40, and the success rate rises by 2 to 5 percentage points.
+
+Is the lesson "fewer tools are always better"? Not quite. Vercel says itself that it only worked because their files were well written, with clear names. The lesson is: **a tool is something that the model has to *understand*.** Each tool is a question in its head.
+
+Anthropic and Cognition ask how many tools are too many, and what a good one looks like. OpenAI asks what you do if a tool does not answer. Mercor lets you repair a refund that is paid twice. By the end of this lesson you will be able to:
+
+- write names and descriptions that a model understands,
+- cut tools in the right size,
+- turn error messages into directions,
+- build actions that may safely be repeated.
+
+*In [lesson 11.3](/learn/llms/prompting-context/structured-outputs-tools), you saw how a tool call works. Here, we ask what makes a tool good.*
+
+## Names and descriptions
+
+Imagine your first day in a new job. Somebody gives you a list of buttons:
+
+- `proc(a, b)`: Processes the request.
+- `get(x)`: Gets data.
+
+You would ask a colleague. The model has no colleague. It has only this list. An engineer from Anthropic sees it all the time: beautiful prompts, and tools whose arguments are called *A* and *B*.
+
+<VideoEmbed id="LP5OCa20Zpg" title="Tools with arguments called A and B" credit="Anthropic" start={367} end={432} />
+
+So a good description answers four questions:
+
+| Question | Bad | Good |
+|---|---|---|
+| What does it do? | "Loan service" | "Lends a free instrument to a person of the music school" |
+| When should I use it? | – | "For new loans. To extend one, use extend_loan" |
+| What do I give it? | `kind: string` | "'violin', 'cello', 'flute' or 'guitar'" |
+| What do I get, what not? | – | "Returns the number of the instrument. Does not send an email" |
+
+**One example in the description is worth more than three sentences.** In a test at Anthropic, examples raised the share of correct calls with complicated arguments from 72% to 90%.
+
+**Use names that divide the world clearly.** `search` is too little if there are three systems. `wiki_search`, `tickets_search` and `orders_search` are clear. If you hesitate between two tools for a second, then the model hesitates, too.
+
+**Say it in the tool, not in the big prompt.** The rule "at most 50 dollars" belongs to the refund tool. There, the model reads it at the right moment. And the code of the tool checks it anyway.
+
+### If there are too many
+
+Descriptions cost space in *each* round. Fifty tools can be 10,000 tokens and more, before the user has said a word. And similar tools are mixed up.
+
+<Mermaid chart={`flowchart TD
+  A{"How many tools?"} -->|"up to about 15"| B["Give all of them"]
+  A -->|"more"| C{"Are some always used together?"}
+  C -->|"yes"| D["Make one tool out of them"]
+  C -->|"no"| E["Load only what fits: search for tools"]`} />
+
+"Search for tools" means: the agent first sees one tool only, the search. It finds three suitable ones, and only these are loaded. At Anthropic, this reduced the tokens for a large collection by 85%, and a model solved 88% instead of 80% of the test tasks.
+
+## Schemas and argument design
+
+### Cut tools like tasks, not like databases
+
+The most frequent mistake: every function of the old system becomes a tool. This is convenient for you, and terrible for the model.
+
+A music school lends instruments. "Anna Berg would like to borrow a violin." We gave the same small model three versions of the tools, and six such wishes:
+
+| Tools | Correct | Tokens |
+|---|---|---|
+| Four small ones (`list_people`, `list_instruments`, `get_status`, `create_loan`) with errors such as "400" | **0 of 6** | 804 |
+| The same four, with clear names, descriptions and errors | **5 of 6** | 3,917 |
+| One: `lend_instrument(person, kind)` | **6 of 6** | 581 |
+
+Look at the first two rows. The model is the same, and the tools *can* do exactly the same. Only the texts are different. This is how much names and descriptions are worth.
+
+Why did the first version fail? The model did not look up the number of Anna Berg. It *invented* one, such as `P-1234`, got "400", and gave up. In the second version, the error says: *"Call show_people first, and use a person_id such as 'P-7731'."* It did.
+
+The third row is right each time, with a seventh of the tokens. Here, the *code* searches for the person, finds a free violin, and makes the loan. All three are simple database work. **Each step that your code does is a step that the model cannot get wrong.**
+
+And what happened in the one failure of the second row? The agent wrote: *"Ali Kaya successfully borrowed the guitar."* Nothing had been lent. Remember this sentence. We come back to it.
+
+Six wishes and one small model are a small test, and a large model does better with four tools. But the direction is the same everywhere.
+
+A useful test: *Would you give this task to a new colleague in one sentence?* "Lend Anna a violin" is one task. "Create an entry in table 7" is not.
+
+But do not go too far. One tool `do_everything(action, options)` is again fifteen tools in disguise.
+
+### Make wrong calls impossible
+
+| Instead of | Better | Why |
+|---|---|---|
+| `kind: string` | One of four fixed words | It cannot invent a fifth |
+| `date: string` | "YYYY-MM-DD, for example 2026-12-31" | Not "tomorrow", not "31.12." |
+| `id: "f3a9-…"` | A name, or a short number | Long codes are copied wrongly or invented |
+| `amount: number` | `amount_in_dollars` | Cents or dollars? |
+| 12 arguments, 9 optional | Three | Nobody knows when to use the others |
+| `user_id` as an argument | Take it from the login | Otherwise, somebody asks for the data of another person |
+
+The last row is about security. Everything that the model writes can be wrong, or can come from an attacker. **Who is asking never comes from the model.**
+
+### What comes back
+
+The result is a part of the next prompt. So it should be short, and in words.
+
+- **Search instead of list.** A list of 500 people fills the context. `search_people("Berg")` returns two.
+- **Only what is needed for the next step.** Name and status, and not the internal codes of 30 fields.
+- **Cut with a hint:** "20 of 340 results. Search for something more exact."
+
+How strong the effect is was measured with SWE-agent, the agent from the last lesson. If it saw 100 lines of a file at a time, it solved 18% of the problems. With the *whole* file, only 12.7%. More was worse.
+
+## Useful error messages
+
+An error message for people says what is broken. An error message for a model says **what to do next**.
+
+| Message | What the model does |
+|---|---|
+| `400 Bad Request` | Tries the same thing again, or gives up |
+| `unhashable type: 'list'` | Guesses |
+| `There is no person "Ana Berg". Did you mean "Anna Berg"?` | Corrects itself |
+| `No violin is free. The next one comes back on 3 January. Tell the user.` | Does the right thing |
+
+Three parts: **what is wrong, what would be right, and what now?** The last part is often forgotten. Some errors can be repaired by the model. Others cannot, and then you must say so: "Do not try again." Otherwise, you know from the last lesson what happens.
+
+A tool can even *prevent* a mistake. SWE-agent had a problem with editing files: the model destroyed them with wrong lines. So the edit tool checks the new version first. If it is broken, nothing is changed, and the model gets the reason:
+
+<VideoEmbed id="RJ6NN8Y-xok" title="The tool refuses a broken edit" credit="Ofir Press" start={521} end={586} />
+
+This single idea was worth 3 percentage points, from 15% to 18%.
+
+**Where do good messages come from?** From reading. At eBay, a team observed for six months how an agent used its tools. Again and again, it forgot to limit a query to a time span, in 75% of the cases. The team wrote the wrong example into the description, together with the right one. After that, it was 5%. The share of successful calls rose from 60% to 85%.
+
+So the most important tool of a tool builder is a list of failed calls.
+
+## Idempotency
+
+A difficult word for a simple question: **what happens if I press the button twice?**
+
+A light switch that says "on": nothing happens the second time. A button "one coffee": two coffees. The first one is **idempotent**. The second one is not.
+
+<VideoEmbed id="XAccGbtl3Z8" title="Charged twice for one purchase" credit="Alex Hyett" start={28} end={91} />
+
+For normal programs, this is important. For agents, it is *more* important, because agents try again. It is their strength.
+
+Now the difficult case. The agent orders a loan. For 30 seconds, nothing comes back: *timeout*. There are two possible worlds. In one, the order never arrived. In the other one, everything worked, and only the *answer* got lost. From the outside, both look exactly the same.
+
+<LostAnswer />
+
+Two ways are right in both worlds:
+
+**A key.** The agent, or better the code around it, gives the order a number *before the first attempt*. The server remembers the numbers. If the same one comes again, it returns the old result and does nothing.
+
+**A look.** A second tool shows what really exists. Only then does the agent decide.
+
+### What agents really do
+
+We tried this with our small model, too, with a tool that loses its first answer. The numbers are from three wishes for each case:
+
+- Without a special rule, it gave up. It said "failed", also when the violin *had* been lent.
+- With the rule "If a tool fails, call it again", it lent **two violins** in three of three cases. It reported *one*, happily. Again: the sentence of the agent is not the truth. The database is.
+
+A study from December 2026 examined this with modern models, in 6,840 runs. Three results are worth remembering:
+
+- With a tool that shows *the record itself*, there were hardly any doubles: 0 to 7%.
+- With a tool that shows only a *number* ("3 loans today"), it became much worse for all models.
+- A voluntary key helped little. Three of five models mostly added it only at the *second* attempt. You saw above what this brings.
+
+**So do not leave it to the model.** Let your code make the key, from things that belong to the *task*: person, instrument, day. And build the repetition into the tool:
+
+```python
+def lend_instrument(person: str, kind: str):
+    """Lends a free instrument to a person. Safe to call again."""
+    key = f"{person}/{kind}/{today()}"          # made by code, from the task
+    for attempt in range(3):
+        try:
+            return server.lend(person, kind, key=key, timeout=10)
+        except Timeout:
+            wait(2 ** attempt)                  # 1, 2, 4 seconds
+    return ("It is not known whether the loan was made. "
+            f"Call show_loans('{person}') before you say anything.")
+```
+
+The model does not even notice a short problem. And only if all attempts fail does it learn the truth: *not known*. This is different from "failed".
+
+| Action | Twice is … | What you do |
+|---|---|---|
+| Read, search | Harmless | Nothing |
+| Set an address | Harmless | Nothing |
+| "Add 10 to the stock" | Wrong | Better: "set the stock to 47" |
+| Pay, order, send an email | Expensive | Key, look, limit |
+| Delete | Mostly harmless, but final | Ask a person |
+
+## A list for your next tool
+
+1. Could a new colleague use it with this description alone?
+2. Is it a *task*, or a line in a database?
+3. Can a wrong value be written at all?
+4. Is the result short, and in words?
+5. Does each error say what to do now?
+6. What happens if it is called twice?
+7. Who checks whether this person may do it? (Not the model.)
+
+And then: try it out. Twenty real tasks, read the failed calls, change *one* thing, and try again. Good tools are not thought out. They are observed.
+
+## Notebook
+
+The notebook contains the music school. Choose a runtime with a GPU (it is free), then it takes about 10 minutes. You will see:
+
+- four small tools against one that fits the task,
+- a model that reports a success which never happened,
+- what a lost answer does, with and without a key,
+- how many tokens a long result costs.
+
+<OpenInColab notebook="notebooks/agent-fundamentals/tool-design.ipynb" />
+
+### Common mistakes
+
+- **One tool for each old interface.** Build tools for tasks.
+- **"Error 400."** Say what is wrong, what is right, and what now.
+- **Long codes as arguments.** They will be invented.
+- **Believing the sentence of the agent.** "Successfully borrowed" is only text. Look into the database.
+- **"Try again" as a general rule.** Only for actions that may happen twice.
+- **The key at the second attempt.** It must be there from the first one.
+- **Writing descriptions once.** Read the failed calls each week.
+
+## Interview questions
+
+<InterviewQA lesson="15-tool-design" />

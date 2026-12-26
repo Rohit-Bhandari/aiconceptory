@@ -263,8 +263,8 @@ export const curriculum: Tab[] = [
       mod(15, 'agent-fundamentals', 'Agent fundamentals', true, 'intermediate', [
         ['workflows-vs-agents', 'Workflows vs agents', 'h', 'Decide whether a problem needs an agent or a fixed workflow.', ['What makes something an agent', 'Workflows vs agents', 'When not to build an agent', 'Simple cost-benefit test'], 26],
         ['workflow-patterns', 'Workflow patterns', '', 'Use the five core workflow patterns for LLM applications.', ['Prompt chaining and routing', 'Parallelisation', 'Orchestrator-workers', 'Evaluator-optimiser'], 28],
-        ['agent-loop', 'The agent loop in 100 lines', 'l', 'Build a working ReAct-style agent in about 100 lines.', ['Reason, act, observe', 'Calling tools in a loop', 'Stopping conditions', 'Lab: a 100-line agent']],
-        ['tool-design', 'Tool design', 'h', 'Design tools that agents use correctly.', ['Names and descriptions', 'Schemas and argument design', 'Useful error messages', 'Idempotency']],
+        ['agent-loop', 'The agent loop in 100 lines', 'l', 'Build a working ReAct-style agent in about 100 lines.', ['Reason, act, observe', 'Calling tools in a loop', 'Stopping conditions', 'Lab: a 100-line agent'], 30],
+        ['tool-design', 'Tool design', 'h', 'Design tools that agents use correctly.', ['Names and descriptions', 'Schemas and argument design', 'Useful error messages', 'Idempotency'], 28],
         ['planning-reflection', 'Planning, reflection, self-correction', '', 'Add planning and self-checking to an agent.', ['Plan then execute', 'Reflection and critique', 'Self-correction from errors', 'When planning hurts']],
         ['memory-state', 'Memory and state', 'h', 'Give an agent short-term and long-term memory.', ['Context as short-term memory', 'Vector, episodic and semantic memory', 'Summarisation', 'State management']],
       ]),

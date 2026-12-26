@@ -3,10 +3,284 @@ title: "The agent loop in 100 lines"
 description: "Build a working ReAct-style agent in about 100 lines."
 id: "15-agent-loop"
 number: "15.3"
-status: planned
+status: published
 hot: false
 lab: true
-minutes: 20
+minutes: 30
 difficulty: intermediate
 topics: ["Reason, act, observe","Calling tools in a loop","Stopping conditions","Lab: a 100-line agent"]
 ---
+
+In 2024, researchers from Princeton build SWE-agent, one of the first agents that repairs real software. It has its own editor, its own search, and many clever parts.
+
+A year later, the same people ask: *What if our agent were 100 times simpler?* They write a new one. The agent itself is about **100 lines of Python**. It has a single tool, the command line.
+
+It solves more than 74% of 500 real software problems. Meta, NVIDIA and IBM use it today.
+
+So an agent is no secret. It is a short loop. The interesting question is what you put around it, so that it does not run forever, does not guess, and does not break anything.
+
+In this lab, you build such an agent yourself, line by line, without a framework. Zillow asks for exactly this loop in an interview, AMD wants it explained, and Basis hands you a broken one to repair. By the end of this lesson you will be able to:
+
+- explain reason, act and observe with an example,
+- write the loop from memory,
+- name four ways in which a loop must be able to end,
+- test an agent without paying for a model.
+
+## Reason, act, observe
+
+A class is planning a trip. The facts are in four small files. Somebody asks: *"What does the museum cost for all children of the class together?"*
+
+A model cannot know this. An agent finds out. This is a real run from our lab:
+
+| Reason: what is missing? | Act | Observe |
+|---|---|---|
+| Which files are there? | list files | bus, museum, class, notes |
+| What does the entry cost? | read museum.txt | 9 dollars per child |
+| How many children? | read class.txt | 24 children |
+| Now calculate | 9 * 24 | 216 |
+| I know enough | *no tool* | *answer* |
+
+Three words, again and again: **reason, act, observe.** The pattern is called **ReAct**, from *reasoning* and *acting*. It comes from a paper of 2022.
+
+The idea was new then. Models could think aloud, or they could use tools. Here, they do both in turns. Each observation corrects the next thought. On two tests with many steps, this beat specially trained systems by 34 and 10 percentage points.
+
+<VideoEmbed id="vFdIrZyKEwQ" title="Do I need an umbrella in London?" credit="Akshay Pachaar" start={114} end={158} />
+
+**Do you still have to ask the model for its thoughts?** In 2022, yes. "Thought:" was a line in the prompt. Modern models think on their own before they act. But the loop is the same.
+
+## Calling tools in a loop
+
+Now comes the point that most people get wrong at the beginning:
+
+> **The model never runs anything. It only writes a wish. Your program decides.**
+
+<Mermaid chart={`flowchart TD
+  A["Send everything so far, and the list of tools"] --> M["Model answers"]
+  M --> Q{"A wish for a tool?"}
+  Q -->|"yes"| C["Your code: check, run, write down the result"]
+  C --> A
+  Q -->|"no"| E["Finished: this is the answer"]`} />
+
+This clip shows the same loop in a real product:
+
+<VideoEmbed id="XMRVjsIpCZM" title="The whole control flow" credit="LearnThatStack" start={286} end={352} />
+
+### The model has no memory
+
+Look at the arrow back to the top. In each round, you send **everything** again: rules, question, all tool calls, all results. The model forgets everything between two calls.
+
+This has a price. If each step adds 250 tokens, then step 1 reads 750 tokens, and step 15 reads 4,250. Together, 15 steps read 37,500. **Twice as many steps cost three to four times as much.** Remember this for the next part.
+
+### What the model sees of a tool
+
+Not the code. Only the name, the description, and the arguments. Python can read these from the function itself:
+
+```python
+def describe(function):
+    arguments = inspect.signature(function).parameters
+    fields = {name: {"type": KINDS[a.annotation]} for name, a in arguments.items()}
+    return {"type": "function", "function": {
+        "name": function.__name__,
+        "description": function.__doc__,
+        "parameters": {"type": "object", "required": list(fields),
+                       "properties": fields}}}
+```
+
+So the comment under `def` is not for people any more. It is a part of your prompt. The next lesson is only about this.
+
+### Every mistake goes back to the model
+
+The model will wish for tools that do not exist. It will forget arguments. A tool will fail. In a normal program, this is a crash. Here, it is **information**:
+
+```python
+def act(self, name, arguments):
+    """Runs one tool. A mistake becomes a message for the model, and never a crash."""
+    try:
+        self.check(name, arguments)
+        result = str(self.tools[name](**arguments))
+    except Exception as error:
+        return f"Error: {error}"
+    if len(result) > 2000:
+        result = result[:2000] + " ... Ask for a smaller part."
+    return result
+```
+
+How good must this message be? We noticed it while building this lab. Our small model wanted to read several files with one call. The answer of the first version was:
+
+`Error: unhashable type: 'list'`
+
+This is a message for Python experts. The model did not understand it, tried it again, invented a tool, and gave up after seven steps. Better: *"'name' must be a string. For several things, make several calls."*
+
+## Stopping conditions
+
+In November 2025, four agents of a company do market research. One analyses, one checks. The checker always wants "a little more analysis". The other one delivers it. The checker wants more.
+
+According to the report of an engineer from the team, this goes on for **eleven days**. It costs about **47,000 dollars**. Nobody stops it, because everything looks healthy: no crash, no error, much activity. It is noticed on the bill.
+
+A loop needs an end that does not depend on the model's insight. There are four:
+
+| Ending | What it catches | Who decides |
+|---|---|---|
+| Finished | The normal case | The model, and a check |
+| Same call again | Going round in circles | Your code |
+| Step limit | Everything else | Your code |
+| Money or token limit | Few, but expensive steps | Your code |
+
+Try them. Which guard helps in which situation?
+
+<StopLoop />
+
+You see: **no single guard is enough.** "Same call" is the quickest, but blind to small changes. This is not invented. In a test from November 2026, a model whose tool was broken alternated between `INV-2291` and `inv-2291`, and so escaped the guard.
+
+The same test shows how large the difference is. Six modern models had a broken tool, three attempts each. Without a guard, they made 314 calls. With one, 64. And the *same* model on the *same* task made 41 calls once and 12 calls another time. So one successful try proves nothing.
+
+**How high should the limits be?** Look at good runs first. If a normal task needs four to six steps, then 15 is a good limit. And one limit belongs *outside* of your program: a budget for the key at the provider. It also holds if your code has a mistake.
+
+### The more dangerous ending: too early
+
+An agent that runs too long costs money. An agent that ends too early gives a **wrong answer, with confidence**. Here is what our small model really did with the museum question:
+
+- `read_file("museum.txt")` → 9 dollars per child
+- `calculate("9 * 20")` → 180
+- *"The museum cost 180 dollars for all children of the class together."*
+
+Where does the 20 come from? From nowhere. It had never opened the file with the class.
+
+"The model says that it is finished" is therefore not enough. An engineer from IBM explains why the goal must be something that can be checked:
+
+<VideoEmbed id="DQBqh6gcx7U" title="A goal that can be checked" credit="IBM Technology" start={147} end={202} />
+
+For programming, the check is easy: do the tests pass? For our trip, we need our own: **each number in the answer must come from a file, or from a calculation with such numbers.** This takes ten lines, and you will see what it does.
+
+## Lab: a 100-line agent
+
+Now we put it together. The complete file is in the notebook. Here are the parts that matter.
+
+### 1. The loop
+
+```python
+def run(self, task):
+    self.tokens, self.seen = 0, {}
+    self.messages = [{"role": "system", "content": self.rules},
+                     {"role": "user", "content": task}]
+    menu = [describe(f) for f in self.tools.values()]
+    for step in range(1, self.max_steps + 1):
+        if self.tokens >= self.max_tokens:
+            return self.end("token limit", step - 1)
+        text, calls, tokens = self.model(self.messages, menu)      # reason
+        self.tokens += tokens
+        self.messages.append({"role": "assistant", "content": text,
+                              "tool_calls": calls})
+        if not calls:                       # no wish: it wants to finish
+            problem = self.verify(text, self.messages)
+            if not problem:
+                return self.end("finished", step, text)
+            self.messages.append({"role": "user", "content": problem})
+        for call in calls:                  # act, and observe the result
+            result = self.act(**call["function"])
+            self.messages.append({"role": "tool", "content": result})
+    return self.end("step limit", self.max_steps)
+```
+
+Read it twice. This is an agent. Everything else is protection.
+
+Two details are asked for in interviews. A model can wish for **several tools at once**, so there is a loop inside the loop. And **each** wish needs an answer, also if it failed. Otherwise, the next call to the model is refused.
+
+### 2. The gate
+
+Before a tool runs, five questions: does it exist? Are the arguments complete? Do they have the right type? Was this call made before? Is it allowed?
+
+```python
+call = (name + json.dumps(arguments, sort_keys=True)).lower().replace(" ", "")
+self.seen[call] = self.seen.get(call, 0) + 1
+if self.seen[call] > self.max_repeats:
+    raise ValueError("you have made this call before, and the result "
+                     "will not change. Try another way, or answer")
+if not self.allow(name, arguments):
+    raise ValueError("this action is not allowed. Do not try it again")
+```
+
+`allow` is a function that you give to the agent. For our trip, everything only reads, so it always says yes. For an agent that can send emails, it asks a person.
+
+### 3. The tools
+
+```python
+def read_file(name: str):
+    """Shows the text of one file, for example 'notes.txt'.
+    The name must come from list_files."""
+    if name not in FILES:
+        raise ValueError(f"there is no file '{name}'. "
+                         f"The files are: {', '.join(FILES)}")
+    return FILES[name]
+```
+
+With `list_files` and `calculate`, there are three. More are not needed.
+
+### 4. The result
+
+Five questions, a small free model with 3 billion parameters:
+
+| Question | Without the final check | With it |
+|---|---|---|
+| When is the trip? | Right | Right |
+| How many children? | Right | Right |
+| Museum for all children? | **Wrong: 180** | Right: 216 |
+| Whole trip per child? | **Wrong: 140** | "I could not finish" |
+| Which hotel? | "No file mentions one" | The same |
+
+Look at the third row. The check said: *"The number 180 is not proven. Read the files that you have not read yet."* The agent opened the class file, calculated again, and was right.
+
+And the fourth row is just as valuable. The small model is not able to do it. The right answer is 29. Without the check, it says 140, and somebody collects the money. With the check, it reaches the step limit and hands over. **An agent that admits failure is useful. One that hides it is dangerous.**
+
+### 5. Test it without a model
+
+You do not need a model to test the loop. You need something that *behaves* like one. (`wish` only builds the small dictionary of a tool call.)
+
+```python
+script = iter([
+    ("", [wish("list_files")], 100),
+    ("", [wish("read_file", name="hotel.txt")], 100),   # does not exist
+    ("There is no hotel.", [], 100)])
+agent = Agent(lambda messages, tools: next(script), TOOLS, "")
+result = agent.run("Which hotel?")
+assert result["reason"] == "finished"
+assert "there is no file" in agent.messages[5]["content"]
+```
+
+This takes a millisecond, costs nothing, and gives the same result each time. So you can test all the nasty cases: a model that never stops, a tool that crashes, an unknown tool. Test the *loop* like this, and the *model* separately, with real tasks and several tries.
+
+### What a real agent adds
+
+| Part | Lesson |
+|---|---|
+| Better tools | [15.4 Tool design](/learn/agents/agent-fundamentals/tool-design) |
+| Plans, and learning from mistakes | [15.5](/learn/agents/agent-fundamentals/planning-reflection) |
+| Shortening a long history | [15.6 Memory and state](/learn/agents/agent-fundamentals/memory-state) |
+| Permissions and closed rooms for dangerous tools | [16.4](/learn/agents/context-harness-engineering/permissions-sandboxing) |
+| Going on after a crash | [16.6](/learn/agents/context-harness-engineering/durable-agents) |
+
+You can add each of these to your 100 lines without changing the loop.
+
+## Notebook
+
+The lab itself. Choose a runtime with a GPU (it is free), then it takes about 10 minutes. You will:
+
+- run the complete agent on the school trip,
+- watch it with and without the final check,
+- test it with a scripted model that never stops,
+- give it your own files and your own tool.
+
+<OpenInColab notebook="notebooks/agent-fundamentals/agent-loop.ipynb" />
+
+### Common mistakes
+
+- **`while True` without a limit.** Set the limit before the first run, and not after the first bill.
+- **Comparing calls letter by letter.** Ignore capital letters and spaces.
+- **Letting a failed tool end the program.** Send the error to the model.
+- **Not answering a tool call.** Each wish needs a result, also the refused ones.
+- **Believing "finished".** Check the result, not the sentence.
+- **One successful try as a proof.** The same task can take 12 steps today, and 41 tomorrow.
+
+## Interview questions
+
+<InterviewQA lesson="15-agent-loop" />
