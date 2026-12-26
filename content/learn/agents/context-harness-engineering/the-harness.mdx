@@ -3,10 +3,219 @@ title: "The harness"
 description: "Describe everything around the model that makes an agent useful and safe."
 id: "16-the-harness"
 number: "16.1"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 15
+minutes: 26
 difficulty: intermediate
 topics: ["Tools, permissions, sandbox","Context and feedback loops","Evals as part of the harness","Why the harness matters as much as the model"]
 ---
+
+In spring 2026, many developers complained: Claude Code had become worse. It forgot things, repeated itself, and chose strange tools. Had Anthropic secretly changed the model?
+
+The company looked into it and published the result. The model was exactly the same. Three small changes *around* it were to blame:
+
+- A setting made it think less, so that answers came sooner.
+- A bug threw away its earlier thoughts. This should have happened once after a long break. It happened in every step.
+- One new sentence in the instructions: keep texts between tool calls to 25 words.
+
+After these three were taken back, it was good again. The part they had changed has a name: **the harness**. This is everything around the model that turns it into an agent.
+
+This is why Anthropic asks in interviews: *what matters more for a tool like Claude Code, the model or the harness?* OpenAI wants you to design a harness together with its evaluation. Cursor asks how it prevents an agent from wrecking a project. By the end of this lesson you will be able to:
+
+- name the parts of a harness, and say what each one is for,
+- find out which part is guilty when an agent fails,
+- change a harness without making something else worse,
+- answer the question "model or harness?" with numbers.
+
+*This lesson is the map of the module. The next six go into the single parts.*
+
+## Tools, permissions, sandbox
+
+A model can do exactly one thing: read text and write text. It cannot open a file. It does not know what day it is. It does not even remember your last message.
+
+<VideoEmbed id="ZELPNFXJ4_o" title="A brain in a jar" credit="IBM Technology" start={41} end={118} />
+
+So somebody must build the rest. Let us take an agent for a small bakery. It answers orders by email, looks into the stock, and writes invoices.
+
+<Mermaid chart={`flowchart TD
+  A["Task: an order by email"] --> B["Context: what the model sees now"]
+  B --> C["Model: decides the next step"]
+  C --> D{"Permission: may it do this?"}
+  D -->|"yes"| E["Tool runs, in a closed room"]
+  D -->|"ask"| P["A person decides"]
+  P --> E
+  E --> B
+  C -->|"I am finished"| F{"Check: is it true?"}
+  F -->|"no, with the reason"| B
+  F -->|"yes"| G["Result"]`} />
+
+Only one box in this picture is the model. All others are the harness, and all of them are *normal code*.
+
+| Part | Question | In the bakery |
+|---|---|---|
+| **Tools** | What can it do? | `find_order`, `stock`, `write_invoice` |
+| **Permissions** | What may it do? | Invoices up to 200 dollars alone, above this ask |
+| **Sandbox** | Where does it happen? | Its programs run in a closed room, without internet |
+| **Context** | What does it know now? | This order, prices, three rules |
+| **Memory and state** | What remains? | "Café Luna gets 5% off". "Invoice 88 is sent" |
+| **Loop and limits** | When does it end? | 15 steps, 50 cents |
+| **Checks** | Is it right? | Does the sum agree with the price list? |
+| **Records** | What happened? | Each step, with time and price |
+
+You know tools, loop and memory from Module 15. Three things are new here.
+
+**"Can", "may" and "where" are three different walls.** If a tool does not exist, the agent cannot use it. If it exists, the permission decides. And if both fail, the sandbox limits the damage: a program in a closed room can only destroy the room. Do not rely on one of them alone. Lesson 16.4 is about this.
+
+**The walls are not made of words.** "Please never delete anything" in the instructions is a wish. The model mostly keeps to it. A tool that *cannot* delete always keeps to it. Whatever must never happen belongs in the code.
+
+**The harness is not neutral.** The same model behaves differently with other tool names, another order of the text, another limit. You will see how much in a moment.
+
+## Context and feedback loops
+
+An engineer at OpenAI made an extreme experiment. For five months, his team did not write a single line by hand. Agents wrote about a million lines. What did the people do all day? They worked on the harness. When an agent failed, they almost never said "try harder". They asked: **what is it missing?**
+
+There are two answers, again and again.
+
+### It did not know something
+
+The first attempt of the team: one large file with all rules. It failed. If everything is important, nothing is. Rules became out of date, and nobody noticed. Their second attempt worked: about **100 lines as a map**, which only say where to find what. The details are in separate files, and the agent opens them when it needs them.
+
+Is such a file always good? Researchers from Zurich tested this in 2026, with real bugs from real projects. The surprising result:
+
+- On average, the instruction files did *not* raise the success rate.
+- They made the work over **20% more expensive**, because the agents obediently did more: more tests, more searching.
+- Descriptions of the project ("In this folder there is …") did not help. The agent finds this by itself.
+- Unusual rules that nobody can guess were followed well.
+
+So the advice is: **write down only what the agent cannot see.** "We use the tool `uv`, not `pip`." "Prices are stored in cents." Not: "The folder `tests` contains the tests."
+
+### It did not hear that it was wrong
+
+This is the more important half. A person who bakes with their eyes and nose closed also makes bad bread. **Feedback** is what the agent hears about its own work.
+
+Try it. This is a real recording: one small model, six small bugs. We only changed what is around it.
+
+<SameModel />
+
+From 1 to 6 of 6, without touching the model. Look at the last step especially. The third harness only said "The test failed". The fourth one said *what* came out and what would be right. That was enough for the last two bugs.
+
+A rule follows from this: **an error message is a part of the prompt.** The OpenAI team used this on purpose. They wrote their own checks, and each one says how to repair the problem:
+
+<VideoEmbed id="am_oeAoUhew" title="Solve it once, for all future runs" credit="AI Engineer" start={744} end={804} />
+
+This gives you a ladder. The higher a rule stands, the more reliable it is:
+
+| Step | Example | Reliable? |
+|---|---|---|
+| 1. Say it in the chat | "Please use a time limit" | Until tomorrow |
+| 2. Write it into the instructions | A line in the rules file | Mostly |
+| 3. A second model checks | "Does each request have a time limit?" | Often |
+| 4. Code checks, with advice | `No time limit in line 12. Use fetch_safe().` | **Always** |
+| 5. Make it impossible | Only `fetch_safe` exists | **Always** |
+
+Move a rule up when it was broken for the second time.
+
+## Evals as part of the harness
+
+You change a sentence in the instructions. Is the agent better now? You try three tasks, and it looks good. This is what the people at Anthropic did, too, only much more carefully: weeks of tests, no bad sign. Then the sentence with the 25 words went out. Only a *broader* test afterwards showed that it cost 3%.
+
+So a harness needs a measuring device: an **eval**. This is a collection of tasks with a check for each one. It belongs to the harness like the brakes belong to a car. Without it, each change is a guess.
+
+**How to begin:**
+
+1. **Take 20 to 50 real tasks,** best of all those that went wrong. This is enough for the beginning. Early changes have large effects.
+2. **Check the result, not the way.** Is the invoice in the system, with the right sum? Not: "Did it call `stock` first?" There are often several good ways.
+3. **Begin fresh each time.** Files left over from the last run make the next one easier or impossible.
+4. **Try each task several times.** An agent that is right in 75% of the attempts is right three times in a row in only 42%. Your customers experience the second number.
+5. **Read the records.** Not only the points.
+
+The last point sounds like a duty. But look at this: a new model got 42% in a scientific test. A researcher read the records. The check had rejected `96.12` because it wanted `96.124991…`. Some tasks were unclear, and the harness was too narrow. After the repair, the *same model* had **95%**.
+
+A low number therefore has three possible reasons: the model, the harness, or the test itself. Only the records tell you which one.
+
+### The circle
+
+Now all parts come together, and a working method appears:
+
+> Run the tasks → read the failures → find *one* pattern → change *one* part → run *all* tasks again.
+
+LangChain did exactly this with its coding agent, always with the same model:
+
+| Pattern in the records | Change in the harness |
+|---|---|
+| It reads its own code, finds it good, and stops | Before the end, a reminder: test against the *task* |
+| It searches for tools and folders for a long time | They are shown at the beginning |
+| It changes the same file ten times | A hint: "Think about another way" |
+| It runs out of time | It is told how much is left |
+
+Four ordinary ideas. The result on a public test with 89 tasks: from **52.8% to 66.5%**.
+
+Beware of one thing: each of these tasks can also be learnt by heart. If you only repair what these 89 tasks need, you build a harness for the test. So keep some tasks aside that you look at rarely.
+
+## Why the harness matters as much as the model
+
+Now we can answer the question from the interview. Here is the evidence *for the harness*, on the same public test:
+
+| Same model | Weakest harness | Best harness |
+|---|---|---|
+| GPT-5.3 Codex | 64.7% | 78.4% |
+| Claude Opus 4.6 | 62.9% | 76.4% |
+
+About 14 points of difference. And here is the evidence *for the model*. The harness stays the same:
+
+| Same harness | Older | Newer | Newest |
+|---|---|---|---|
+| Terminus 2 | GPT-5: 35.2% | GPT-5.2: 54.0% | GPT-5.3 Codex: 64.7% |
+
+29 points in about half a year. So whoever says "only the harness counts" is wrong, too.
+
+A good answer has three sentences:
+
+1. **The model sets the limit, and the harness decides how close you get to it.**
+2. **Between the best models, the differences are small. Then the harness decides.**
+3. **The harness is the part that you can change yourself, today.**
+
+And a fourth one for advanced people: **they do not simply add up.** In a test of ten models with seven harnesses, no harness was the best for all of them. If you change the model, test the harness again.
+
+### A harness should also shrink
+
+Each part contains an assumption: "The model cannot do this alone." Such assumptions grow old. An engineer at Anthropic had built a harness that divided long work into small sections. With the next, stronger model, he removed this part, and it worked just as well. It was only slower and more expensive with it. But he kept the independent check at the end, because it still found mistakes.
+
+So with each new model, ask of each part: **what happens if I take it out?** The best harness is not the largest one.
+
+But the walls stay. Permissions, sandbox, limits and records are not there because the model is stupid. They are there because everybody makes mistakes sometimes.
+
+### Where do I begin?
+
+1. The loop, two or three tools, limits, and a record of everything. One day.
+2. Twenty real tasks with checks. Another day.
+3. Read the ten worst runs. Repair the *most frequent* cause.
+4. Repeat. Stop when the next repair is worth less than it costs.
+
+Notice what is missing: a comparison of five models. Do this once at the end, when you can measure.
+
+## Notebook
+
+The notebook repeats the experiment from above with the small model. Choose a runtime with a GPU (it is free), then it takes about 5 minutes. You will see:
+
+- one model in four harnesses, with the same bugs,
+- the parts of a harness in about 40 lines,
+- a wall made of words against a wall made of code,
+- why three attempts tell you more than one.
+
+<OpenInColab notebook="notebooks/context-harness-engineering/the-harness.ipynb" />
+
+### Common mistakes
+
+- **Blaming the model first.** Read the record. Often, it did not know something, or did not hear that it was wrong.
+- **Walls made of words.** "Never delete" is not a permission system.
+- **A rules file with 1,000 lines.** Write only what cannot be seen.
+- **"The test failed" as feedback.** Say what came out, and what would be right.
+- **Three changes at once.** Then nobody knows which one helped.
+- **Three tasks as proof.** Take twenty, and each one several times.
+- **Never removing anything.** What was necessary for the old model may be a burden for the new one.
+
+## Interview questions
+
+<InterviewQA lesson="16-the-harness" />

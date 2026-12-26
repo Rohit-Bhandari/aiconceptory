@@ -269,8 +269,8 @@ export const curriculum: Tab[] = [
         ['memory-state', 'Memory and state', 'h', 'Give an agent short-term and long-term memory.', ['Context as short-term memory', 'Vector, episodic and semantic memory', 'Summarisation', 'State management'], 28],
       ]),
       mod(16, 'context-harness-engineering', 'Context & harness engineering', true, 'intermediate', [
-        ['the-harness', 'The harness', 'h', 'Describe everything around the model that makes an agent useful and safe.', ['Tools, permissions, sandbox', 'Context and feedback loops', 'Evals as part of the harness', 'Why the harness matters as much as the model']],
-        ['context-budgets', 'Context budgets and compaction', '', 'Keep an agent inside its context window with compaction and truncation.', ['Context budgets', 'Compaction and summarisation', 'Truncating tool output', 'Deferred tool loading']],
+        ['the-harness', 'The harness', 'h', 'Describe everything around the model that makes an agent useful and safe.', ['Tools, permissions, sandbox', 'Context and feedback loops', 'Evals as part of the harness', 'Why the harness matters as much as the model'], 26],
+        ['context-budgets', 'Context budgets and compaction', '', 'Keep an agent inside its context window with compaction and truncation.', ['Context budgets', 'Compaction and summarisation', 'Truncating tool output', 'Deferred tool loading'], 26],
         ['sub-agents', 'Sub-agents', 'ha', 'Use sub-agents to isolate context and parallelise work.', ['Why isolate context', 'Delegation patterns', 'Parallel research', 'Costs and pitfalls']],
         ['permissions-sandboxing', 'Permissions and sandboxing', 'a', 'Apply least privilege and approval gates to agent actions.', ['Least privilege', 'Approval gates for irreversible actions', 'Sandboxes and isolation', 'Audit logs']],
         ['human-in-the-loop', 'Human-in-the-loop', '', 'Add interrupts and approvals to an agent without losing state.', ['Where humans should step in', 'Interrupts and resume', 'Reviewing agent actions', 'UX of approvals']],

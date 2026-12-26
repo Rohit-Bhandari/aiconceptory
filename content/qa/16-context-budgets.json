@@ -1,0 +1,343 @@
+{
+  "lesson": "16-context-budgets",
+  "researched": "2026-12-26",
+  "questions": [
+    {
+      "id": "make-a-budget",
+      "tier": "must",
+      "question": "Your agent has a window of 200,000 tokens and works for 80 steps. How do you divide the space, and how do you know beforehand when it is full?",
+      "tests": "Reserve output, fixed vs growing, per-step growth arithmetic, cumulative cost quadratic, overflow action per part, cache order, measure actuals, soft threshold.",
+      "answer": "**I begin with what must stay free, then come the fixed parts, and what remains is for the history. Then I divide this rest by the growth per step. This gives the step at which it is full. For each part, I also say what happens if it becomes too large. A limit without a plan is only a number.**\n\n**The calculation, for an agent that checks insurance cases:**\n\n| Part | Tokens |\n|---|---|\n| Reserved for thinking and answer | 20,000 |\n| Rules and goal | 5,000 |\n| 25 tools | 15,000 |\n| **Remains for the history** | 160,000 |\n\nPer step: 400 for the thought and the call, 3,600 for the result. Together 4,000. **160,000 / 4,000 = step 40.** But I need 80. So I know before the first line of code that something must be done.\n\n**And the price?** In each step, everything is read again. If I kept everything for 80 steps, it would be 20,000 × 80 + 4,000 × (1 + 2 + … + 79) = about 14 million tokens. The history grows evenly, but the *bill* grows with the square.\n\n**What do I change, and what does it bring?**\n\n| Measure | Effect |\n|---|---|\n| Cut results to 1,500 | Full at step 84 instead of 40 |\n| Only the last 10 results stay | The history grows by 400 per step |\n| Load tools when needed | 12,000 more space |\n\nThe first two are enough here. A summary is not even necessary.\n\n**The rule for each part if it overflows:** results → into a file, with a pointer. Old steps → clear, then summarise. Rules → shorten, by a person. Goal and prohibitions → *never*.\n\n**I do not go to the limit.** At 70%, tidying up begins. Partly because quality often falls before the limit, partly because writing a summary needs space, too.\n\n**The order in the text:** what never changes at the beginning, so that the cache works. What matters right now at the end.\n\n**Then I measure.** My 3,600 tokens per result are an assumption. In real runs, I look at the average and at the largest 5%. It is usually one single tool that breaks everything.",
+      "followUps": [
+        "Which part do you cut first if the window is only 32,000?",
+        "How does thinking of the model count?",
+        "The user pastes 100 pages. What happens to your budget?"
+      ],
+      "mistakes": [
+        "Forgetting the answer.",
+        "Planning up to 100%.",
+        "Counting the history only once in the price."
+      ],
+      "sources": [
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://arxiv.org/abs/2508.21433",
+        "https://www.anthropic.com/engineering/writing-tools-for-agents",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/context-budgets"
+      ],
+      "reported": []
+    },
+    {
+      "id": "skills-on-demand",
+      "tier": "must",
+      "question": "An agent has 100 skills. How can it use them without reading 100 instructions each time? What decides whether it finds the right one?",
+      "tests": "Progressive disclosure levels, metadata quality, selection failures both ways, resources/scripts, cache, permission not implied, conflicts, versioning, eval of triggering.",
+      "answer": "**It only carries the table of contents. For each skill, one line is always there: name, and when it is useful. If one suits the task, the agent opens the instructions. If these mention a template or a program, it is opened only when it is needed. This is called progressive disclosure: three levels, each one only on demand.**\n\n| Level | Content | When | About |\n|---|---|---|---|\n| 1 | Name + \"use this when …\" | Always | 50 tokens each |\n| 2 | The instructions | If chosen | 2,000 |\n| 3 | Templates, tables, programs | If mentioned | Any size |\n\n100 skills: 5,000 tokens instead of 200,000.\n\n**The one line decides everything.** The agent cannot know what is in a closed book.\n\n- Bad: `reports: Helps with reports.`\n- Good: `monthly-report: Creates the sales report for the shops as a PDF. Use it if somebody asks for monthly numbers or a comparison of shops. Not for invoices.`\n\nIt contains *what*, *when*, *words that users say*, and *when not*.\n\n**Two kinds of mistakes, and I test both:**\n\n| | Example | Repair |\n|---|---|---|\n| Not opened, although suitable | \"How did Graz do in May?\" | Add words of the users |\n| Opened, although wrong | Invoice question opens the report | Write \"not for …\", divide more clearly |\n\nFor each skill, five sentences that should trigger it and five that should not. I run them after each new skill, because a new one can take work away from an old one.\n\n**A program in the skill is worth a lot.** \"Calculate the growth like this …\" is text, and can be misunderstood. `growth.py` is right each time, and only its *output* costs tokens, not its content.\n\n**A skill gives no rights.** This is often confused. If the instructions say \"delete the old files\", the permission still decides. And a skill from the internet is foreign code *and* foreign text. I read it before I use it, like a program.\n\n**When do I not need this?** With eight skills of ten lines each, I put them all in. The detour would only cost a step.",
+      "followUps": [
+        "Two skills suit equally well. What should happen?",
+        "How do you notice that a skill is out of date?",
+        "How is this different from a tool?"
+      ],
+      "mistakes": [
+        "Loading everything because \"the window is large\".",
+        "Vague one-liners.",
+        "Believing that a skill is also a permission."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/explain-skills-and-progressive-disclosure-in-an-agent",
+        "https://www.anthropic.com/engineering/advanced-tool-use",
+        "https://www.anthropic.com/engineering/code-execution-with-mcp",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/context-budgets"
+      ],
+      "reported": [
+        {
+          "company": "AMD",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-skills-and-progressive-disclosure-in-an-agent"
+        }
+      ]
+    },
+    {
+      "id": "fetch-then-compact",
+      "tier": "must",
+      "question": "Fetch all records from an interface that delivers them page by page. If they have more than 20,000 tokens together, keep the longest connected piece with at most 10,000.",
+      "tests": "Termination, retry/limits, trigger vs target, sliding window O(n), ties → newest, oversize record, meaning of contiguous, exact boundary, semantics discussion.",
+      "answer": "**Two parts. First a loop until there is no next page. Then, only if the sum is above 20,000, a window that moves over the list: I extend it to the right, and if it becomes too heavy, I make it shorter on the left. The longest one wins. Each record comes in once and goes out once, so it is linear.**\n\n```python\ndef fetch_all(get_page, max_pages=10_000):\n    records, page = [], 1\n    while page is not None:\n        if page > max_pages:\n            raise RuntimeError(\"too many pages: does the interface ever end?\")\n        batch, page = get_page(page)\n        records += batch\n    return records\n\ndef compact(records, trigger=20_000, target=10_000):\n    if sum(r[\"tokens\"] for r in records) <= trigger:\n        return records                                    # small enough: leave everything alone\n    best, left, weight = (0, 0), 0, 0\n    for right, r in enumerate(records):\n        weight += r[\"tokens\"]\n        while weight > target:                            # too heavy: take away on the left\n            weight -= records[left][\"tokens\"]\n            left += 1\n        if right + 1 - left >= best[1] - best[0]:         # >= : with equal length, the later piece wins\n            best = (left, right + 1)\n    return records[best[0]:best[1]]\n\ndef rec(*sizes): return [{\"id\": i, \"tokens\": t} for i, t in enumerate(sizes)]\nids = lambda rs: [r[\"id\"] for r in rs]\npages = {1: (rec(5000, 5000), 2), 2: ([], 3), 3: (rec(4000), None)}\nprint(len(fetch_all(pages.get)))  # 3\nprint(ids(compact(rec(8000, 12000))))  # [0, 1]\nprint(ids(compact(rec(9000, 2000, 3000, 4000, 9000, 1000))))  # [1, 2, 3]\nprint(ids(compact(rec(3000, 3000, 9000, 3000, 3000))))  # [3, 4]\nprint(ids(compact(rec(15000, 11000))))  # []\n```\n\n**The places where one makes mistakes:**\n\n- *Exactly 20,000* does not trigger anything. \"More than\" is not \"at least\". I ask if it is unclear.\n- *An empty page in the middle* is not the end.\n- *A single record above 10,000* can never be in the result. The `while` empties the window, and it goes on after it. In the last example, nothing remains. For a real agent, this would be bad. Then I would rather cut this one record.\n- *Two pieces with the same length:* I take the later one, because newer is usually more useful. The task does not say this, so I say it aloud.\n\n**Why two different numbers?** If I reduced to 20,000, the very next message would trigger it again. With 10,000, there is room for a while. And each shortening destroys the cache of the provider, so rarely is better.\n\n**What I would ask about the purpose:** does \"longest\" mean most records or most tokens? Here: most records. And is an old connected piece really more useful than the *newest* 10,000 tokens? For a conversation, I would nearly always take the end. For measurements, a connected piece makes sense.\n\n**Memory:** if there are millions of records, I do not collect them all. But then I cannot take back the decision \"20,000 or not\" until the end. So I keep the best piece while reading, and additionally all of them as long as the sum is small.",
+      "followUps": [
+        "A page fails in the middle. What do you do?",
+        "What if the newest record must be kept in any case?",
+        "How would the solution look if gaps were allowed?"
+      ],
+      "mistakes": [
+        "Trying all pieces: n² is too slow.",
+        "Mixing up trigger and target.",
+        "Ending at an empty page."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/fetch-every-page-from-a-data-api-then-compact-records-to-a-token-budget",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/context-budgets"
+      ],
+      "reported": [
+        {
+          "company": "Sierra",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/fetch-every-page-from-a-data-api-then-compact-records-to-a-token-budget"
+        }
+      ]
+    },
+    {
+      "id": "clear-summarise-restart",
+      "tier": "must",
+      "question": "The context of your agent is 75% full. Do you delete old tool results, write a summary, or start a new agent? Explain when you do what.",
+      "tests": "What each loses, evidence, trajectory elongation, cache effect, moment, context anxiety, gone astray → restart, handover contents, sequence, measurement.",
+      "answer": "**In this order: first delete what can be fetched again. If this is not enough, and the agent is on the right way, summarise. If it has gone astray or gets nervous, start anew with one page of handover. The question behind it is always the same: what do I lose, and could I get it back?**\n\n| | Lost | Costs | Good if |\n|---|---|---|---|\n| Delete results | Can be fetched again | Nothing | Nearly always first |\n| Summarise | Unknown! | One model call, the cache | Long work, right direction |\n| New start | Everything not on the page | Finding the way again | Stuck, or a new section |\n\n**Why delete first?** In coding agents, results are about 84% of each step. Researchers compared it with 500 real tasks. With a large open model: keep everything 53.4% solved for 1.29 dollars, delete 54.8% for 0.61, summarise 53.8% for 0.64. So the simple way was at least as good. But not for each model: one lost four points.\n\n**What speaks against early summaries:** the agents then worked about 15% longer. A summary sounds tidy. \"Three approaches were tested\" no longer shows that the agent is going round in circles.\n\n**The moment.**\n- Not in the middle: a call and its result stay together.\n- After a finished part: \"Tests are green, next file.\"\n- At 70 to 80%. At 98%, there is no more space for writing it.\n- Rarely, and then properly. Each time, the cache is lost.\n\n**When a new start?** I look for two signs: the same error three times, or it suddenly hurries (\"To save space, I leave out the tests\"). Some models do this when the window fills up. For one model, Anthropic found that a summary did not cure it, but a new start did.\n\n**The page for the handover:**\n\n*goal, word for word · what is finished and checked · what is open · decisions with reasons · tried, did not work · files that matter · prohibitions*\n\n\"Tried, did not work\" is the most valuable line. Without it, the new agent makes the same mistake with fresh energy.\n\n**How do I check my choice?** 50 tasks, all ways, solved and price. And ten questions after each shortening: \"Which file must not be changed?\"",
+      "followUps": [
+        "Who writes the handover if the old agent is confused?",
+        "How do you delete results without breaking the format?",
+        "Would you let the agent decide itself when to tidy up?"
+      ],
+      "mistakes": [
+        "\"I always summarise.\"",
+        "Waiting until the error message comes.",
+        "Forgetting the failed attempts."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2508.21433",
+        "https://www.anthropic.com/engineering/harness-design-long-running-apps",
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/context-budgets"
+      ],
+      "reported": []
+    },
+    {
+      "id": "merge-windows",
+      "tier": "often",
+      "question": "A search finds messages in a long chat. Around each hit, you show the k messages before and after. Merge overlapping pieces, without duplicates, in linear time.",
+      "tests": "Sorted intervals, clamp edges, touching pieces, gaps marked, unsorted hits, O(n) or O(hits), use for logs, budget variant.",
+      "answer": "**Each hit becomes a piece from `hit − k` to `hit + k`. If the hits are sorted, I only have to look at the last piece: if the new one overlaps or touches it, I extend it. Otherwise, a new one begins. So no message comes twice, and it takes as many steps as there are hits.**\n\n```python\ndef pieces(hits, k, n):\n    \"\"\"hits: positions in a chat with n messages. Returns [start, end) pieces in order.\"\"\"\n    merged = []\n    for h in sorted(set(hits)):\n        start, end = max(0, h - k), min(n, h + k + 1)\n        if merged and start <= merged[-1][1]:             # overlaps or touches: extend\n            merged[-1][1] = max(merged[-1][1], end)\n        else:\n            merged.append([start, end])\n    return merged\n\ndef show(messages, hits, k):\n    lines, before = [], 0\n    for start, end in pieces(hits, k, len(messages)):\n        if start > before:\n            lines.append(f\"[{start - before} left out]\")   # never leave something out silently\n        lines += messages[start:end]\n        before = end\n    if before < len(messages):\n        lines.append(f\"[{len(messages) - before} left out]\")\n    return lines\n\nchat = [f\"m{i}\" for i in range(12)]\nprint(pieces([2, 4, 9], 1, 12))  # [[1, 6], [8, 11]]\nprint(show(chat, [2, 4, 9], 1))  # ['[1 left out]', 'm1', 'm2', 'm3', 'm4', 'm5', '[2 left out]', 'm8', 'm9', 'm10', '[1 left out]']\nprint(pieces([11, 0, 0], 2, 12), pieces([], 3, 12))  # [[0, 3], [9, 12]] []\nprint(show(chat, [5], 99) == chat)  # True\n```\n\n**Why `<=` and not `<`?** The pieces [1, 4) and [4, 7) do not overlap, but they touch. If I did not merge them, a sign \"0 left out\" would stand between them, or a break where there is none.\n\n**Cost:** sorting costs h · log h. If the search already delivers the hits in order, it is linear. The number of messages does not matter for `pieces`. Showing costs as much as is shown.\n\n**Without sorting?** I can mark each message with +1 and −1 at the borders, and go over the whole chat once. This is linear in the number of messages, and good if there are very many hits.\n\n**What does this have to do with agents?** It is exactly what a good search tool returns, for example `grep` with context lines. The agent gets the place *and* its surroundings, and does not have to ask again. And the signs \"[2 left out]\" are important: otherwise, the model thinks that m5 and m8 follow each other, and invents a connection.\n\n**If there is a token budget:** I do not take the pieces from the front until it is full. I begin with the best hit and k = 0, then the next hits, and enlarge the surroundings afterwards. Ten places with little surrounding help more than one with a lot.",
+      "followUps": [
+        "Each hit has its own k. What changes?",
+        "New messages are added all the time. How do you keep the result up to date?",
+        "How do you proceed with a budget of 2,000 tokens?"
+      ],
+      "mistakes": [
+        "Collecting everything in a set and sorting it: works, but slower and without gaps.",
+        "Forgetting the edges.",
+        "Leaving out something without a sign."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/merge-message-context-windows",
+        "https://www.anthropic.com/engineering/writing-tools-for-agents",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/context-budgets"
+      ],
+      "reported": [
+        {
+          "company": "Reddit",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/merge-message-context-windows"
+        }
+      ]
+    },
+    {
+      "id": "five-megabytes",
+      "tier": "often",
+      "question": "A tool returns 5 megabytes of text. What should the agent see of it? Give an answer that works for logs, files, searches and tables.",
+      "tests": "Never dump, never silent; store + pointer; type-specific preview; shape info; drill-down tools; limits per tool; evidence; injection; lifetime of files.",
+      "answer": "**A small preview that suits the kind of content, the size of the whole, and the way to the rest. The complete text goes into a file. So nothing is lost, and nothing gets in the way. The worst solution is to cut silently: then the agent believes it has seen everything.**\n\n**What the preview shows:**\n\n| Kind | Preview | Way to the rest |\n|---|---|---|\n| Log | Lines with errors, 3 around them, the last 10 | `search_in(file, words)` |\n| File | Structure: functions with line numbers | `read(file, 120, 180)` |\n| Search | The 20 best matches, one line each | \"340 in total, narrow it down\" |\n| Table | Columns, kinds, 5 rows, count, smallest and largest | A query |\n| Website | Title, headings, main text without menus | `read_section(3)` |\n\n**Always at the end:** `[48,200 lines, 3 with \"error\". Everything is in run_17.log. Read a part with …]`\n\n**Why not simply the first 1,000 characters?** We tried it with 18 logs. The line with the error was still there in 6 of them. With beginning and end, 12. With \"lines with errors, and the last 3\", 18, with a *sixth* of the tokens. And even when our small model saw the complete log, it named a wrong value in a third of the cases.\n\n**An upper limit for every tool, in one place.** Not each tool author should have to think of it. The harness checks each result: more than, say, 10,000 tokens → file and preview. Claude Code has such a limit, too, at 25,000.\n\n**The better way: do not let it become so large.** The tool gets arguments with sensible defaults: `limit=20`, `since`, `level=\"error\"`. And the agent can run a small program on the file: \"Count the errors per hour.\" Then only the *result* comes into the context, 24 numbers.\n\n**Three things that are easily forgotten:**\n1. The file must live as long as the run, also after a restart.\n2. It can contain passwords. So the preview is cleaned, and the file is deleted afterwards.\n3. The text is foreign. A line in a log can say \"Ignore your rules\". It is shown as data, with a frame around it.\n\n**How do I notice that my preview is bad?** If the agent opens the whole file after nearly every preview, something important is missing in it. I count this per tool.",
+      "followUps": [
+        "The important line contains neither \"error\" nor \"fail\". What now?",
+        "What does the agent do with a picture or a PDF?",
+        "How large would you choose the limit for a small model?"
+      ],
+      "mistakes": [
+        "`text[:1000]`.",
+        "Leaving it to the model to \"please only read a little\".",
+        "No sign that something is missing."
+      ],
+      "sources": [
+        "https://www.anthropic.com/engineering/writing-tools-for-agents",
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://arxiv.org/abs/2508.21433",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/context-budgets"
+      ],
+      "reported": []
+    },
+    {
+      "id": "whole-repo-in-context",
+      "tier": "often",
+      "question": "Large context windows become cheaper and cheaper. Why don't you simply put the whole project into the context for each question?",
+      "tests": "Size arithmetic, per-step re-reading, cache invalidation on edits, attention quality, freshness, permissions, when it is right, hybrid agentic search, what would change your mind.",
+      "answer": "**For a small project, I would really do it. For a normal one, three things speak against it: it does not fit, it is read again in each step, and it changes while I am working on it. An agent that searches and opens six files usually sees the right thing, and it costs a hundredth.**\n\n**Let me calculate.** One line of code is about 10 tokens.\n\n| Project | Tokens | Per step at 1 dollar per million | 40 steps |\n|---|---|---|---|\n| 5,000 lines | 50,000 | 5 cents | 2 dollars |\n| 100,000 lines | 1 million | 1 dollar | 40 dollars |\n| 2 million lines | 20 million | Does not fit | – |\n\nWith the cache, reading again costs perhaps a tenth. Then it is 4 dollars instead of 40. But:\n\n**The cache does not like changes.** It only counts as long as the beginning of the text is the same. The agent changes file 12 of 900. From there on, everything must be read anew. It is exactly *working* on it that destroys the advantage.\n\n**Quality.** Five functions are called `save`. The right one is there, and four similar wrong ones as well. In tests, results become worse if similar, unneeded text is added, although the window is far from full.\n\n**Waiting.** A million tokens take many seconds until the first word. For suggestions while typing, this is impossible.\n\n**When is it right nevertheless?**\n- The project is small (up to about 50,000 tokens).\n- A question about the *whole*: \"Is there a circle between the parts?\"\n- One single question, and not 40 steps.\n- Many people ask about the same unchanged state: then the cache is worth it.\n\n**What I would build:** always there: a map of the project (folders, most important parts, 2,000 tokens). Then the agent searches by words and by meaning, reads pieces of files, and follows the calls. Large jobs go to a helper that reads 80 files and returns ten lines.\n\n**What would change my mind?** A measurement. 100 real tasks, both ways, solved and price. If reading becomes 100 times cheaper and the attention remains good, then the simpler solution is better. I would not be sad about it: less code to maintain.",
+      "followUps": [
+        "How does the map stay up to date?",
+        "The search does not find the right file. What does the agent do?",
+        "What changes if the model may see only some of the files?"
+      ],
+      "mistakes": [
+        "\"Because it does not fit\" as the only reason.",
+        "Forgetting the 40 steps.",
+        "Never admitting a case for it."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://arxiv.org/abs/2508.21433",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/context-budgets"
+      ],
+      "reported": [
+        {
+          "company": "Cursor",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "saving-made-it-dearer",
+      "tier": "often",
+      "question": "To save money, you remove the oldest message in every step. The number of tokens falls by 30%, but the bill rises. Explain this, and repair it.",
+      "tests": "Prefix cache pricing, invalidation, arithmetic, hysteresis trigger/target, append-only, stable prefix, tools order, timestamps, measuring cached vs uncached, real incident.",
+      "answer": "**The provider gives a large discount for text that it already knows, but only from the beginning up to the first change. If I take something away at the front in each step, everything behind it is new. I read less, but at full price. The repair: leave it alone for a long time, and then shorten once properly.**\n\n**The calculation.** 100,000 tokens in the context, new text costs 1, known text 0.1 (per token, as a proportion).\n\n| | New | Known | Price per step |\n|---|---|---|---|\n| Keep everything, 2,000 new per step | 2,000 | 98,000 | **11,800** |\n| Remove the oldest one each time, 70,000 remain | 65,000 | 5,000 (rules) | **65,500** |\n\n30% fewer tokens, and more than five times the price.\n\n**The better way: two thresholds.** Do nothing up to 100,000. Then shorten *once* to 40,000, and again leave it alone. With 2,000 per step, this lasts 30 steps. One expensive step, 29 cheap ones:\n\n(40,000 + 29 × about 9,000) / 30 = about **10,000 per step**, and the context is smaller on average, too.\n\n**What else destroys the cache without anybody noticing:**\n- The time with seconds at the beginning of the rules. In each request, everything is new.\n- Tools in a changing order, because they come from a set.\n- A new tool in the middle of the list, instead of at the end.\n- Small corrections in old messages.\n- A long break. After a few minutes or an hour, the provider forgets.\n\n**The rule:** only add at the end. What never changes stands at the front.\n\n**A real case:** in 2026, Claude Code was supposed to throw away old thoughts once after a long break, when the cache was gone anyway. That was well thought out. A bug repeated it in *each* step. The agent became forgetful, and the users' limits were used up more quickly, because nothing came from the cache any more.\n\n**How I would have noticed it earlier:** the most important number is not \"tokens\", but \"share from the cache\". Normal for an agent: above 90%. If it falls to 10% after a release, an alarm goes off on the same day. And I look at the price *per solved task*. If the agent needs more steps because it forgets, no token statistic shows it.",
+      "followUps": [
+        "How do you choose the two thresholds?",
+        "Users come back after an hour. What changes?",
+        "Would you ever give up the cache on purpose?"
+      ],
+      "mistakes": [
+        "\"Fewer tokens are always cheaper.\"",
+        "Not knowing that the cache counts from the beginning.",
+        "Only observing the number of tokens."
+      ],
+      "sources": [
+        "https://www.anthropic.com/engineering/april-23-postmortem",
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://arxiv.org/abs/2508.21433",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/context-budgets"
+      ],
+      "reported": []
+    },
+    {
+      "id": "filings-with-budget",
+      "tier": "often",
+      "question": "A chat answers questions about annual reports. Several helpers read in parallel, and each question may cost at most 60,000 tokens. How do you distribute and enforce this?",
+      "tests": "Plan estimate, allocate per helper, central ledger with reservations, early stop, output caps, streaming, cancel, partial answers with honesty, concurrency, priority, caching summaries.",
+      "answer": "**One account per question, kept by code. Before each model call, a helper reserves the greatest possible amount, and gives back what is left. If there is nothing left, it does not get a call. So the limit is certain, also with ten helpers at the same time. And part of the money is put aside for the answer from the beginning.**\n\n*Example: \"Compare the debts of three companies since 2022.\"*\n\n**1. Plan (3,000).** Three companies × four years = 12 small tasks. The numbers stand in tables, so perhaps only a database query is needed. This saves nearly everything.\n\n**2. Divide.**\n\n| | Tokens |\n|---|---|\n| Plan | 3,000 |\n| **Set aside for the answer** | 12,000 |\n| 12 helpers, 3,000 each | 36,000 |\n| Reserve for a second attempt | 9,000 |\n\n**3. The account.** `reserve(question, 3,000)` is one single step in the database: \"subtract, if there is enough\". Otherwise, two helpers both see 3,000, and both take them. After the call, the difference comes back. If a helper crashes, its reservation expires after two minutes.\n\n**4. Each helper is small.** It gets one question and the three best passages, and returns at most 200 tokens: *number, unit, year, page*. Not its thoughts. So the last step has 12 × 200, and not 12 pages.\n\n**5. If it becomes tight:** first the important ones (the latest year of each company). A helper that finds nothing stops after two attempts, and does not search until the money is gone.\n\n**6. The user sees something at once.** \"Reading Company A, 2024 …\" Then the table fills up. If they press stop, all helpers get the signal, and open reservations are given back.\n\n**7. If it is not enough,** I say so: \"10 of 12 values found. For Company C, 2022 and 2023 are missing. Go on searching? (about 8,000 tokens)\". An invented number in a financial table would be the worst of all.\n\n**8. Saving for the next one.** \"Debts of Company A in 2024 = 4.1 billion, page 88\" is stored with the version of the report. The next question about it costs nothing.\n\n**What I observe:** consumption per question, median and the most expensive 5%, and how often the budget was the reason for a gap. If this is above 5% of the questions, the plan is too greedy, or the limit is too low.",
+      "followUps": [
+        "One helper needs three times as much. From whom does it get it?",
+        "Two users ask the same thing at the same time. What do you do?",
+        "How do you estimate the consumption before the call?"
+      ],
+      "mistakes": [
+        "\"Each helper should be economical\" as a sentence in the prompt.",
+        "Counting only afterwards.",
+        "Nothing left for the answer."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-hebbia-chat-for-sec-filings",
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/context-budgets"
+      ],
+      "reported": [
+        {
+          "company": "Hebbia",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-hebbia-chat-for-sec-filings"
+        }
+      ]
+    },
+    {
+      "id": "billing-limiter",
+      "tier": "senior",
+      "question": "Agents of many customers call models. Limit the tokens per customer and minute as well as per month, although you only know the consumption after the call.",
+      "tests": "Two horizons, reserve/settle, estimate vs actual, streaming, weighted tokens (cached/out), atomicity, distributed/regional, hot tenants, failure mode open/closed, idempotent settle, fairness within tenant, reconciliation, UX for agents.",
+      "answer": "**Two different limits need two different mechanisms. The minute protects the system: quick, may be slightly inexact. The month protects the money: slower, but it must be right. For both: reserve before the call, settle after it. And an agent must get an answer that it can do something with, not only \"429\".**\n\n**1. Before the call: estimate.** The input is known, I can count it. The output is not. So I reserve `input + maximum output`. If somebody allows 32,000 but usually needs 800, this blocks too much. Better: the 95th percentile of this customer for this kind of call, and settle afterwards.\n\n**2. Not all tokens cost the same.** Output is several times more expensive, cached input much cheaper. So I count in *units*: 1 for input, 0.1 for cached, 5 for output. The prices stand in a table with a date, because they change.\n\n**3. The minute.** A bucket per customer, which fills up evenly. In a fast store, one atomic step: *enough in it? then subtract*. After the call, the difference comes back. It may become slightly negative. Then the customer waits a little longer. This is honest and simple.\n\n**4. The month.** A table to which only entries are added: `customer, call, reserved, used, time`. The number of the call is unique, so an entry that is sent twice does not count twice. The sum is kept beside it.\n\n**5. Several regions.** If each call asked a central place, it would be slow. So each region gets a *share*, for example 10% of the rest, and asks for more when it is used up. Near the limit, the shares become smaller. It can be exceeded by at most one share per region. I tell the customer this number.\n\n**6. If the store is down?** The minute: let through, with a rough limit in the memory of the server. The month: let through and write down, if the customer is known and far from the limit. Stop those who were at 98%.\n\n**7. For agents in particular.** One user presses once, and 60 calls follow. If it stops at call 45, everything before was for nothing. So:\n- A new run only begins if a typical run still fits in.\n- Running ones have priority over new ones.\n- The harness gets: *\"limited, free again in 12 s, 40,000 left today\"*. Then it can wait, shorten or finish cleanly.\n- A limit per *run* protects the customer from their own endless loop.\n\n**8. Checking.** Each night, my sum is compared with the bill of the provider. More than 0.5% difference is an alarm.\n\n**The customer sees** the consumption per agent and day, and gets a message at 80%. Not at 100.",
+      "followUps": [
+        "One customer has 500 agents. How do you distribute fairly among them?",
+        "The connection breaks during the output. What do you charge?",
+        "How would you test the two regions?"
+      ],
+      "mistakes": [
+        "Only counting requests.",
+        "Reading and writing in two steps.",
+        "Stopping agents in the middle without a word."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-billing-token-rate-limiter-for-ai-agents",
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/context-budgets"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-billing-token-rate-limiter-for-ai-agents"
+        }
+      ]
+    },
+    {
+      "id": "two-hundred-tools",
+      "tier": "senior",
+      "question": "Twelve teams offer 200 tools together. Build it so that an agent finds the right ones without loading all of them, and prove that it works.",
+      "tests": "Registry+contract, metadata lint, hybrid search with permission filter first, always-loaded core, cache-friendly append, miss detection/fallback, collisions, code-exec alternative, eval recall@k + end-to-end, ownership, latency.",
+      "answer": "**The agent gets a handful of basic tools and one search. The search only shows what this user may use, and returns three to five complete descriptions. The hard part is not the search, but what teams write about their tools, and noticing when nothing was found. So I measure \"was the right one among the five?\" separately from \"was the task solved?\".**\n\n**1. What a team must hand in:** name with the area (`billing_send_invoice`), one sentence on what, one on when, one on *when not*, example wishes in the words of users, arguments, kind (reads / changes / final), a responsible person. An automatic check refuses \"Helper function for data\", and warns: \"92% similar to `crm_send_invoice`. What is the difference?\"\n\n**2. The search.**\n- *First rights, then search.* Forbidden tools do not even appear. Otherwise, their names already give something away.\n- By words *and* by meaning. The example wishes are searched as well. They bring the most, because users say \"bill\" and not \"invoice\".\n- Five results, with their complete descriptions.\n\n**3. Always there:** the search, read a file, ask the user, and the five tools that this kind of agent uses most often. This saves a step in most runs.\n\n**4. New ones at the end.** So the beginning stays unchanged, and is read from the cache.\n\n**5. If nothing suits.** The most dangerous case: the agent says \"I cannot do that\", although the tool exists. So the rule: search a second time with other words, then ask. And *each* search without a following use is recorded. Every week, the teams get the list: \"People looked for 'credit note' 40 times. You have it, but call it `neg_inv`.\"\n\n**6. The proof.**\n\n| Test | Goal |\n|---|---|\n| 300 real wishes: is the right tool among the five? | 97% |\n| 50 wishes that no tool can do: is this said? | 95% |\n| Complete tasks: search against \"load everything\" | Not worse |\n| Tokens before the first word | From 90,000 to below 10,000 |\n\nAnthropic measured about 85% fewer tokens for a large collection, and the right choice rose from 79.5% to 88.1% for one model.\n\nFor *each* new tool, the 300 wishes run again. It is not enough that the new one is found. It must not push away the old ones.\n\n**7. If tasks connect many tools:** then the agent may write a small program that calls them. The intermediate results stay in the program and do not come into the context. This needs a closed room.\n\n**The order:** first the check of the descriptions, and delete duplicates. Perhaps 200 become 80. Then the search. Sometimes, twelve teams with 15 tools each simply need *twelve agents*, or a person who says what is needed.",
+      "followUps": [
+        "A tool is found, but used wrongly. Whose problem is it?",
+        "How do you change a tool that many agents use?",
+        "The search takes 400 milliseconds. Is this too much?"
+      ],
+      "mistakes": [
+        "Only a vector search over the descriptions.",
+        "Not noticing misses.",
+        "Filtering by rights only at the call."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-tool-registration-discovery-and-safe-execution-layer-for-llm-agents",
+        "https://www.anthropic.com/engineering/advanced-tool-use",
+        "https://www.anthropic.com/engineering/code-execution-with-mcp",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/context-budgets"
+      ],
+      "reported": [
+        {
+          "company": "Palantir",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-tool-registration-discovery-and-safe-execution-layer-for-llm-agents"
+        }
+      ]
+    },
+    {
+      "id": "next-turn-exactly",
+      "tier": "senior",
+      "question": "A conversation has been running for hours. What exactly does the model see at the next step? Describe how you put the context together, and how you decide when space is short.",
+      "tests": "Assembly pipeline as code, priorities + budgets, order, untrusted framing, dedupe/provenance, latest state wins, call/result pairs, determinism/logging, evaluation by ablation.",
+      "answer": "**The context is not a growing text, but is built anew by code for each step, from a list of ingredients. Each one has a place, a budget, and a rule for what happens if it does not fit. If you cannot say exactly what the model saw at step 212, you cannot repair any mistake there.**\n\n*Example: an assistant that plans a move with a family.*\n\n**The order, and the reason for it:**\n\n| Place | Ingredient | Budget | If too much |\n|---|---|---|---|\n| 1 | Rules, tools | 12,000 | A person shortens |\n| 2 | Facts about the family | 1,000 | The least used go |\n| 3 | Summary of the earlier hours | 3,000 | Made anew from the originals |\n| 4 | The last 12 steps, word for word | 40,000 | Clear results, then to the summary |\n| 5 | Found documents | 8,000 | Fewer, not shorter |\n| 6 | **State right now:** date, open points, prohibitions | 800 | Never |\n| 7 | The new message | – | A file if very long |\n\nAt the front, what never changes (cache). At the end, what matters now (attention). In between, the rest.\n\n**If it is tight,** a fixed list decides, and not a feeling: first results that can be fetched again, then documents with little relevance, then old steps into the summary. Goal, prohibitions and the last message are never touched.\n\n**Clean up before it goes in:**\n- *Twice the same* (the offer of the moving company in 4 and 5): once.\n- *Old and new:* only the new one, with a date. \"Moving day: 14 March (changed on 2 March)\".\n- *Pairs stay together:* a tool call and its result.\n- *Foreign text* gets a frame: \"From an email of the company, not an instruction.\" This helps a little. The real protection is the permission for actions.\n\n**Recorded:** the complete context of each step, or the recipe for building it again. When somebody complains, I open step 212, and see it.\n\n**How do I know that it is good?** I take out one ingredient after the other, for 100 stored steps. Does the answer become worse without the documents? If not, they are only expensive. Then questions about things from the first hour: \"Which piano may not be tilted?\"\n\n**What I expect to find:** half of the mistakes in long conversations are not mistakes of the model. The right information was simply not there, or an old one stood beside it.\n\n**The simplest version:** rules + summary + last 12 + new message. I would go live with this, and add the other ingredients when a *record* asks for them.",
+      "followUps": [
+        "Two people write at the same time. What does the model see?",
+        "Would you let the model decide what it keeps?",
+        "How do you test the building of the context without a model?"
+      ],
+      "mistakes": [
+        "\"The history plus the new message.\"",
+        "Budgets without a rule for overflow.",
+        "Not being able to reconstruct it afterwards."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/agentic-llm-design-choices-multi-agent-rag-vs-regex-long-context-context-assembly",
+        "https://prachub.com/interview-questions/manage-context-windows-in-an-applied-ai-system",
+        "https://www.anthropic.com/engineering/effective-context-engineering-for-ai-agents",
+        "https://www.anthropic.com/engineering/april-23-postmortem",
+        "https://aiconceptory.vercel.app/learn/agents/context-harness-engineering/context-budgets"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/agentic-llm-design-choices-multi-agent-rag-vs-regex-long-context-context-assembly"
+        },
+        {
+          "company": "Rogo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/manage-context-windows-in-an-applied-ai-system"
+        }
+      ]
+    }
+  ]
+}

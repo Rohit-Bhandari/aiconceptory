@@ -3,10 +3,232 @@ title: "Context budgets and compaction"
 description: "Keep an agent inside its context window with compaction and truncation."
 id: "16-context-budgets"
 number: "16.2"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 26
 difficulty: intermediate
 topics: ["Context budgets","Compaction and summarisation","Truncating tool output","Deferred tool loading"]
 ---
+
+You connect your agent to five services: GitHub, Slack, Sentry, Grafana and Splunk. This is quickly done, and each one brings useful tools. Then you write your first message: "Hello".
+
+At this moment, about **55,000 tokens** are already used. The descriptions of the 58 tools stand in the context, and are read again in each step. Anthropic has even seen setups in which it was 134,000. The agent has not done anything yet, and its head is already half full.
+
+A context window is like a suitcase. In [lesson 11.4](/learn/llms/prompting-context/context-engineering), you decided *what* is worth packing. In [lesson 15.6](/learn/agents/agent-fundamentals/memory-state), you saw what gets lost when you squeeze it. Now we plan the space, as you plan money: **how much does each part get, and what happens when it is used up?**
+
+Sierra lets you write the code for this: if there are more than 20,000 tokens, reduce them to 10,000. OpenAI asks what changes when a context window becomes larger. AMD wants to know how an agent can have a hundred skills without carrying them around. By the end of this lesson you will be able to:
+
+- make a budget for an agent, and calculate when it is full,
+- choose between clearing, summarising and starting again,
+- cut long tool results without losing the one important line,
+- give an agent many tools without paying for all of them.
+
+## Context budgets
+
+First, why save at all? There are models with a million tokens. Two reasons remain, however large the window is.
+
+**You pay for everything again in each step.** An agent with 60 steps does not read its context once, but 60 times. The cache of the provider makes this cheaper, but not free.
+
+**A full head thinks worse.** Developers know this from practice and have a rude name for it:
+
+<VideoEmbed id="rmvDxxNubIg" title="The dumb zone" credit="AI Engineer" start={355} end={393} />
+
+The 40% in the video are a rule of thumb, and not a law. It depends on the model and the task. But the direction has been measured often. So the goal is not "just below the limit", but **as empty as possible**.
+
+### A budget on paper
+
+Let us take an agent that looks for bugs in a web shop. Its window has 200,000 tokens. Do not begin with what you would like to put in. Begin with what must stay free:
+
+| Part | Budget | If it is more |
+|---|---|---|
+| Answer and thinking | 20,000 | Never touch this |
+| Rules | 3,000 | Shorten the rules |
+| Descriptions of the tools | 7,000 | Load them when needed |
+| Goal and plan | 2,000 | Never shorten |
+| Old steps | 40,000 | Clear, then summarise |
+| The last steps, word for word | 50,000 | Cut each result |
+| **Reserve** | 78,000 | For surprises |
+
+The middle column is a decision of yours, and the numbers will be different for you. The right column is more important. **A limit without a plan for "what then?" is only a number.**
+
+Now try it. Here you can see what happens over 60 steps:
+
+<ContextBudget />
+
+Begin with the default setting: the agent is full at step 13. Then change *one* thing at a time. No single one is enough to make it both safe and cheap. All three together (load tools when needed, cut results, clear old ones) read 2.7 million tokens. The most expensive way that also gets to the end reads 7.1 million, for the same work.
+
+**Look into your own agent first.** In most of them, one part is far too large, and it is not the one you think. Claude Code has the command `/context` for this:
+
+<VideoEmbed id="-uW5-TaVXu4" title="Where do 95,000 tokens go?" credit="Matt Pocock" start={312} end={356} />
+
+If your framework has nothing like this, count it yourself. It takes five lines, and you will find them in the notebook.
+
+## Compaction and summarisation
+
+The history grows. What do you do with old steps? There are three ways, and they differ in what is lost.
+
+| Way | What happens | What is lost |
+|---|---|---|
+| **Clear** | Old *results* are replaced by "removed". Thoughts and calls stay | Only what can be fetched again |
+| **Summarise** (compaction) | A model writes a short version of everything | Nobody knows exactly what |
+| **Start again** | A new agent, with a handover on one page | Everything that is not on the page |
+
+### Clear first
+
+In a coding agent, the results of tools are about **84%** of each step: files, search results, logs. The thoughts of the agent are only a small part. And most results are needed only once. The agent has read the file and has drawn its conclusion.
+
+Researchers at JetBrains compared the ways in 2025, with 500 real programming tasks. "Clear" means here: only the last 10 results stay.
+
+| Qwen3-Coder 480B | Solved | Price per task |
+|---|---|---|
+| Keep everything | 53.4% | 1.29 dollars |
+| Clear old results | **54.8%** | **0.61** |
+| Summarise by a model | 53.8% | 0.64 |
+
+Half the price, and not worse. The simple way was as good as the clever one. With other models, it looked similar in most cases, but not in all: one lost four points through clearing. So measure it with yours.
+
+There was also a surprise. With summaries, the agents worked *longer*, about 15% more steps. A possible reason: the summary sounds confident, and smooths over the signs that they were stuck. "Several approaches were tested" hides that it was the same one three times.
+
+**The number 10 is not a law of nature,** either. In another agent, the best value was different.
+
+### Then summarise
+
+Sometimes, clearing is not enough. Then a model writes a summary. From lesson 15.6 you know the most important rule: say what must survive. Here are the rules for the *moment*:
+
+- **Early enough.** If you wait until the window is full, there is no space for writing the summary. Begin at 70 to 80%.
+- **Not in the middle of something.** After a finished step is a good moment. A tool call and its result must stay together. If one is missing, many providers reject the request.
+- **Fresh material after it.** The last few steps and the files that are being worked on stay word for word.
+- **Not too often.** With each summary, the beginning of the text changes, and the cache of the provider is lost. Many small shortenings can be more expensive than none.
+
+The last point was a part of the story in lesson 16.1. Claude Code was supposed to throw away old thoughts *once*, after a break of an hour. Because of a bug, it did this in *each* step. Two things followed: the agent forgot why it had done something, and as the cache was lost each time, users reached their limits sooner. **One mistake in the clearing made it both more stupid and more expensive.** And it was hard to find, because it only appeared after a long break.
+
+### Or start again
+
+Some models get nervous when they feel the end of their window coming. They hurry and finish early. The engineers at Anthropic call this *context anxiety*. A summary did not help one of their models against it, but a complete restart did: a new agent with an empty head and one page of handover.
+
+It is also the best way when an agent has gone astray. Whoever has been wrong ten times sees ten wrong examples in front of them.
+
+<Mermaid chart={`flowchart TD
+  A{"More than 70% full?"} -->|"no"| B["Go on"]
+  A -->|"yes"| C["Clear old results"]
+  C --> D{"Still too full?"}
+  D -->|"no"| B
+  D -->|"yes"| E{"Is it on the right way?"}
+  E -->|"yes"| F["Summarise, keep the last steps"]
+  E -->|"no"| G["Start again, with a handover"]
+  F --> B`} />
+
+## Truncating tool output
+
+One careless command returns 5,000 lines. No plan helps if a single result fills half the suitcase. So **each tool gets an upper limit**. In Claude Code, it is 25,000 tokens per result.
+
+But what do you cut? The usual answer: "Take the first 1,000 characters." We built 18 logs of 240 lines each. One line said which test had failed, near the beginning, in the middle or near the end:
+
+| What the model gets | The error is still in it | Tokens |
+|---|---|---|
+| Everything | 18 of 18 | 4,125 |
+| The first 1,000 characters | **6 of 18** | 494 |
+| The first 500 and the last 500 | 12 of 18 | 499 |
+| Lines with "error" or "failed", and the last 3 | **18 of 18** | **80** |
+
+Then we asked our small model which value had been expected. With the *complete* log, it was right in 12 of 18 cases: when the error stood near the beginning, it named the wrong number. With the 80 tokens, **18 of 18**. So cutting well does not only save money. It makes the answer better.
+
+What suits which result?
+
+| Result | Cut like this |
+|---|---|
+| Log, test run | Lines with errors, a few around them, and the end |
+| File | The lines asked for, and "1,240 lines in total" |
+| Search | 20 matches with one line each, and "340 in total" |
+| Table | Names of the columns, 5 rows, number of rows |
+| Website | The main text, without menus |
+
+**Never cut silently.** This is the most important rule of this section. If the agent does not know that something is missing, it believes it has seen everything. "There are no errors" is then a wrong statement, made with a good conscience. So the tool says three things: *what* is missing, *how much*, and *how to get it*.
+
+```python
+def shorten(text, path, keep=8):
+    """Keeps lines with errors and the end. The rest goes into a file."""
+    lines = text.split("\n")
+    if len(lines) <= 3 * keep:
+        return text
+    save(path, text)                                   # nothing is lost
+    bad = [l for l in lines if "error" in l.lower() or "fail" in l.lower()]
+    shown = bad[:keep] + ["..."] + lines[-keep:]
+    return "\n".join(shown) + (
+        f"\n[{len(lines)} lines in total, {len(bad)} with errors. "
+        f"Everything is in {path}. Read a part with read_file(path, from, to)]")
+```
+
+Look at the line with `save`. This is the trick of good harnesses: **the full result goes into a file, and only a pointer into the context.** The agent can look things up as often as it likes. And if the context is cleared later, the file is still there.
+
+## Deferred tool loading
+
+Back to the 58 tools. You do not want to remove them. But today you need three.
+
+The idea comes from daily life. You do not carry your whole toolbox to the kitchen. You know that it stands in the cellar, and what is in it. For agents, this is called **progressive disclosure**: first the name, then the instructions, then the details, each only when it is needed.
+
+**For tools:** the agent begins with one single tool, the *search*. It writes "send invoice", and gets three suitable descriptions. Only these come into the context.
+
+| 50 and more tools, measured by Anthropic | Tokens before the first word |
+|---|---|
+| Load everything | about 77,000 |
+| Search when needed | about 8,700 |
+
+And the accuracy *rose*, for one model from 49% to 74%, for a newer one from 79.5% to 88.1%. Similar names no longer get in the way.
+
+**For instructions,** it works in the same way. A *skill* is a folder with a text. The agent always sees only one line of it: name, and when it is useful. A hundred skills are then about as long as one page. If one fits, the agent opens it.
+
+### What does it cost?
+
+Nothing is free. Weigh it up:
+
+| | Load everything | Load when needed |
+|---|---|---|
+| Up to about 10 tools | **Simple and good** | Unnecessary detour |
+| 50 tools, 3 needed | Expensive, confusing | **Good** |
+| Same tools in each run | **Good**, the cache helps | One more step each time |
+| The search does not find it | Cannot happen | The agent believes it cannot do it |
+
+The last row is the new danger. If a tool is called `proc_inv_2`, no search for "send invoice" finds it. So good names become even more important. And a few tools that are always needed are loaded from the beginning.
+
+We tested this with our small model, too: which of 10, 40 or 75 tools suits the wish? It was right in 10, 9 and 9 of 10 cases. So for a simple choice with one line per tool, the number did hardly any harm. The *space* was the problem: seven times as many tokens. With long descriptions and similar tools, it looks different. Measure before you build something complicated.
+
+**A tip about the cache:** new tools are added at the *end*. If they were inserted at the beginning, the whole text behind them would have to be read again at full price.
+
+## The order in which you save
+
+1. **Look.** Which part is the largest?
+2. **Cut results,** with a pointer to the file. This nearly always brings the most.
+3. **Clear old results.** Simple, cheap, and hardly any loss.
+4. **Load tools when needed,** if you have more than about 15.
+5. **Summarise.** Only now, because here something can be lost.
+6. **Give work to a helper** with its own context. This is the next lesson.
+
+After each step, measure two things: the tokens *and* the solved tasks. Saving is only good if the second number does not fall.
+
+## Notebook
+
+The notebook contains the logs and a small shop agent. Choose a runtime with a GPU (it is free), then it takes about 5 minutes. You will see:
+
+- a counter that shows where your tokens go,
+- four ways to cut a log, and what the model makes of them,
+- clearing old results in ten lines,
+- a search for tools, and a wish that it does not find.
+
+<OpenInColab notebook="notebooks/context-harness-engineering/context-budgets.ipynb" />
+
+### Common mistakes
+
+- **"We have a million tokens."** You pay for them in each step, and the head becomes full anyway.
+- **Forgetting the space for the answer.** Then it breaks off in the middle.
+- **Cutting silently.** The agent thinks it has seen everything.
+- **Only keeping the beginning.** In logs, the important line is often at the end.
+- **Summarising at 99%.** There is no more room for the summary.
+- **Shortening a little in every step.** This destroys the cache, and can be more expensive.
+- **Tearing a call and its result apart.** The next request fails.
+- **Counting only the tokens.** An agent that saves half and solves less is not cheaper.
+
+## Interview questions
+
+<InterviewQA lesson="16-context-budgets" />
