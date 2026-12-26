@@ -3,10 +3,279 @@ title: "Case studies"
 description: "Walk through two real-style enterprise RAG designs."
 id: "14-rag-case-studies"
 number: "14.8"
-status: planned
+status: published
 hot: false
 lab: false
 minutes: 30
 difficulty: advanced
 topics: ["Enterprise knowledge assistant","Customer-support RAG","Design choices and trade-offs","What went wrong and how it was fixed"]
 ---
+
+In February 2024, the payment company Klarna reports a success. In its first month, an AI assistant had 2.3 million conversations with customers. It does the work of 700 full-time employees, says the company.
+
+In May 2025, Klarna is looking for people again. A customer should always be able to speak with a human. The head of the company says that cost had been too important in the decision, and that the result was lower quality.
+
+The assistant was not useless. Klarna kept it for the simpler questions. The mistake was not in the model. It was in the *design*: which questions does the machine answer, and which ones does a person answer?
+
+That is the topic of this last lesson of the module. We design two systems from beginning to end, and see what real companies learned.
+
+Google asks how you would plan a RAG project. OpenAI, Microsoft and Amazon ask for an assistant for internal documents. Sierra asks for a support assistant that hands over to people. By the end of this lesson you will be able to:
+
+- start a design with the right questions, and not with a vector database,
+- design a knowledge assistant and a support assistant,
+- explain each decision and its price,
+- avoid mistakes that other companies already made.
+
+### First ask, then draw
+
+Eight questions, before you draw a single box. The two examples of this lesson give very different answers:
+
+| Question | Knowledge assistant | Support assistant |
+|---|---|---|
+| Who asks? | 8,000 employees | Millions of customers |
+| What does a wrong answer cost? | An hour, sometimes much more | Money, trust, a court |
+| May everybody see everything? | **No** | Help pages yes, accounts no |
+| How many documents? | 2 million, chaotic | 900, maintained |
+| How quickly do they change? | All the time | Weekly, but then at once |
+| How quickly must it answer? | Some seconds | First word within 2 seconds |
+| May it *do* something? | Rarely | Yes: refund, change a contract |
+| Who helps if it does not know? | A colleague | A person, immediately |
+
+Look at the fourth row. The first system has a *search* problem. The second one has a *decision* problem. So the two designs look different, although both are called RAG.
+
+## Enterprise knowledge assistant
+
+A manufacturer of wind turbines has 8,000 employees. Knowledge lies in a wiki, on network drives, in tickets, emails and 30 years of PDFs. Somebody from Uber describes the same problem in their company:
+
+<VideoEmbed id="nsZRRhM-AT8" title="The answer exists, but where?" credit="Feature Store Org" start={117} end={151} />
+
+### A short calculation
+
+It takes three minutes, and prevents wrong decisions:
+
+- 8,000 people × 2 questions per day = 16,000 questions. In eight hours, this is about **1 every two seconds**, and 3 per second at the busiest time. *Not a problem of speed.*
+- 2 million documents × 10 pieces = 20 million pieces. With 768 numbers of 4 bytes each, this is about 60 GB, compressed 15 GB. *Fits on one large computer.*
+- 200 changes per minute at the busiest time. *This is the real work.*
+
+So the difficult parts are not size and speed. They are **rights, freshness and chaos.**
+
+### The design
+
+<Mermaid chart={`flowchart TD
+  A["Wiki, drives, tickets, PDFs"] --> B["Readers: text, tables, rights, owner, date"]
+  B --> C["Cut at headings, title in front"]
+  C --> D["Index: words + vectors + rights"]
+  Q["Question"] --> R["Complete it, find the kind of question"]
+  R --> S["Search with the rights of this person"]
+  D --> S
+  S --> T["Sort, keep the best 8"]
+  T --> U["Answer with sources, or: I find nothing"]
+  U --> V["Check sources and rights once more"]`} />
+
+| Decision | Choice | Because |
+|---|---|---|
+| Search | Words **and** vectors | Part numbers such as "WT-3.2-B7" ([13.1](/learn/rag/advanced-retrieval/hybrid-search-rrf)) |
+| Rights | Filter in the search, check again before the answer | A leak ends the project ([14.1](/learn/rag/enterprise-rag/access-control)) |
+| Changes | Messages, and a comparison at night | Old rules are dangerous ([14.3](/learn/rag/enterprise-rag/index-freshness)) |
+| Old versions | Only valid documents in the search | Five versions of each manual |
+| Numbers and tables | Database question, not text search | "How many turbines in Spain?" |
+| Unknown | "I find nothing. Ask the team …" | Better than guessing ([14.4](/learn/rag/enterprise-rag/grounding-citations)) |
+
+### In which order do you build it?
+
+| Weeks | Work | Result |
+|---|---|---|
+| 1–2 | 150 real questions from three departments, with right answers | You can measure |
+| 3–4 | One source, one department, simple search | A first honest number |
+| 5–8 | Rights, second source, read 50 mistakes per week | The largest mistakes are gone |
+| 9–12 | 300 people use it. Weekly review | Decision: continue, change or stop |
+
+Many teams begin with "connect all 40 sources". Then after six months they have everything, and nothing works well.
+
+### What Uber learned
+
+Uber's assistant *Genie* answers questions in the internal chat. Before it was allowed to answer questions about security and data protection, experts wrote more than 100 test questions. The documents were more than 40 PDFs with rules. The result was **not good enough**, and the start was stopped. This is what a test set is for.
+
+The reason was not the language model:
+
+<VideoEmbed id="4E5I6aiqJ30" title="Tables over five pages were cut to pieces" credit="Olena's Data & Engineering Corner" start={149} end={182} />
+
+The team changed three things. Documents and tables are read properly and get summaries and typical questions. Before the search, a model improves the question and chooses the fitting documents. And a second search looks for exact words. Afterwards, there were 27% more acceptable answers and 60% fewer wrong pieces of advice (compared with before). One more change was just as important: a model as judge reduced the time for one test **from weeks to minutes**. So the team could try many ideas.
+
+## Customer-support RAG
+
+Now an internet provider. 400,000 people per month write or call. "My internet is slow." "Why is my bill higher?" "I am moving house."
+
+### Sort first
+
+Do not look at the documents first, but at the *questions*. Take 500 real ones and sort them by what has to be **done**:
+
+| Kind | Example | Needs | Risk |
+|---|---|---|---|
+| **Explain** | "How do I restart the box?" | Help pages | Low |
+| **Look up** | "When does the engineer come?" | Data of this customer | Medium |
+| **Change** | "Cancel my contract" | Action in a system | **High** |
+| **Listen** | "I have been without internet for a week!" | A person | High |
+
+RAG only solves the *first* row. This is the most important sentence about support assistants. Whoever forgets it builds a machine that explains to an angry customer, very politely, what a router is.
+
+<Mermaid chart={`flowchart TD
+  A["Message"] --> B{"What has to be done?"}
+  B -->|"explain"| C["Search help pages, write answer"]
+  B -->|"look up"| D["Check identity, ask the system"]
+  B -->|"change"| E["Check identity and rules, ask: really?"]
+  B -->|"listen, or: I want a person"| H["Person, with a summary"]
+  C --> F{"Supported by the page?"}
+  D --> F
+  F -->|"yes"| G["Answer"]
+  F -->|"no"| H
+  E --> G
+  E -->|"above the limit"| H`} />
+
+### Start with the staff
+
+There is a safer first step: the assistant does not answer the customer, but helps the *employee*. It searches similar old cases, and suggests an answer. A person reads it before it goes out.
+
+LinkedIn did this for its support team. Two ideas are worth remembering:
+
+- **A ticket is not a text.** It has a problem, steps, a cause and a *solution*. If you cut it like a book, you find the problem in one piece, and the solution stays in another one. LinkedIn stores each ticket as a small tree, and connects related tickets.
+- **They tested it honestly.** Half of the team, chosen at random, used the tool. The others worked as before. After about six months, the typical (median) time per case was 5 hours and not 7. The average fell from 40 to 15 hours. So the *long* cases became much shorter.
+
+### Check every answer
+
+The delivery service DoorDash lets its assistant answer couriers directly, thousands per day. Each answer is checked **before** it is shown:
+
+1. A quick, cheap comparison: is the answer very similar to the help page? Then it is fine.
+2. Only if not: a language model checks whether the answer is supported, fits the conversation and follows the company's rules.
+3. If it fails, the case can go to a person.
+
+First, the team had checked everything with the large model. This was too slow and too expensive. With two steps, invented answers fell by 90%, and serious breaches of the rules by 99%, writes the company.
+
+A second detail: people rarely ask in one clean sentence. They write six short messages. So the system first summarises the conversation into *one* problem, and searches with this.
+
+### Handing over is a part of the product
+
+When should the machine stop? Good rules look at facts, and not at the mood:
+
+<VideoEmbed id="Dcws_uDvKHs" title="Three good reasons to hand over" credit="Software Engineering Unpacked" start={21} end={74} />
+
+And *how*? The worst handover is: "Please describe your problem again." So the person gets a card:
+
+```text
+Customer:     no. 48213, identity checked by code
+Wants:        internet back, or a discount for 7 days
+Already done: box restarted, line tested: fault in the street
+Promised:     nothing
+Next step:    technician; discount above the limit of the assistant
+```
+
+If nobody is free, say so: "The next person is free in about 12 minutes. Shall we call you?" A machine that pretends that somebody is coming is worse than none.
+
+## Design choices and trade-offs
+
+There is no best architecture. There are decisions, and each one has a price.
+
+### Which questions may the machine answer alone?
+
+Imagine 1,000 customer messages. For each one, the system estimates how certain it is. Above your limit, it answers alone. Below it, a person answers. A person costs 6 dollars per case, the machine 10 cents. And a wrong answer costs … that depends on the topic. Move the limit, and change the topic:
+
+<HandoverDesk />
+
+Three things to notice:
+
+- For **opening hours**, the machine may answer everything. A small mistake is cheap.
+- For **bills**, it should only answer when it is fairly certain.
+- For **cancelling a contract**, almost everything goes to a person.
+
+So *one* limit for everything is wrong. This is exactly what the averages in a dashboard do not show. (People make mistakes, too. For your own calculation, take the difference.)
+
+### Five decisions, and how to think about them
+
+| Decision | Rather this … | … if |
+|---|---|---|
+| **Buy** or build? | Buy | Standard sources, no special rights, small team |
+| Vectors or **words** first? | Words | Many names, codes, and quick changes |
+| Copy everything into an index, or ask the systems **live**? | Live | Order status, prices, accounts |
+| Fixed steps or an **agent**? | Agent | Several searches depend on each other |
+| Help **staff** or customers first? | Staff | Wrong answers are expensive |
+
+**A surprising example for the second row:** Dropbox also builds a search over all applications of a company. The obvious way would be a large vector index. Dropbox decided differently: a classic word search finds the documents, they are cut only *at the moment of the question*, and an embedding model sorts the pieces. For more than 95% of the questions, the search takes less than 2 seconds, and no huge vector index has to be kept up to date. The team did not follow a fashion, but its own measurements.
+
+### How to explain it in an interview
+
+After each choice, say one sentence with this pattern:
+
+> "I take **A** and not **B**, because here **C** is important. The price is **D**. I would change it if **E**."
+
+For example: "I filter rights in the search and not afterwards, because one leak would end the project. The price is a more complicated index. I would change it if everybody could read everything." In this way, people hear that you *decide*, and do not recite.
+
+## What went wrong and how it was fixed
+
+### Real cases
+
+| Who | What happened | What we learn |
+|---|---|---|
+| **Cursor**, April 2025 | Users were suddenly logged out. The support bot "Sam" explained: one device per subscription is a new rule. There was no such rule. It was a bug. People cancelled | A bot must say "I find no rule about this". And it must say that it is a bot |
+| **DPD**, January 2024 | After an update, the parcel bot swore and called its own company the worst | Test each update. Be able to switch it off in one minute |
+| **Air Canada**, 2022–2024 | Wrong refund rule. The company had to pay | Your bot speaks for you ([14.4](/learn/rag/enterprise-rag/grounding-citations)) |
+| **Klarna**, 2024–2025 | Cost was too important, quality fell | Always a way to a person |
+| **Uber**, 2025 | Too many bad answers in the test | They found it *before* the start |
+
+DPD's case in the news:
+
+<VideoEmbed id="dnCO89xRzJs" title="A poem about its own bad service" credit="ITV News" start={8} end={59} />
+
+**Look at Cursor once more.** The interesting mistake is not the invention. *Many people asked the same new question within hours.* This was the best alarm that the company could have had: "Something is broken." But the bot answered each one alone, friendly and wrong. So a support assistant needs one more part: **if a new question suddenly appears often, tell a person at once.** Your customers find a bug before your monitoring does.
+
+### Our two projects, three months later
+
+No plan survives real users. This is what the two teams of our examples wrote down (invented, but typical):
+
+| Mistake | How it was noticed | Repair |
+|---|---|---|
+| Wind: maintenance plan from 2016 was cited | Expert in the weekly review | Period of validity, old versions out |
+| Wind: nothing found for "WT32B7" | Many questions without a result | Different spellings of part numbers |
+| Wind: 40% of the questions were about holidays | Reading 50 questions | HR pages first. Nobody had asked HR |
+| Internet: "solved" although people called an hour later | Compared with the phone list | New definition: no contact for 3 days |
+| Internet: bot explained a fault in the whole city to 900 people, one by one | An angry newspaper article | Ask the fault system first |
+| Internet: handover lost the photos | Complaints by the staff | One conversation, one owner, everything attached |
+
+None of these repairs is a better model.
+
+### One page before every start
+
+- [ ] 100+ real questions with right answers. A quarter without an answer.
+- [ ] Three people tried to break it for one hour.
+- [ ] Each person only sees what they may. Tested with a real account.
+- [ ] It says that it is a machine, and shows sources.
+- [ ] A way to a person, on every page.
+- [ ] A switch that turns it off, tried once.
+- [ ] Somebody reads 50 answers every week. A name stands here: ______
+- [ ] We know what would make us stop.
+
+If you can answer these eight points, you have understood this module.
+
+## Notebook
+
+A small exercise, about 10 minutes, without a GPU:
+
+- Estimate size and speed for a knowledge assistant in five lines.
+- Find the cheapest limit for handing over, for three topics.
+- See why old tickets must not be cut like books.
+- Notice a new problem from a sudden wave of similar questions.
+
+<OpenInColab notebook="notebooks/enterprise-rag/rag-case-studies.ipynb" />
+
+### Common mistakes
+
+- **Drawing before asking.** The eight questions come first.
+- **"Our support needs RAG."** RAG explains. It cannot look up or change anything.
+- **Connecting all sources at once.** One department, one source, one number.
+- **One limit of certainty for all topics.**
+- **Counting "no reply" as solved.** Ask whether the customer came back.
+- **No way to a person.** The hardest cases are the most important ones.
+- **Naming technologies in an interview without a reason and a price.**
+
+## Interview questions
+
+<InterviewQA lesson="14-rag-case-studies" />

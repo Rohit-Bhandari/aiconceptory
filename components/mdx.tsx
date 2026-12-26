@@ -89,6 +89,7 @@ import { CitationJudge } from '@/components/lesson/CitationJudge';
 import { BetterOrLuck } from '@/components/lesson/BetterOrLuck';
 import { FaultFinder } from '@/components/lesson/FaultFinder';
 import { FeedbackBias } from '@/components/lesson/FeedbackBias';
+import { HandoverDesk } from '@/components/lesson/HandoverDesk';
 import { TraceDetective } from '@/components/lesson/TraceDetective';
 import { WhoSeesWhat } from '@/components/lesson/WhoSeesWhat';
 import { ErasureTrace } from '@/components/lesson/ErasureTrace';
@@ -202,6 +203,7 @@ export function getMDXComponents(components?: MDXComponents) {
     BetterOrLuck,
     FaultFinder,
     FeedbackBias,
+    HandoverDesk,
     TraceDetective,
     WhoSeesWhat,
     ErasureTrace,

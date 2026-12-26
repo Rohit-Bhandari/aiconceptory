@@ -250,7 +250,7 @@ export const curriculum: Tab[] = [
         ['evaluating-rag', 'Evaluating RAG', 'h', 'Evaluate retrieval and generation separately and together.', ['Recall@k, MRR and nDCG', 'Faithfulness and answer relevance', 'Golden datasets', 'LLM-as-judge in RAG evals'], 27],
         ['rag-monitoring', 'Monitoring and feedback loops', 'i', 'Monitor a live RAG system and learn from user feedback.', ['What to log', 'User feedback signals', 'Latency and cost budgets', 'Closing the loop'], 26],
         ['debugging-rag', 'Debugging RAG', 'h', 'Tell a retrieval failure from a generation failure and fix it.', ['A debugging flow', 'Retrieval failure patterns', 'Generation failure patterns', 'Worked examples'], 27],
-        ['rag-case-studies', 'Case studies', 'c', 'Walk through two real-style enterprise RAG designs.', ['Enterprise knowledge assistant', 'Customer-support RAG', 'Design choices and trade-offs', 'What went wrong and how it was fixed']],
+        ['rag-case-studies', 'Case studies', 'c', 'Walk through two real-style enterprise RAG designs.', ['Enterprise knowledge assistant', 'Customer-support RAG', 'Design choices and trade-offs', 'What went wrong and how it was fixed'], 30],
       ]),
     ],
   },
