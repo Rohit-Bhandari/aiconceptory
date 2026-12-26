@@ -88,6 +88,8 @@ import { IndexSync } from '@/components/lesson/IndexSync';
 import { CitationJudge } from '@/components/lesson/CitationJudge';
 import { BetterOrLuck } from '@/components/lesson/BetterOrLuck';
 import { FaultFinder } from '@/components/lesson/FaultFinder';
+import { FeedbackBias } from '@/components/lesson/FeedbackBias';
+import { TraceDetective } from '@/components/lesson/TraceDetective';
 import { WhoSeesWhat } from '@/components/lesson/WhoSeesWhat';
 import { ErasureTrace } from '@/components/lesson/ErasureTrace';
 import { PageHeat } from '@/components/lesson/PageHeat';
@@ -199,6 +201,8 @@ export function getMDXComponents(components?: MDXComponents) {
     CitationJudge,
     BetterOrLuck,
     FaultFinder,
+    FeedbackBias,
+    TraceDetective,
     WhoSeesWhat,
     ErasureTrace,
     AgentRun,

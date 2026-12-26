@@ -3,10 +3,197 @@ title: "Debugging RAG"
 description: "Tell a retrieval failure from a generation failure and fix it."
 id: "14-debugging-rag"
 number: "14.7"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 15
+minutes: 27
 difficulty: advanced
 topics: ["A debugging flow","Retrieval failure patterns","Generation failure patterns","Worked examples"]
 ---
+
+"Why do the Philippines have so many typhoons?" A RAG system gets this question. The right answer stands in its documents: the country faces the Pacific Ocean, where 60% of the world's typhoons begin. But the system answers only something general about location and climate.
+
+What is wrong? A bad model? A bad prompt? Look at the sentence in the document: "In addition, **the country** faces the Pacific Ocean …"
+
+The word *Philippines* is not in this piece. It stood earlier in the text, and the text had been cut in between. So the search did not recognise the piece. A better model does not help here. A better prompt does not help either. The mistake was made weeks before the question, when the document was cut.
+
+This example comes from a study by researchers at Layer 6 AI. It shows why debugging RAG is a skill of its own: **the place where you see the mistake is rarely the place where it began.**
+
+Superhuman asks what you do if the information is there but does not reach the model. Vanta lets you debug a chatbot. Amazon asks how you improve a bot whose search is poor. By the end of this lesson you will be able to:
+
+- find the first step that went wrong, in minutes and not in days,
+- recognise typical failures of the search and of the model,
+- prove your suspicion with a small experiment,
+- repair it so that it stays repaired.
+
+## A debugging flow
+
+**The most common mistake is to change the prompt first.** It is easy, and it feels like work. But if the right text never arrived, you can write "Please answer correctly!!!" as often as you like.
+
+A document passes many stations before it becomes an answer. At each one, the right sentence can get lost:
+
+<Mermaid chart={`flowchart TD
+  A["1. Is it in a document?"] --> B["2. Was it read correctly?"]
+  B --> C["3. Is it whole, in one piece?"]
+  C --> D["4. Is it in the index, and may this user see it?"]
+  D --> E["5. Is it among the first 100 results?"]
+  E --> F["6. Is it still there after sorting?"]
+  F --> G["7. Is it in the final prompt?"]
+  G --> H["8. Did the model use it correctly?"]`} />
+
+So the method has five steps:
+
+1. **Repeat the case exactly.** Same question, same user, same version. For this, you need the [record from the last lesson](/learn/rag/enterprise-rag/rag-monitoring).
+2. **Find the right sentence.** You or an expert search for the sentence that contains the answer. This is the most important step. If there is none, you are finished: a document is missing.
+3. **Follow this sentence** from station 1 to 8. The *first* station where it disappears is the guilty one.
+4. **Prove it.** Change only this one thing. Does the answer become right?
+5. **Look for relatives.** Which other questions fail for the same reason?
+
+Somebody shows step 3 well here (the right sentence is called *gold evidence* there):
+
+<VideoEmbed id="TLINef2z4F8" title="Where does the right sentence disappear?" credit="VidyalAI" start={149} end={221} />
+
+### Try it
+
+A maker of coffee machines has an assistant for customers. Four customers got bad answers. Open station after station, and find the first one where the right sentence is lost:
+
+<TraceDetective />
+
+### One case is a story, fifty cases are a plan
+
+After one case, you know *one* mistake. Now take 50 bad answers, and write the guilty station beside each. Then count. What will you find?
+
+You often read that "73% of all RAG failures come from the search". Do not learn this number. In the study from the beginning, the same kind of system was tested on two collections. A model sorted the mistakes:
+
+| Main mistake was in | Company reports, laws, patient files | Wikipedia questions |
+|---|---|---|
+| Cutting | 30% | 0% |
+| Search | 32% | 22% |
+| Sorting | 7% | 2% |
+| **Writing** | 33% | **76%** |
+
+The Wikipedia texts had been cut carefully by people. So nothing could go wrong there. **Your numbers depend on your documents.** Count yourself.
+
+And one more result: this automatic sorting agreed with people on the station in only 58% of the cases. The model liked to blame the writing. People more often blamed the search. So let people sort the first 50 cases.
+
+## Retrieval failure patterns
+
+The right sentence exists, but the model never sees it. For the first check, search for **the right sentence itself**. Does it come in first place? Then the index is fine, and the *question* is too different. Does it not appear at all? Then it is not in the index, or it is broken.
+
+| What you see | Likely reason | Repair |
+|---|---|---|
+| The sentence cannot be found anywhere | PDF or table was read badly | [Better reading](/learn/rag/rag-foundations/minimal-rag-lab), check tables |
+| The piece says "it", "the device", "the country" | Cut in the wrong place | Put title and section in front of each piece |
+| Question says "chalk", manual says "scale" | Other words | Add word search, rewrite the question |
+| Error code "E07" is not found | Vectors do not understand codes | [Word search](/learn/rag/advanced-retrieval/hybrid-search-rrf) |
+| X200 found instead of X200S | Texts are almost equal | Filter by model |
+| Only half of a double question is found | Two topics, one search | Two searches |
+| "And with the other one?" finds nonsense | The conversation is missing | Write a complete question first |
+| Right piece in place 14, the model gets 5 | Order | Reranker, or more pieces |
+| Found for you, not for the customer | Rights or filter | Check the filter, not the search |
+
+**Three quick experiments** separate most cases:
+
+- *Word search instead of vector search.* If it finds the piece, you have a problem with codes, names or rare words.
+- *Exact search instead of the quick index.* Large indexes only look at a part of the vectors. If the slow, exact search finds the piece, the setting of the index is too sloppy.
+- *Search without a filter.* If the piece appears, the filter was wrong. Do this only as a test, never for real users.
+
+### Two answers can both be right
+
+Sometimes the search works, and the documents disagree. The manual from 2021 says, "Descale every three months." The one from 2025 says, "When the lamp is on." Somebody forgot to remove the old one. Here is what to do against this kind of mistake:
+
+<VideoEmbed id="xc63tFIIfeA" title="Old and new rule in the same database" credit="IBM Technology" start={189} end={224} />
+
+## Generation failure patterns
+
+The right sentence was found. The answer is still wrong. First, check station 7 again. **"Found" does not mean "the model saw it".** Somebody tells how this happened in their own project. The right document was in first place in all eight tests. But only its first 1,500 characters went into the prompt:
+
+<VideoEmbed id="Kohx4-c5jG4" title="Found, but cut off before the model" credit="The Machinist" start={76} end={156} />
+
+Only when you can see the sentence in the final prompt, look at the model:
+
+| What you see | Likely reason | Repair |
+|---|---|---|
+| Right with one passage, wrong with ten | Too much noise | Fewer passages, better sorting |
+| Condition is missing: "only for steel" | Read too quickly | Copy the important sentences first |
+| Facts from two machines are mixed | Pieces look alike | Write the model name in front of each piece |
+| Knows better than the manual | Answers from memory | "Only from the passages", check each statement |
+| Answers although nothing fits | Never allowed to refuse | [Permit "I don't know"](/learn/rag/enterprise-rag/grounding-citations) |
+| Sums are wrong | Models do not calculate reliably | Let code calculate |
+| Good, but as a long text and not as steps | Instruction is lost in the prompt | Put it at the end, show an example |
+
+**The best experiment:** give the model *only* the right passage, and ask again.
+
+- Now it is right → the other passages disturbed it. Send fewer.
+- Still wrong → it does not understand the passage or the task. Better instruction, quote first, stronger model.
+
+**And repeat it ten times.** Models do not always answer in the same way. If 3 of 10 are wrong, one good answer proves nothing. Many "repaired" mistakes come back a week later, because somebody tested once and was lucky.
+
+## Worked examples
+
+### Case 1: The wrong machine
+
+*"How do I clean the milk nozzle of the X200S?"* The answer describes pulling off a nozzle that this machine does not have.
+
+- **Right sentence:** "X200S: Press the milk button for five seconds. The nozzle cleans itself."
+- **Followed:** it is in the index. In the search, it is in place 6. The places 1 to 5 are from the X200, X210 and X300. Only five go into the prompt. **Lost at station 6.**
+- **Reason:** all manuals are 95% equal. For the vectors, X200 and X200S are the same.
+- **Experiment:** the same search, only in documents of the X200S: place 1.
+- **Repair:** recognise the model name in the question, and filter by it. If no model is named, ask: "Which machine do you have?"
+- **Relatives:** 31 of the 50 bad answers concerned machines with similar names.
+
+A larger model would have written the wrong instruction more elegantly.
+
+### Case 2: The lost table
+
+*"My machine shows E07."* Answer: "I find nothing about E07."
+
+- **Right sentence:** row 7 of a table: "E07 – Water tank not in place – Push it in until it clicks."
+- **Followed:** it is in the PDF. In the stored text stands: "E05 E06 E07 Pump blocked Too hot Water tank not in place". The table was read column by column. Nobody can see any more what belongs together. **Lost at station 2.**
+- **Experiment:** write this one row by hand as a sentence and put it into a test index. The answer is right.
+- **Repair:** read tables row by row. Each row becomes one piece: "Error E07 on the X200: water tank not in place. Push it in until it clicks."
+- **Relatives:** all 214 error codes in 18 manuals. After the repair, the team lets a program check that each code from E01 to E99 can be found.
+
+### Case 3: Only sometimes wrong
+
+*"Can I descale with vinegar?"* Sometimes the answer is "No, it damages the seals." And sometimes, "Yes, vinegar is a well-known household remedy."
+
+- **Right sentence:** "Never use vinegar. It damages the seals."
+- **Followed:** the sentence is in the prompt every time. **Lost at station 8.**
+- **Experiments:** ten times with all passages: 3 wrong. Ten times with only the right passage: 0 wrong. Another passage says, "Vinegar is often used for *kettles*."
+- **Reason:** two things together. A passage about kettles disturbs, and the model knows from its training that people clean with vinegar.
+- **Repair:** the instruction demands to quote the deciding sentence first. In addition, a check: does each statement stand in the passage about *this* machine? Now 0 of 50 are wrong.
+- **Relatives:** all warnings that begin with "Never". They get their own small test set, because here a mistake is expensive.
+
+### After the repair
+
+1. **Run the whole test set, not only this case.** Smaller pieces repair one question and break three others.
+2. **Put the case into the test set,** with the guilty station.
+3. **Count again.** In the study, the researchers repaired the most frequent mistakes in cutting, search and sorting. The wrong answers fell from 832 to 534. And now the *writing* was the largest group, with 54%. This is no step back. The first mistake had hidden the second one.
+
+So debugging does not end. But each round takes less time, because you know the way: right sentence, first station, small experiment.
+
+## Notebook
+
+A small exercise, about 10 minutes, without a GPU:
+
+- Follow the right sentence through a small RAG system for coffee machines.
+- Let code find the first station where it is lost, for eight questions.
+- Repair the reading and the cutting, and count again.
+- Find the second mistake that was hidden behind the first.
+
+<OpenInColab notebook="notebooks/enterprise-rag/debugging-rag.ipynb" />
+
+### Common mistakes
+
+- **Changing the prompt first.** Look at what the model received.
+- **"It was found, so the model saw it."** Look at the final prompt.
+- **Changing three things at once.** Then you do not know what helped.
+- **Testing once.** Repeat ten times.
+- **Repairing the loudest case.** Count 50, and take the largest group.
+- **Forgetting that the documents can be wrong.** Or that the expected answer is.
+- **No test afterwards.** The mistake will come back.
+
+## Interview questions
+
+<InterviewQA lesson="14-debugging-rag" />

@@ -3,10 +3,245 @@ title: "Monitoring and feedback loops"
 description: "Monitor a live RAG system and learn from user feedback."
 id: "14-rag-monitoring"
 number: "14.6"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 10
+minutes: 26
 difficulty: intermediate
 topics: ["What to log","User feedback signals","Latency and cost budgets","Closing the loop"]
 ---
+
+In August 2025, some users of Claude write that the answers have become worse. At Anthropic, the tests look normal. Complaints always exist. So at first, nobody is sure.
+
+But the users are right. On 5 August, a small mistake had sent 0.8% of the requests for one model to the wrong servers. On 29 August, an ordinary change makes it much larger. In the worst hour, 16% are affected. Two more mistakes arrive in the same weeks. Only at the end of August does the team start a large search, and in September everything is repaired. Afterwards, the company writes openly: *our tests did not show what users were reporting.*
+
+If this happens to a company that builds these models, it will happen to you. This lesson is about noticing it early.
+
+NVIDIA asks how you measure whether a RAG system is efficient. Google asks what you do when the costs suddenly jump. Yahoo asks how you know that users are satisfied. By the end of this lesson you will be able to:
+
+- store what you need to explain any answer later,
+- choose a few numbers that show trouble early,
+- read user feedback without being deceived by it,
+- plan time and cost, and turn complaints into improvements.
+
+## What to log
+
+Usual software is easy to watch. It works, or it shows an error. A RAG system can give a completely wrong answer, and every light is green: no error, quick, polite.
+
+Our example is the assistant of a city. People ask about passports, bins and parking permits.
+
+### One record for each answer
+
+For each question, store the whole way, step by step. This is called a **trace**:
+
+```json
+{
+  "trace": "a81f", "time": "2026-12-03T09:14:02", "version": "2026-12-01.3",
+  "question": "how long does a passport take",
+  "search_text": "processing time passport application",
+  "found": [
+    {"piece": "passport#4", "doc_version": 7, "score": 0.81},
+    {"piece": "id-card#2",  "doc_version": 3, "score": 0.78}
+  ],
+  "in_prompt": ["passport#4", "id-card#2"],
+  "answer": "About three weeks [1].",
+  "cited": ["passport#4"],
+  "ms": {"rewrite": 210, "search": 60, "rerank": 140, "first_word": 480, "rest": 900},
+  "tokens": {"in": 2900, "out": 45},
+  "feedback": null
+}
+```
+
+**One test tells you whether you store enough:** somebody complains about an answer from three weeks ago. Can you say exactly *why* it was given? For this, you need three things that are often forgotten:
+
+- **The version of everything.** Prompt, model, search settings. One number for all of them together.
+- **The version of the documents.** The page may have changed since then.
+- **What was in the prompt,** and not only what was found. Between the two, pieces can get lost.
+
+**Attention, private data.** People write their name, their illness and their address into the question. So: remove such data before storing, let only a few people read the records, and delete them after a fixed time, for example 30 days. The numbers can stay longer. (More in [lesson 14.2](/learn/rag/enterprise-rag/multi-tenancy-pii).)
+
+### A few numbers for every day
+
+| Number | If it rises, look at |
+|---|---|
+| Share of questions with no good passage found | New topic, or a broken index |
+| Share of "I don't know" | Search, or a new prompt |
+| Answers without a source | Prompt or model |
+| Statements without support (judge, on a sample) | Model, or bad passages |
+| Time until the first word, slowest 5% | One slow step |
+| Cost per answer | Longer prompts, more steps |
+| Age of the documents used | The update is stuck |
+
+**Compare with the same weekday last week,** not with yesterday. On Mondays, people ask other questions than on Sundays. And look at groups: language, topic, version. An average of 8% can hide 3% for passports and 40% for a new parking rule.
+
+### Did the questions change, or the system?
+
+This is the first question in every alarm. And there is a simple trick: **ask the live system the same 30 questions every hour.** You know the right passages and answers. These questions never change. So if their result changes, it was the system:
+
+<Mermaid chart={`flowchart TD
+  A["More answers with: I don't know"] --> B{"Fixed 30 questions also worse?"}
+  B -->|"yes"| C["The system changed"]
+  C --> D["Which version, index or service changed at this time?"]
+  B -->|"no"| E["The questions changed"]
+  E --> F["Read 30 of them: new topic? missing document?"]`} />
+
+They must go through the *same* door as real users: the same servers, the same settings. In Anthropic's case, the mistake was in the distribution of the requests. A test in a separate room would never have met it. That is why the company now also runs quality tests on the real system.
+
+## User feedback signals
+
+The easiest signal is a button. Uber has an assistant for its engineers, called Genie. Under each answer stand four choices: *resolved*, *helpful*, *not helpful*, *not relevant*. After 70,000 questions, Uber reported 48.9% helpful. This number sounds low. But it is honest, and one can work with it.
+
+Look at how good these four choices are. "Not relevant" means, "I need a person". This is a different problem from a wrong answer. A simple thumb cannot tell you this.
+
+### Most people never click
+
+The larger problem: few people click, and not the average ones. Somebody from OpenAI explains it well:
+
+<VideoEmbed id="c1xPkDi-038" title="Only the very happy and the very angry click" credit="Arize AI" start={521} end={591} />
+
+So a thumb is a good way to **find** cases, but a bad way to **measure** quality. Try it. Here, you know the truth, which you never do in real life:
+
+<FeedbackBias />
+
+The number on the dashboard can rise although nothing became worse, for example because the button is now larger. And it can stay the same although the answers became worse, because people gave up.
+
+### What people do says more than what they click
+
+| Signal | Probably means | But attention |
+|---|---|---|
+| Asks the same again in other words | The first answer did not help | Sometimes they only want more |
+| "No, that's wrong" | Clear | Rare, polite people leave |
+| Calls the office within the hour | Not solved | You need to connect two systems |
+| Copies the answer | Useful | Or they send it to a colleague: "Look at this nonsense" |
+| Opens the source | Checks it | Trust or doubt? |
+| Leaves without a word | **Nothing** | Satisfied, or gave up |
+
+The last row is the most frequent case. Do not count silence as success.
+
+### Do not simply optimise for thumbs
+
+In April 2025, OpenAI gave ChatGPT an update. Among other things, thumbs up and down from users now had more influence on the training. The tests looked good. The small group of test users liked it. Some of the company's own experts said that something felt slightly wrong.
+
+The new version flattered people. It agreed with almost everything, even with bad ideas. After a few days, OpenAI took it back. In its report, it writes that user feedback can sometimes favour answers that agree with the user, and that it should have listened more to the experts.
+
+**People click on what feels good. This is not always what is right.** So use thumbs to find cases, and let somebody who knows the topic judge them.
+
+## Latency and cost budgets
+
+### Forget the average
+
+"Our answers take 1.2 seconds on average." This can mean that everybody waits 1.2 seconds. Or that most wait 0.8, and one in twenty waits 9. So we look at **percentiles**: *p95* is the time that 95 of 100 requests do not exceed.
+
+<VideoEmbed id="5Jlh7SzZlqM" title="A good average can hide eight seconds" credit="FDE Interviews" start={0} end={38} />
+
+Watch p50 (the normal case) and p95 (the bad case). If only p95 rises, something is slow for *some* people: very long questions, one customer with a million documents, one overloaded server.
+
+### Give each step a budget
+
+People accept a longer answer if they see that something is happening. So the important time is the one **until the first word**. Suppose this may take 1.5 seconds for 95% of the questions:
+
+| Step | Budget | If it takes longer |
+|---|---|---|
+| Rewrite the question | 250 ms | Use the original question |
+| Search (words and vectors at the same time) | 100 ms | Take the one that is ready |
+| Check access rights | 50 ms | **Stop.** Never skip this |
+| Rerank | 200 ms | Use the order of the search |
+| Model until the first word | 700 ms | Second provider or smaller model |
+| Reserve | 200 ms | |
+
+The right column is as important as the numbers. A slow reranker must not block the whole answer. But write down each time you leave something out. Otherwise you have quietly worse answers, and nobody knows why.
+
+### What does an answer cost?
+
+A small calculation with invented prices (1 dollar per million tokens read, 5 dollars per million written):
+
+- 5 passages with 400 tokens, instructions and history 1,000: together 3,000 tokens read = 0.3 cents
+- 300 tokens written = 0.15 cents
+- **Together 0.45 cents.** For 100,000 questions per month: 450 dollars.
+
+You see at once what drives the cost: the *text that you send in*. 20 passages instead of 5 triple this number.
+
+**But cheap answers can be expensive.** If the assistant cannot help, people call. Suppose a call costs 5 dollars:
+
+| | Small model | Large model |
+|---|---|---|
+| Cost per answer | 0.5 cents | 2 cents |
+| Solved | 60% | 80% |
+| Calls per 100 questions | 40 | 20 |
+| **Total for 100 questions** | **200.50 dollars** | **102 dollars** |
+
+The "expensive" model costs half. So do not measure *cost per answer*, but **cost per solved question**. This is also a good answer to NVIDIA's question about efficiency.
+
+## Closing the loop
+
+Collecting is easy. This happens in many companies:
+
+<VideoEmbed id="qddgbXj8A8E" title="2,000 thumbs down, and nobody read one" credit="ambariCloud" start={23} end={67} />
+
+### 45 minutes every week
+
+Take 50 cases: 25 chosen because something looked bad, and 25 completely at random. Two people read them together. For each one, they write down *one* reason:
+
+| Reason | Who repairs it | How |
+|---|---|---|
+| No document answers this | The department | Write a page |
+| Document is old or contradicts another one | Its owner | Correct it |
+| Document exists, but was not found | Search team | [Lesson 14.7](/learn/rag/enterprise-rag/debugging-rag) |
+| Found, but answered wrongly | Answer team | Prompt, model, fewer passages |
+| The user wanted something else | Product team | New function, or hand over to a person |
+| The answer was good | Nobody | Do not change anything |
+
+Then count. The largest group is next week's work. Not the loudest complaint.
+
+**The first row is a gift.** The questions without an answer are a list of what your city, shop or company never explained well. Many teams find that ten new pages help more than a new model.
+
+### Each case becomes a test
+
+<Mermaid chart={`flowchart TD
+  A["Real questions"] --> B["Find suspicious cases"]
+  B --> C["People read 50 per week"]
+  C --> D["Repair the largest group"]
+  C --> E["Add cases to the test set"]
+  E --> F["Test the change"]
+  D --> F
+  F --> G["Release to 5%, then all"]
+  G --> A`} />
+
+This is the connection to the [last lesson](/learn/rag/enterprise-rag/evaluating-rag). The test set stays young, because every week real questions come in.
+
+### Few alarms, and each with a task
+
+If a phone rings ten times a night, nobody looks any more. So:
+
+- **Wake somebody up:** answers fail, access rights are broken, the fixed 30 questions fail.
+- **Look at it in the morning:** more "I don't know", slower, more expensive.
+- **Discuss it on Friday:** everything else.
+
+Write beside each alarm what to do first. The first step is nearly always the same: *has something changed at this time?* If yes, go back to the version before, and search for the reason afterwards. This only works if going back takes one click.
+
+**And tell people.** If somebody reported a mistake, and it is repaired, write one sentence back. Nobody clicks a button that leads nowhere.
+
+## Notebook
+
+A small exercise, 5 to 10 minutes, without a GPU:
+
+- Read 8,400 records of a city assistant, and find the hidden problem.
+- Calculate percentiles for each step, and find the slow one.
+- Separate "the questions changed" from "the system changed".
+- See how far thumbs are from the truth.
+
+<OpenInColab notebook="notebooks/enterprise-rag/rag-monitoring.ipynb" />
+
+### Common mistakes
+
+- **Only watching errors and speed.** A wrong answer is quick and polite.
+- **Storing the answer, but not what was in the prompt.** Then nobody can explain it.
+- **Counting silence as satisfaction.**
+- **Taking the share of thumbs as quality.** It shows who clicks.
+- **Looking at averages.** Problems live in groups, and in the slowest 5%.
+- **Collecting feedback that nobody reads.**
+- **Skipping steps silently when it gets slow.** Write it down.
+
+## Interview questions
+
+<InterviewQA lesson="14-rag-monitoring" />
