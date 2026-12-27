@@ -3,10 +3,193 @@ title: "Testing ML systems"
 description: "Test data, features and models, and gate releases in CI."
 id: "21-testing-ml-systems"
 number: "21.7"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 15
+minutes: 25
 difficulty: intermediate
 topics: ["Tests for data and features","Behavioural tests for models","Quality gates in CI","What to test first"]
 ---
+
+"The food is not poor." Is that praise, or a complaint? In 2020, researchers gave sentences like this to the paid services of Microsoft, Google and Amazon, which are supposed to recognise whether a text is positive or negative. One of them got such sentences wrong in **54%** of the cases, another one in 29%. And with "I thought the plane would be awful, but it wasn't", *all three* failed nearly every time.
+
+These services had good marks in the usual tests. Nobody had asked them about the word "not".
+
+A single number, such as "92% right", does not tell you *what* a model cannot do. For that, you need tests, just as with ordinary software. Still, **68%** of 9,129 open projects for deep learning do not contain a single one, according to a study from 2024.
+
+In interviews, this topic is often hidden behind a simple question. Google: "Your program recognises smiling faces. How do you know that it is right?" Glean: "How would you test a system that counts the leaves on a tree?" Capital One shows you a piece of code: "Which *one* test would you write?" By the end of this lesson you will be able to:
+
+- test data and features with small, quick tests,
+- find out what a model cannot do, before your customers do,
+- build a gate that lets nothing bad through,
+- decide what to test first when time is short.
+
+*The booking portal in the examples is invented. Versions and studies are as of December 2026.*
+
+## Tests for data and features
+
+With ordinary software, you know the right answer: `2 + 3` has to be 5. With a model, you often don't. That is why many people think: "You can't test this."
+
+But most of an ML system *is* ordinary software. Loading, cleaning, calculating features, saving, answering. In all of this, there is a right answer. And this is where most mistakes are made.
+
+A booking portal for hotels sorts reviews into good and bad. One of its features is the number of reviews in the last 30 days. Three kinds of tests:
+
+**1. An example you can calculate in your head.**
+
+```python
+def reviews_30d(days, today):
+    return sum(today - 30 <= d < today for d in days)
+
+def test_counts_only_the_last_30_days():
+    assert reviews_30d([1, 60, 75, 99], today=100) == 2
+```
+
+**2. The edges.** This is where the mistakes are. No reviews at all? Exactly 30 days ago? Today? A guest without a name?
+
+```python
+def test_edges():
+    assert reviews_30d([], today=100) == 0
+    assert reviews_30d([70], today=100) == 1       # exactly 30 days ago: still counts
+    assert reviews_30d([100], today=100) == 0      # today: does not count yet
+```
+
+**3. A rule that always holds,** no matter what the numbers are. You do not write any examples here. The computer invents hundreds of them, and looks for one that breaks the rule:
+
+```python
+from hypothesis import given, strategies as st
+
+past, future = st.lists(st.integers(0, 99)), st.lists(st.integers(100, 200))
+
+@given(past, future)
+def test_the_future_does_not_matter(past, future):
+    assert reviews_30d(past + future, today=100) == reviews_30d(past, today=100)
+```
+
+This is the test from the last lesson: whatever happens later must not change a value from today. If you write `<=` instead of `<` by mistake, the computer finds it in under a second, and gives you the smallest example: `past=[], future=[100]`.
+
+More rules of this kind:
+
+| Rule | What it finds |
+|---|---|
+| The order of the rows does not matter | Forgotten sorting |
+| Training and live service calculate the same | Skew |
+| Saving, loading, predicting gives the same | Something was not saved |
+| Running it twice gives the same | Doubled rows, missing seed |
+
+And the *data* themselves? They need checks each time new ones arrive, and not only when the code changes. This was the subject of [21.3](/learn/production/mlops/data-quality).
+
+## Behavioural tests for models
+
+Now to the model itself. You do not test *how* it calculates, but how it **behaves**. As with a driving test: nobody looks into your brain, but everybody can see whether you stop at a red light.
+
+There are three kinds. All three come from the study with "not poor".
+
+**Can it do the simple things?** You collect small, clear cases for *one* ability, and count:
+
+<VideoEmbed id="Cse-3MM7mso" title="A small set of sentences, only about the word not" credit="Jay Alammar" start={223} end={329} />
+
+**Does it stay the same, or does it move in the right direction?** For the other two kinds, you do not even need the right answer. You change something, and only look at what the model does *differently*:
+
+<VideoEmbed id="Cse-3MM7mso" title="Two tests that need no right answer" credit="Jay Alammar" start={424} end={510} />
+
+This is the great trick. Labels are expensive. But you can say without any label: if I only swap the *name*, the result must not change.
+
+Try it out. Two models are up for release. One of them is clearly better in the usual test:
+
+<BreakTheModel />
+
+Model A has not learned what "not" means. You would not have noticed this from its 95%, as there was only *one* such sentence in the test. And it has learned something else that nobody wanted: "Kevin" is bad, "Sofia" is good. Probably there was a grumpy Kevin in the training data.
+
+The idea works for every kind of model, not only for texts:
+
+| Model | Must not change | Has to move |
+|---|---|---|
+| Price of a flat | Order of the photos | 10 m² more → not cheaper |
+| Credit | First name | More debts → not better |
+| Damage on a photo | A little darker | A larger scratch → not less |
+| Delivery time | Customer number | Further away → not shorter |
+
+Where do good cases come from? Ask the people on the phone what customers complain about. *Every complaint becomes a test.* After a year, you have a collection that no competitor has.
+
+## Quality gates in CI
+
+Tests that somebody has to start by hand are forgotten. **CI** (*continuous integration*) means: with every change to the code, a computer starts the tests by itself. If one fails, the change does not get in.
+
+With ML, there is a problem: training takes hours. Nobody waits that long for a small change. So you arrange it in stages, from quick to slow:
+
+| Stage | When | What | May take |
+|---|---|---|---|
+| **1** | Every change | Features, edges, rules | 2 minutes |
+| **2** | Every change | Train with 200 rows, predict, save, load | 5 minutes |
+| **3** | Before a new model is released | Behaviour, comparison with the old one | 1 hour |
+| **4** | After the release | A small share of real users | Days |
+
+Stage 2 sounds useless: what is a model with 200 rows supposed to be able to do? Nothing. But it goes *once through everything*. If a column is missing or a file is not saved, you know after five minutes and not after five hours.
+
+### What does a gate check?
+
+For stage 3, you write the rules down *beforehand*:
+
+| Rule | Example |
+|---|---|
+| **Not worse than the old one** | At most 0.5 points below, on the same test |
+| **Not in any group** | Also for English, German, short, long … |
+| **Core abilities** | "not": at least 95%. Names: 100% the same |
+| **Quick enough** | 99 of 100 answers under 50 ms |
+| **What has changed?** | A list of the cases that are different now |
+
+Why "at most 0.5 below" and not "better"? Because each measurement fluctuates a bit. If you demand "better", a coin decides.
+
+The last row is the most useful one. Two models with 92% each can disagree on every tenth review. *Look at 20 of these cases.* Ten minutes, and you know more than from any number.
+
+### Test what really goes live
+
+A warning from the bank study in the last lesson. The finished model was converted into a different format (ONNX), so that it runs everywhere. The scores differed by 0.00000007 on average. Nothing, one would think.
+
+But the limit for an alarm was at a very small number too. So **774 decisions** were different, and there were **12% more alarms**. Nobody would have been able to work through them.
+
+So test the *finished package*, exactly as it will run later. And compare **decisions**, not only scores.
+
+## What to test first
+
+You have taken over a project without any tests, and have one week. You cannot do everything. In this order:
+
+1. **Once through everything** with 200 rows. Finds most crashes. *Half a day.*
+2. **Training and live service calculate the same,** for 100 real customers. Finds the mistakes that nobody sees. *One day.*
+3. **Twenty fixed cases** that must never go wrong. Ask the department for them. *Half a day.*
+4. **A comparison with the old model,** and with a simple rule. *One day.*
+5. **One test for each mistake that really happened.** From now on, always.
+
+Then stop and look at where something still goes wrong.
+
+What is *not* worth it at the beginning: testing that the accuracy is exactly 0.9213 (breaks with every update). Testing PyTorch (others do that). 100% of the lines of code covered (says nothing about whether the results are right).
+
+A question that helps with every test: **"Which mistake would have to happen for this to turn red?"** If you cannot think of one, delete it. And try it out: build the mistake in on purpose. A test that has never been red has not proved anything yet.
+
+**The booking portal** released model B, although it had the lower number. Then it got the rare words from A, and "not" stayed. Today, there are 340 small cases, and each one has a story. Number 341 came last week: "Clean? No." Both models thought that was praise.
+
+## Notebook
+
+In the notebook, you write tests, and then try to outwit them. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- let the computer invent examples that break a rule,
+- test the behaviour of a small model that you have trained yourself,
+- build a gate that compares the old and the new model,
+- build in five mistakes on purpose, and count which tests notice them.
+
+<OpenInColab notebook="notebooks/mlops/testing-ml-systems.ipynb" />
+
+### Common mistakes
+
+- **Only one number,** averaged over everything.
+- **"You can't test ML."** Most of it is ordinary software.
+- **Tests that run for hours,** so nobody runs them.
+- **Demanding the exact same accuracy.**
+- **Testing the model in the notebook,** but not the package that goes live.
+- **Rules that are only decided once the result is there.**
+- **A test that has never been red.**
+- **Fixing a mistake without writing a test for it.**
+
+## Interview questions
+
+<InterviewQA lesson="21-testing-ml-systems" />

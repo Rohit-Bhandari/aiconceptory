@@ -1,0 +1,345 @@
+{
+  "lesson": "21-feature-stores",
+  "researched": "2026-12-27",
+  "questions": [
+    {
+      "id": "two-storages",
+      "tier": "must",
+      "question": "What is a feature store, and why does it keep the same number in two places?",
+      "tests": "Feature def once; offline history vs online latest; access patterns; consistency; PIT; reuse/registry; materialise; not a DB; when not; example.",
+      "answer": "**It is a caretaker for the numbers a model works with. You define a number once, and it hands it out in two ways: for training with the whole history, live only the newest value, but in milliseconds. No storage is good at both, so there are two.**\n\n*Example: a ski resort predicts how long the queue at each lift will be in 20 minutes. One number: \"people per minute, average of the last 15\".*\n\n| | For training (offline) | Live (online) |\n|---|---|---|\n| Question | This number, for 40 lifts, every minute of the last 5 winters | This number, for lift 7, now |\n| Amount | Hundreds of millions of rows | 40 rows |\n| Speed | An hour is fine | 5 milliseconds |\n| Typical | Large files or a warehouse | A quick memory such as Redis |\n\n**What does it do beyond that? Four things:**\n1. **One definition.** \"15 minutes\" is written down in exactly one place. Otherwise, somebody writes it in SQL and somebody else in Java, and they differ slightly.\n2. **Fill both storages** from the same calculation.\n3. **The value of that time.** For a row from 3 February, 10:20, it finds what was known at 10:20, and not what is there today.\n4. **A directory.** Who looks after this number, and which models use it?\n\n**The most important sentence:** it does not solve a problem of *speed*. Any quick database could do that. It solves a problem of *trust*: that the model sees the same live as in training.\n\n**What it is not:**\n- Not a replacement for the warehouse. The raw data stay there.\n- Not a guarantee. If the live data arrive late, the number is wrong, no matter how nicely it is defined. So you still have to compare.\n\n**Do I need one for the ski resort?** For one model with 6 numbers: no. One shared function and a small quick memory are enough. If ticket sales, snow cannons and buses want to use the same numbers next winter, I would think about it again.",
+      "followUps": [
+        "What happens if the online store fails?",
+        "Which numbers do not belong in it?",
+        "How does a new number get its history?"
+      ],
+      "mistakes": [
+        "\"A database for ML.\"",
+        "Only talking about speed.",
+        "Forgetting the history."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://outcomeschool.com/blog/feature-store",
+        "https://docs.feast.dev/getting-started/concepts/point-in-time-joins",
+        "https://www.databricks.com/blog/what-is-a-feature-store",
+        "https://aiconceptory.vercel.app/learn/production/mlops/feature-stores"
+      ],
+      "reported": []
+    },
+    {
+      "id": "good-test-bad-live",
+      "tier": "must",
+      "question": "Your model had very good results in the test, but is poor in live use. How do you find out why?",
+      "tests": "Order hypotheses by cheap+likely: log features compare, leakage, split, preprocessing parity, population, labels/metric, drift, feedback; experiment discriminating; replay live rows through training code; table; rollback.",
+      "answer": "**I take 100 real live cases, and send them through the training code. If other numbers come out, it is the features. If the same numbers come out, but the test was still better, the test was too kind. This one experiment halves the search.**\n\n*Example: a phone shop predicts which trade-in devices will turn out to be broken. In the test 88% found, live 61%.*\n\n**First: is it harmful?** If so, back to the old model, and then search in peace.\n\n**The experiment:**\n\n| Numbers are … | Score on these 100 is … | So it is |\n|---|---|---|\n| Different | – | **Skew.** Two calculations, or data that come later |\n| Same | Good, as in the test | The live *decision* is wrong: a limit, an old version, a wrong order of columns |\n| Same | Poor, as live | **The test was wrong**, or the world is different |\n\n**If they are different:** I sort by column. Often it is a single one. With the phone shop: \"battery condition\" was always filled in during training, because the workshop enters it *afterwards*. Live, it was empty.\n\nThis is a double mistake. The number is missing, *and* it was a look into the future: whoever has the battery measured already suspects something.\n\n**If the test was wrong,** in this order:\n1. Is the same device, or the same customer, in training and in the test?\n2. Was it divided at random instead of by time? Then the model has already seen next week.\n3. Was something calculated over *all* the data before the split?\n4. Is one column too good? I leave out each of the best five once. If the score collapses with one, I look very closely.\n\n**If the world is different:** live, there are different devices from in the training. I compare the shares: 40% older than 4 years, in training 10%. Then I calculate the test score only for the old ones. If it is 60% there too, everything is explained, and it is not a mistake but a gap in the data.\n\n**And the quietest cause:** the live score is not comparable. The broken devices only turn up after three weeks. If I count after one, half are still missing.\n\n**What remains after this:** the comparison \"live against the training code\" from now on runs every night. And the numbers that the model sees live are stored. Without these records, I would not even have been able to do the experiment.",
+      "followUps": [
+        "You did not record any live numbers. How do you go about it?",
+        "The numbers agree in 99% of the rows. Is that enough?",
+        "The difference is only there at the weekend. What do you suspect?"
+      ],
+      "mistakes": [
+        "\"That will be drift,\" without checking.",
+        "Training straight away with new data.",
+        "Only comparing averages."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/diagnose-strong-validation-and-weak-production-performance",
+        "http://stevenwhang.com/tfx_paper.pdf",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://aiconceptory.vercel.app/learn/production/mlops/feature-stores"
+      ],
+      "reported": [
+        {
+          "company": "Bridgewater",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/diagnose-strong-validation-and-weak-production-performance"
+        }
+      ]
+    },
+    {
+      "id": "value-as-of",
+      "tier": "must",
+      "question": "You have events with a time, and a table with values that change. Attach to each event the value that was valid at that time. Without looking into the future.",
+      "tests": "As-of semantics <=? strict; ties; tolerance; two timestamps; bisect; sorted merge complexity; missing->None; tests incl. future perturb; SQL ASOF.",
+      "answer": "**For each event, I look for the last entry of the same customer before it. If the entries are sorted by time, this is a search in a sorted list. The decisive question is which time I use: that at which something happened, or that at which I knew it.**\n\n*Example: a car rental company. Event: a car is rented out. Value: the customer's number of points at that time.*\n\n**What I ask first:**\n- Same time: does the entry already count? *My assumption: no. Strictly before.*\n- How old may a value be at most? *After 90 days, I would rather have \"unknown\".*\n- Are corrections entered later? *Yes. So I need two times.*\n\n```python\nfrom bisect import bisect_left\nfrom collections import defaultdict\n\ndef as_of(events, entries, max_age=90):\n    by_customer = defaultdict(list)\n    for customer, happened, known, value in entries: by_customer[customer].append((known, happened, value))\n    for l in by_customer.values(): l.sort()                                   # by when it was known\n    out = []\n    for customer, t in events:\n        l = by_customer.get(customer, [])\n        seen = l[:bisect_left(l, (t,))]                                       # everything known strictly before t\n        newest = max(seen, key=lambda e: (e[1], e[0]), default=None)          # of these, what happened last\n        out.append(newest[2] if newest and t - newest[1] <= max_age else None)\n    return out\n\nentries = [(\"ada\", 10, 10, 3), (\"ada\", 20, 26, 5), (\"ada\", 40, 40, 0), (\"ben\", 5, 5, 9)]   # day 20 was only entered on day 26\nprint(as_of([(\"ada\", 10), (\"ada\", 15), (\"ada\", 22), (\"ada\", 30), (\"ada\", 50), (\"ben\", 200), (\"cy\", 7)], entries))\n# [None, 3, 3, 5, 0, None, None]\n```\n\n**Look at day 22:** the 5 points had already \"happened\", but nobody knew it until day 26. So 3 is right. Whoever only stores one time gets 5, and the model learns from something it will not have live.\n\n**How fast?** Sorting costs `n log n`. For each event, I search quickly, but then go through everything known so far. With a few entries per customer, this does not matter. With millions, I would go through events and entries *together*, sorted by time, and only remember the newest per customer. Then everything is touched once.\n\n**In practice, I would not write this myself.** pandas has `merge_asof`, and several databases have an `ASOF JOIN`. But both only know *one* time. For corrections, I have to filter by \"known\" beforehand.\n\n**My tests:**\n1. Entry at exactly the same time → does not count.\n2. Customer without entries → `None`, not a crash, and not 0! Zero points is something different from \"unknown\".\n3. **Change the future:** add any entries at all after `t`. The result must stay the same.\n4. Mix up the order of the input. Same result.",
+      "followUps": [
+        "The values are 2 terabytes. How do you calculate it?",
+        "Why is \"0\" wrong if nothing is known?",
+        "How would you do this in SQL without an ASOF JOIN?"
+      ],
+      "mistakes": [
+        "Joining the newest value.",
+        "`<=` without having thought about it.",
+        "Only storing one time."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/point-in-time-correct-as-of-join",
+        "https://docs.feast.dev/getting-started/concepts/point-in-time-joins",
+        "https://arxiv.org/abs/2608.22389",
+        "https://aiconceptory.vercel.app/learn/production/mlops/feature-stores"
+      ],
+      "reported": []
+    },
+    {
+      "id": "do-we-need-one",
+      "tier": "must",
+      "question": "Your manager wants to introduce a feature store. You have two models. What do you recommend?",
+      "tests": "Clarify pain; costs; cheap alternatives (shared function, two timestamps, log features, compare); thresholds to revisit; decision memo; not dogmatic; migration path; one-way doors.",
+      "answer": "**With two models, probably not yet. I would first ask which problem it is supposed to solve. Usually, three habits are enough for that: one shared function, two times per entry, and recording live what the model sees. They make a later switch easier, so nothing is lost.**\n\n*Example: a public library with two models: which books to buy, and who will return them late.*\n\n**1. What lies behind the wish?**\n\n| \"We need one because …\" | What really helps |\n|---|---|\n| \"… the live numbers are different from training\" | *One* function for both, and a daily comparison |\n| \"… it takes weeks until a new number is there\" | Look: what takes so long? Often it is the approval |\n| \"… everybody calculates the same thing again\" | With two models: a shared table |\n| \"… everybody has one\" | Nothing |\n\n**2. What does it cost?** Not the licence. It is one more system that has to run at night. Two storages, jobs that fill them, access rights, updates. I would reckon with half a person permanently. With two models, that is more than the models themselves need.\n\n**3. My suggestion, two weeks of work:**\n- All numbers in one small Python package. Training and live service use it.\n- Every entry gets \"happened\" and \"known since\".\n- The live service records what it has used.\n- Every night, a comparison for 1,000 cases.\n\n**4. When do I change my mind?** I would write this down now, so that we do not have the same discussion every six months:\n- a third team wants to use the same numbers, *or*\n- a model needs values from the last few seconds, *or*\n- more than 50 numbers, and nobody has an overview any more.\n\n**5. What cannot be made up for later?** The times. If we only store the newest value today, nobody can say in a year what it was in March. So this is the one thing that I would do at once, whatever we decide.\n\n**And if the manager still wants it?** Then I would ask for a trial with *one* model and a clear question: \"Does the share of matching rows rise from 94 to 99.9?\" After four weeks, we will know whether it was the tool, or whether the shared function would have been enough.",
+      "followUps": [
+        "We already pay for a cloud that includes one. Does this change your answer?",
+        "What would be the first step if you had 30 models?",
+        "How do you explain this to somebody without a technical background?"
+      ],
+      "mistakes": [
+        "\"Yes, that is the standard.\"",
+        "\"No\", without an alternative.",
+        "Not mentioning the running costs."
+      ],
+      "sources": [
+        "https://superml.org/tutorials/mlops-engineer-interview-questions",
+        "https://www.databricks.com/blog/what-is-a-feature-store",
+        "https://outcomeschool.com/blog/feature-store",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://aiconceptory.vercel.app/learn/production/mlops/feature-stores"
+      ],
+      "reported": []
+    },
+    {
+      "id": "sql-and-java",
+      "tier": "often",
+      "question": "A number is calculated in SQL for training and in Java live. How do you make sure that both are the same, today and in a year?",
+      "tests": "Why diverge; ideal: single impl; else: golden cases, property/differential test in CI, replay/log compare nightly; definition doc of edge cases; tolerance; monitor match rate; ownership; blocker on change.",
+      "answer": "**The best thing is to get rid of one of the two. If that is not possible, a shared list of cases decides that both have to calculate in the same way, with every change. And every night, a comparison with real live data, as no list contains everything.**\n\n*Example: a dating app. Number: \"answers in the last 7 days\".*\n\n**1. Can one be dropped?** Three ways:\n- The live service *records* the number, and training uses the records. Then there is only Java.\n- A job calculates it in SQL and puts it into a quick memory. Live, it is only looked up. Then there is only SQL.\n- Both call the same small service.\n\nI would try the second one: \"in the last 7 days\" does not have to be exact to the second.\n\n**2. If both stay: write down the edges.** Not \"answers in the last 7 days\", but:\n\n| Question | Decision |\n|---|---|\n| 7 days? | 168 hours, up to the moment of the question, not including it |\n| Time zone? | Everything in UTC |\n| Deleted answers? | Do not count |\n| None at all? | 0. If the person has been registered for under a day: *empty* |\n\nThis table takes an hour and prevents most of it. It is usually exactly these questions that nobody asked.\n\n**3. The same cases for both.** A file with inputs and expected results, in the same repository. Both tests read it. Whoever changes a rule has to change the file, and with it, the *other* side goes red.\n\nIn addition, let a computer invent 10,000 random histories, send them through both, and compare. This finds what nobody thought of.\n\n**4. Every night with real data.** Record 1% of the live questions with the number that was used. The next day, calculate it again in SQL *for exactly that time*. One number on the screen: \"99.93% the same\".\n\n- Below 99.5%: somebody looks at it.\n- Below 97%: no new training with this number.\n\n**Why not 100%?** Live, a message may arrive a few seconds late. That is genuine, and not a mistake in the code. I would look at 20 differences once, and then know which kind is normal.\n\n**5. And in a year?** Then somebody new changes the SQL. The shared file goes red. In the text of the error it says: \"This number is also calculated in Java, see …\". This one sentence saves more than any documentation.",
+      "followUps": [
+        "The difference is only 0.01 per row. Does it matter?",
+        "How do you compare numbers from an AI model, such as embeddings?",
+        "Who is responsible if both sides belong to different teams?"
+      ],
+      "mistakes": [
+        "\"We will be careful.\"",
+        "Only comparing averages.",
+        "Comparing with today's data instead of that time."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/why-do-separate-training-and-serving-implementations-of-one-feature-transform-cause-training-serving-skew",
+        "https://mlsys.org/Conferences/2019/doc/2019/167.pdf",
+        "https://arxiv.org/abs/2608.22389",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://aiconceptory.vercel.app/learn/production/mlops/feature-stores"
+      ],
+      "reported": []
+    },
+    {
+      "id": "missing-only-live",
+      "tier": "often",
+      "question": "A number was always there in training, but is often missing live. What do you do?",
+      "tests": "Why missing: known later (leak) vs technical; timing; fix source; train w/ realistic missingness, indicator; fallback order; simulate drop; monitor rate; when to drop feature; default consistent.",
+      "answer": "**First the question why. If the number is only created after the decision, it was a look into the future, and it has to go. If it is only sometimes late, the model has to practise working without it. What must not happen: quietly entering a 0.**\n\n*Example: a call centre predicts how long a call will take. The number \"reason for calling\" is missing in 35% of the live cases.*\n\n**1. When is it created?** I look at the time of the entry:\n\n| What I see | Meaning | Consequence |\n|---|---|---|\n| Entered *after* the call | The employee types it in at the end. Training knew the answer! | **Leave it out** |\n| Entered in the first 30 seconds | It is only a little late | Predict later, or practise without it |\n| Missing with some phones | Technical | Repair |\n\nWith \"reason for calling\", it is usually the first one. Then the good score in the test was not real, and I have to tell everybody.\n\n**2. If it is allowed to be missing: practise.** In training, I delete it in 35% of the rows. Not at random, but *where it is missing live as well*. If it is mostly missing in the evening, then in the evening.\n\nAnd I give the model an additional column \"was missing: yes/no\". This is sometimes information in itself.\n\n**3. What goes in instead?** The same rule in both places:\n\n1. The last known value, if it is not too old.\n2. The usual value for this group (\"evening calls\").\n3. Empty, if the model can deal with it (many tree models can).\n\n0 is a dangerous choice. For the model, \"0 previous calls\" is a *statement*: a new customer.\n\n**4. What does it cost to do without it?** I train two models, with and without, and test both under *live conditions*:\n\n| | Number is there | Missing in 35% |\n|---|---|---|\n| Model that always had it | 82% | **64%** |\n| Model that practised | 81% | 77% |\n| Model without this number | 75% | 75% |\n\n*(Example numbers.)* The first one is the best in the test and the worst in reality. The second is worth it. If the gap to the third were only one point, I would leave the number out completely. Every number less is one worry less.\n\n**5. Keep an eye on it:** the share of missing values, per hour. If it rises from 35 to 60%, I want to know this before the customers do. The model does not notice anything. It just carries on answering.",
+      "followUps": [
+        "It is missing for 100% of the cases since yesterday. What does your service do?",
+        "Several numbers are always missing together. Does this change anything?",
+        "How do you find such numbers before the release?"
+      ],
+      "mistakes": [
+        "Filling in the average without asking why.",
+        "0 for \"unknown\".",
+        "Training only with complete rows."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/how-would-you-handle-a-feature-that-was-always-populated-in-training-but-is-frequently-unavailable-at-serving-time",
+        "http://stevenwhang.com/tfx_paper.pdf",
+        "https://mlsys.org/Conferences/2019/doc/2019/167.pdf",
+        "https://aiconceptory.vercel.app/learn/production/mlops/feature-stores"
+      ],
+      "reported": []
+    },
+    {
+      "id": "change-a-definition",
+      "tier": "often",
+      "question": "Somebody wants to change how a number is calculated. Three models use it. How do you go about it?",
+      "tests": "Never in place; new version; side-by-side; who consumes (lineage); backfill PIT; retrain each; dual-run compare; deprecate date; reproducibility; emergency bug fix case; config pins.",
+      "answer": "**Never change it in place. A new version stands next to the old one, both are filled, and each model switches when it has been trained with the new one. The old one disappears when nobody uses it any more.**\n\n*Example: a taxi company. \"Average speed in the district\" is no longer to include taxis that are parked.*\n\n**Why not simply improve it?** It is better, after all! But the three models have learned with the old number. For them, \"18 km/h\" means: normal traffic. The new number says 27 for the same street. The model thinks: \"Empty roads!\" and promises arrival times that are far too short. *A better number makes the model worse.*\n\n**The steps:**\n\n| | What | How long |\n|---|---|---|\n| 1 | `speed_v2` is created next to `speed_v1`. Both run | From day 1 |\n| 2 | Calculate the past for v2, with what was *known then* | A few days |\n| 3 | Look at both for 100 streets. Is the difference as expected? | 1 hour |\n| 4 | Each team trains with v2, tests, switches | 2–8 weeks |\n| 5 | v1 is announced as finished, with a date | |\n| 6 | Nobody has read it for 14 days → delete | |\n\n**Each model names the version it needs,** next to its own version. So a model goes live *together* with its numbers. And if I go back to the old model, it automatically gets v1 again. That is why v1 may not be deleted on the day of the switch.\n\n**How do I know who uses it?** From the records of the live service, and not by asking around. In step 6, a forgotten report turns up nearly every time.\n\n**\"But v1 is simply wrong!\"** For example, it includes taxis from the wrong city since Monday. That is a different case:\n\n- If it has always been wrong: the models have learned with it. So handle it as above, just faster.\n- If it has been wrong *since Monday*: repair it at once. The models know the right value from their training. The three days in between are marked, so that nobody trains with them.\n\nThis difference is the core of it: *what have the models learned with?*\n\n**What does it cost?** Twice the computing for two months. That is cheap compared with a morning on which all arrival times are wrong.",
+      "followUps": [
+        "One team has no time to switch. What do you do?",
+        "v2 is only available from March. How do you train with two years of data?",
+        "How would you prevent somebody from changing it in place anyway?"
+      ],
+      "mistakes": [
+        "\"It is only a small improvement.\"",
+        "Switching all the models on the same day.",
+        "Deleting the old version immediately."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/why-is-feature-versioning-necessary-in-production-feature-stores",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://docs.feast.dev/getting-started/concepts/point-in-time-joins",
+        "https://aiconceptory.vercel.app/learn/production/mlops/feature-stores"
+      ],
+      "reported": []
+    },
+    {
+      "id": "green-but-dangerous",
+      "tier": "often",
+      "question": "A colleague has written a new pipeline for features. All the tests are green. What do you look for before you agree to it?",
+      "tests": "Risks tests miss: time leakage, now(), join fan-out, late data, rerun, scale, nulls, time zones, cost, PII, monitoring, rollback; ask for evidence; prioritised comments; show code smell; tests data too clean.",
+      "answer": "**Green tests only say that the code does what the author thought of. I look for what they did not think of: the future, running twice, latecomers, large amounts, empty values. And I ask for one thing that no test shows: the numbers for ten real customers, compared with the old ones.**\n\n*Example: a hotel chain. New number: \"average spending per stay\".*\n\n```sql\nINSERT INTO features\nSELECT g.guest, AVG(b.amount) AS avg_spend, NOW() AS calculated_at\nFROM guests g\nJOIN bookings b  ON b.guest = g.guest\nJOIN payments p  ON p.booking = b.id\nWHERE b.date > NOW() - INTERVAL '365 days'\nGROUP BY g.guest\n```\n\n**What I would write in the comments, most serious first:**\n\n| | Problem | Consequence |\n|---|---|---|\n| 1 | `JOIN payments`: a booking with 3 part-payments appears three times | The average is **wrong**, without an error |\n| 2 | `NOW()` | Cannot be calculated for March. So no clean training data |\n| 3 | Includes future and cancelled bookings (`date > …` has no upper limit) | A look into the future |\n| 4 | `INSERT` without deleting | Everything is there twice after a restart |\n| 5 | Guests without a booking are missing completely | The live service finds nothing. Then what? |\n| 6 | `amount` in different currencies? | I would ask |\n\nNumber 1 is why the tests are green: in the test data, every booking has exactly *one* payment. **Test data that are too clean** are the most common reason for green tests that prove nothing.\n\n**What I ask for:**\n1. A test with two part-payments, one with a cancellation, one with a second run.\n2. The result for ten real guests, checked by hand.\n3. The distribution, old against new, in one picture.\n4. How long does it take with all 40 million guests? Not only with 1,000.\n\n**And three questions about operation:** who gets a message if the number is missing tomorrow? How do we go back? Do we need the name of the guest in there at all?\n\n**How do I say it?** Not \"there are six mistakes in this\". But: \"Number 1 changes the result, I would not release it like that. 2 to 4 have to be done before the first training. 5 and 6 are questions.\" Then everybody knows what is urgent.\n\n**When would I agree?** When 1 to 4 are done. I would not wait for perfection. The first version can run *next to* the old one for a week without any model using it.",
+      "followUps": [
+        "The colleague says: \"But the tests are green.\" What do you answer?",
+        "The change has 2,000 lines. How do you check it?",
+        "Which of these checks would you automate?"
+      ],
+      "mistakes": [
+        "Only commenting on names and formatting.",
+        "Trusting the tests.",
+        "Listing everything with the same weight."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/review-a-feature-pipeline-pr-for-production-risks-then-serve-features-by-freshness",
+        "https://arxiv.org/abs/2610.02363",
+        "https://mlsys.org/Conferences/2019/doc/2019/167.pdf",
+        "https://aiconceptory.vercel.app/learn/production/mlops/feature-stores"
+      ],
+      "reported": [
+        {
+          "company": "Netflix",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/review-a-feature-pipeline-pr-for-production-risks-then-serve-features-by-freshness"
+        }
+      ]
+    },
+    {
+      "id": "small-store-with-registry",
+      "tier": "often",
+      "question": "Build a small system: it is asked for a prediction about a delivery, fetches the numbers from a feature store and the right model from a registry, and answers. It has to be up to date.",
+      "tests": "Interfaces; feature store w/ ts & max age; registry alias + required features; service: fetch, check, predict, log; missing/stale policy; model+features pinned; tests; scope talk; code compact.",
+      "answer": "**Three small parts with clear tasks: the store knows the numbers and their age. The registry knows which model applies, and which numbers it needs. The service only connects the two, and records what it has done. The caller only names the delivery.**\n\n*Example: \"Will this delivery be late?\" First I would clarify: how old may a number be? What do we answer if one is missing?*\n\n```python\nclass Store:\n    def __init__(self): self.d = {}\n    def put(self, who, name, value, t):\n        if t >= self.d.get((who, name), (None, -1))[1]: self.d[who, name] = (value, t)     # latecomers do not overwrite\n    def get(self, who, name): return self.d.get((who, name), (None, None))\n\nclass Registry:\n    def __init__(self): self.models, self.live = {}, {}\n    def add(self, name, version, needs, run): self.models[name, version] = (needs, run)    # needs: number -> (max. age, replacement)\n    def current(self, name): v = self.live[name]; return v, *self.models[name, v]\n\nclass Service:\n    def __init__(self, store, registry): self.s, self.r, self.log = store, registry, []\n    def ask(self, model, who, now):\n        version, needs, run = self.r.current(model); used, replaced = {}, []\n        for name, (max_age, instead) in needs.items():\n            value, t = self.s.get(who, name)\n            if t is None or now - t > max_age: value = instead; replaced.append(name)\n            used[name] = value\n        answer = dict(late=round(run(used), 2), version=version, replaced=replaced)\n        self.log.append((now, who, version, used, answer[\"late\"])); return answer\n\ns, r = Store(), Registry(); api = Service(s, r)\nr.add(\"late\", 1, {\"distance\": (999, 3)}, lambda f: min(1, f[\"distance\"] / 10))\nr.add(\"late\", 2, {\"distance\": (999, 3), \"queue\": (5, 4)}, lambda f: min(1, f[\"distance\"] / 20 + f[\"queue\"] / 20))\nr.live[\"late\"] = 1; s.put(\"d1\", \"distance\", 4, t=0); print(api.ask(\"late\", \"d1\", now=1))\nr.live[\"late\"] = 2; s.put(\"d1\", \"queue\", 9, t=2); print(api.ask(\"late\", \"d1\", now=3))\ns.put(\"d1\", \"queue\", 1, t=1); print(api.ask(\"late\", \"d1\", now=4)[\"late\"], api.ask(\"late\", \"d1\", now=60))\n# {'late': 0.4, 'version': 1, 'replaced': []}\n# {'late': 0.65, 'version': 2, 'replaced': []}\n# 0.65 {'late': 0.4, 'version': 2, 'replaced': ['queue']}\n```\n\n**What I would point out while writing:**\n- **The model itself says which numbers it needs.** So version 2 can need something that version 1 does not know. Switching is a single line, and going back too.\n- **A value has an age.** The queue in the restaurant from an hour ago is worse than none at all. After 5 minutes, the replacement applies.\n- **A message that arrives late** (`t=1` after `t=2`) must not overwrite the newer one. The third answer shows that it was ignored.\n- **`replaced` is in the answer.** So the caller knows how much it is worth.\n- **The log contains the numbers used.** Later, this is the best training data, and the answer to \"Why did you say that?\"\n\n**What is missing for real operation,** and what I would say if time runs out: time limits when fetching, several numbers in *one* request, several threads, storage on disk, tests. I would start with the test \"latecomers do not overwrite\".\n\n**With hundreds of models?** The structure stays the same. The store becomes Redis, the registry becomes MLflow. The service gets a small memory of its own for \"which version applies\", but only for a few seconds. Otherwise, going back takes just as long.",
+      "followUps": [
+        "Two models are to be compared live. Where do you build this in?",
+        "The store does not answer. What does the service do?",
+        "How do you test that version 2 has all of its numbers *before* the switch?"
+      ],
+      "mistakes": [
+        "The caller has to pass on all the numbers.",
+        "Not looking at the age.",
+        "Not recording what was used."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/real-time-late-delivery-prediction-system-with-feature-store-and-model-registry",
+        "https://arxiv.org/abs/2610.02259",
+        "https://mlflow.org/docs/latest/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/feature-stores"
+      ],
+      "reported": [
+        {
+          "company": "DoorDash",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/real-time-late-delivery-prediction-system-with-feature-store-and-model-registry"
+        }
+      ]
+    },
+    {
+      "id": "design-the-store",
+      "tier": "senior",
+      "question": "Design a feature store: millions of events per minute, training data without a look into the future, and live answers in under 10 milliseconds.",
+      "tests": "Reqs+numbers; API; definition; stream+batch paths; log as source; online KV layout; offline w/ 2 ts; PIT join; consistency compare; late events/backfill; freshness SLO; failure; multi-tenant; versions; cost; MVP; build/buy.",
+      "answer": "**One raw log of all events is the only truth. From it, one definition fills two storages: everything with two times for training, and the newest value per key for live use. The rest of the design is about what happens when something arrives late, is missing or changes.**\n\n*Example: online games. 3 million events a minute, 20 million players, 60 models. \"Lost games in the last 10 minutes\", \"purchases in 30 days\".*\n\n**1. Do the sums first:**\n- Live: 50,000 questions a second, 40 numbers each. In *one* access per player, not 40.\n- 20 million players × 200 numbers × 20 bytes ≈ **80 GB**. This fits in the memory of a few servers.\n- Log: 130 billion events a month. At about 40 bytes each when compressed, that is 5 TB. Cheap files can do that.\n\nSo the size is manageable. Freshness and correctness are the difficult part.\n\n**2. What the user sees:**\n```python\nlost_10m = Feature(source=\"games\", key=\"player\", filter=\"result = 'lost'\",\n                   how=\"count\", window=\"10m\", fresh=\"5s\", owner=\"team-match\", version=2)\n\nstore.live([\"lost_10m:2\", \"buys_30d:1\"], player=88)\nstore.history([\"lost_10m:2\", \"buys_30d:1\"], who_and_when)\n```\nOnly the *definition* is written. Nobody writes SQL and Java separately.\n\n**3. The structure:**\n\n| Part | Task |\n|---|---|\n| **Log** (Kafka, then cheap files) | All events unchanged, with \"happened\" and \"arrived\" |\n| **Stream** | Numbers that have to be fresh within seconds |\n| **Nightly job** | Long windows (30 days), and corrects the stream |\n| **Live storage** | Key: player. Value: all numbers with their age |\n| **History** | Number, player, value, *valid since*, *known since* |\n\n\"30 days\" in the stream would mean remembering every event for 30 days. Instead: the finished sums per day from the night, plus today's from the stream.\n\n**4. Training without the future.** `history` looks for the last value that was *known* before the moment in question. Not the last one that had happened. The test for this runs automatically with every new definition: change the future, and the value has to stay the same.\n\n**5. Late events.** Up to one minute: the stream waits. Later: the nightly job corrects it. The history gets a *new* row, and the old one stays. So the training data show what the model really saw.\n\n**6. Are both the same?** 0.1% of the live answers are recorded and calculated again the next day. One number per feature. Below 99.5%, the owner gets a message. This is my most important alarm.\n\n**7. When something fails:**\n- Stream is behind → values get older. Each has an age, and the model decides (replacement or not).\n- Live storage is down → a second copy. If that is down too: the usual values, and a mark in the answer.\n- A new number → first calculate its history from the log. That is what the log is for.\n\n**8. What do I build first?** Not all of this. Weeks 1–6: definition, nightly job, both storages, `history`, comparison. One team, three numbers. That already covers most models. The *stream* only comes when somebody can show that a number from 5 seconds ago improves their model.\n\n**Would I buy it?** I would look at Feast for the interface and at whatever our cloud offers. The calculation of the windows in the stream is the hardest part. I would not write that myself if I could avoid it.",
+      "followUps": [
+        "One player has a thousand times as many events as the others. What happens?",
+        "A definition had been wrong for three weeks. How do you repair it?",
+        "How do you prevent 500 numbers that nobody uses?"
+      ],
+      "mistakes": [
+        "Only drawing the two storages.",
+        "Leaving out late events.",
+        "Everything as a stream."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-feature-store-for-offline-training-and-low-latency-online-serving",
+        "https://prachub.com/interview-questions/design-a-real-time-feature-store",
+        "https://prachub.com/interview-questions/design-a-feature-store-with-ci-cd-and-reliability",
+        "https://arxiv.org/abs/2610.02259",
+        "https://docs.feast.dev/getting-started/concepts/point-in-time-joins",
+        "https://aiconceptory.vercel.app/learn/production/mlops/feature-stores"
+      ],
+      "reported": [
+        {
+          "company": "Unity",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-feature-store-for-offline-training-and-low-latency-online-serving"
+        },
+        {
+          "company": "Cognitiv",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-real-time-feature-store"
+        },
+        {
+          "company": "Reddit",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-feature-store-with-ci-cd-and-reliability"
+        }
+      ]
+    },
+    {
+      "id": "will-they-comment",
+      "tier": "senior",
+      "question": "For each post in a feed, predict how likely somebody is to comment on it. Concentrate on how the numbers and the model are delivered. The feed has to be there in 200 ms.",
+      "tests": "Latency budget; candidate count; feature groups by owner & freshness (user/post/pair/context); fetch once/batch; caching; model batch; skew: log at serving; position/feedback label; degrade; rollout; monitor; numbers.",
+      "answer": "**I divide the 200 ms like a household budget, and sort the numbers by who they belong to and how quickly they change. Then most of them are fetched once per page, and not once per post. And what the model saw is recorded, as this will be tomorrow's training data.**\n\n*Example: a network for hobby groups. A page has 25 posts, chosen from 300.*\n\n**1. The budget:**\n\n| Step | ms |\n|---|---|\n| Find 300 candidates | 40 |\n| **Fetch numbers** | **30** |\n| **Calculate the model for 300** | **40** |\n| Sort, mix, texts and pictures | 40 |\n| Network and reserve | 50 |\n\n**2. The numbers, sorted:**\n\n| Group | Example | How fetched |\n|---|---|---|\n| **Person** (changes daily) | Comments per week, favourite groups | *Once* per page |\n| **Post** (by the minute) | Comments in the last 10 min., topic | 300 at once, and kept for 20 s |\n| **Both together** (rarely) | Has this person ever written in this group? | A list per person, so *once* |\n| **Situation** (at once) | Time of day, phone | Is in the request |\n\nThe posts are the same for *many* people. A popular one is requested thousands of times a second. So a small memory directly in the service, for 20 seconds, takes over nearly all of it.\n\nThe dangerous group is \"both together\": person × post is too much to store in advance. So I store it per person and *group*, and calculate the rest on the spot.\n\n**3. The model.** 300 posts in *one* call, and not 300 calls. The part of the model that only looks at the person is calculated once. If 40 ms are not enough: a small model sorts 300 down to 80, and the large one only calculates those.\n\n**4. So that training sees the same:** for 1% of the pages, we record all the numbers, just as the model got them, together with the version. What happens in the next hour (comment or not) is added later. This way, there is no second calculation, and no look into the future.\n\nFor a *new* number without records: calculate it for the past from the log. And then compare for a week whether it agrees with the live one.\n\n**5. Two traps with this task:**\n- *What is at the top gets more comments,* because it is at the top. If I ignore this, the model learns its own order. So the position goes into training, and live, the same one is set for all.\n- *Many comments = good?* Arguments bring the most. I would ask whether \"comments that nobody reports\" would not be the better goal.\n\n**6. If something is slow:** after 30 ms, I stop waiting. Missing numbers get the usual value. If the whole model fails: sort by popularity. *An imperfect feed is better than an empty one.* And I count how often this happens.\n\n**7. Releasing:** first calculate along silently, without showing it. Are the numbers complete? Is the time all right? Then 1%, then 10%. The new model and its numbers go live together.\n\n**8. What I look at:** the 99% value of the time, the share of replaced numbers, the match between live and recalculated, and whether predicted and real frequency agree (when it says 4%, do 4% comment?).",
+      "followUps": [
+        "A post goes viral within two minutes. What breaks first?",
+        "The person is new. Which numbers do you have?",
+        "How would you get from 300 to 3,000 candidates?"
+      ],
+      "mistakes": [
+        "Fetching 300 × 40 numbers one by one.",
+        "Only talking about the model.",
+        "No plan for when something fails."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-comment-likelihood-prediction-system-with-a-focus-on-feature-and-model-serving",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://arxiv.org/abs/2610.02259",
+        "https://aiconceptory.vercel.app/learn/production/mlops/feature-stores"
+      ],
+      "reported": [
+        {
+          "company": "Reddit",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-comment-likelihood-prediction-system-with-a-focus-on-feature-and-model-serving"
+        }
+      ]
+    },
+    {
+      "id": "stolen-account",
+      "tier": "senior",
+      "question": "At the moment of a payment, decide whether somebody has taken over a stranger's account. You have 100 ms. Which numbers do you need, and how do they get there in time?",
+      "tests": "Behaviour change vs baseline; session, device, velocity, recipient; freshness per feature; stream counters; request-time; labels delayed/noisy; PIT; attacker adapts; decision tiers; fallback; metrics cost; cold start; privacy.",
+      "answer": "**A stolen account shows itself by the difference: new device, strange place, password just changed, and then a payment to somebody new. So I need two kinds of numbers: what is normal for this person (calculated at night) and what happened in the last few minutes (has to be fresh to the second).**\n\n*Example: a payment app, 2,000 payments per second.*\n\n**1. The numbers, by freshness:**\n\n| Freshness | Examples | Where from |\n|---|---|---|\n| **In the request** | Amount, recipient, device, place | Directly |\n| **Seconds** | Password changed? Wrong attempts to log in in 10 min.? New device since when? | Stream → quick memory |\n| **Yesterday** | Usual amount, known devices, usual times | Nightly job |\n| **Combined, on the spot** | Amount ÷ usual amount. Kilometres since the last login ÷ time | 1 ms of calculating |\n\nThe second row decides everything. The thief changes the password and pays *40 seconds later*. If this number is refreshed every hour, it is always missing exactly when it counts.\n\n**2. So how do I get the seconds?** Not every number has to go through the large pipeline. The *login service* writes \"password changed at 14:02\" directly into the quick memory. That is one row per person, with a time. \"How long ago?\" is calculated when the question comes.\n\n**3. The 100 ms:** fetch numbers 15 (two requests at the same time), calculate the model 10, rules 5, reserve. I plan for 40. If the memory does not answer in 20 ms, we decide without it, but *more strictly*: large amounts to new recipients then need a second confirmation.\n\n**4. Not only yes or no:**\n\n| Risk | What happens |\n|---|---|\n| Low | Pay |\n| Medium | Confirm on the *old* device. Not by a message to the number that was changed five minutes ago! |\n| High | Hold, a person has a look |\n\nThis way, the model may be wrong without somebody not being able to pay for their shopping.\n\n**5. The training data are the hard part:**\n- *The truth comes late.* Somebody notices it after three days, or thirty. So the last 45 days only count as \"not known yet\".\n- *It is incomplete.* Whatever we stopped, we never find out about for certain. So a small, random share of the medium cases is let through and checked by hand.\n- *Value of that time.* Today, the device of the thief is marked as \"stolen\". On that day, it was simply new. Whoever joins this today gets 99% in the test.\n- *Time matters.* Test on the weeks *after* the training. The thieves have changed their method in the meantime.\n\n**6. How do I measure it?** In money and trouble: euros saved, and how many honest people were bothered per 1,000 payments. \"99.9% right\" is worthless, as 99.95% of the payments are honest.\n\n**7. What the thief does next.** They get to know the rules. They wait a day after changing the password. So I look at every new case: which number would have shown it? And two people decide every week on new, simple *rules* that apply immediately. The model learns more slowly, but finds what nobody has written down.\n\n**First version in four weeks:** five numbers (new device, password age, new recipient, amount against usual, attempts), simple rules, a record of everything. This already catches a large part, and gives me the data for the model.",
+      "followUps": [
+        "Somebody buys a new phone and goes on holiday. How do you avoid annoying them?",
+        "The stream is 5 minutes behind. What changes?",
+        "Which of these numbers are you allowed to store at all, and for how long?"
+      ],
+      "mistakes": [
+        "All numbers from the nightly job.",
+        "Only naming a model.",
+        "Sending the confirmation to the changed address."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/build-a-real-time-ato-model",
+        "https://arxiv.org/abs/2610.02259",
+        "https://arxiv.org/abs/2608.22389",
+        "https://aiconceptory.vercel.app/learn/production/mlops/feature-stores"
+      ],
+      "reported": [
+        {
+          "company": "PayPal",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/build-a-real-time-ato-model"
+        }
+      ]
+    }
+  ]
+}

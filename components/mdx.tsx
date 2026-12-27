@@ -124,6 +124,8 @@ import { RunItAgain } from '@/components/lesson/RunItAgain';
 import { CatchTheFile } from '@/components/lesson/CatchTheFile';
 import { StepsAgain } from '@/components/lesson/StepsAgain';
 import { WhoHoldsWhat } from '@/components/lesson/WhoHoldsWhat';
+import { WhatWeKnew } from '@/components/lesson/WhatWeKnew';
+import { BreakTheModel } from '@/components/lesson/BreakTheModel';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -281,6 +283,8 @@ export function getMDXComponents(components?: MDXComponents) {
     CatchTheFile,
     StepsAgain,
     WhoHoldsWhat,
+    WhatWeKnew,
+    BreakTheModel,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,

@@ -3,10 +3,192 @@ title: "Feature stores"
 description: "Explain feature stores and training-serving skew."
 id: "21-feature-stores"
 number: "21.6"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 10
+minutes: 25
 difficulty: intermediate
 topics: ["Online vs offline features","Training-serving skew","Point-in-time correctness","When you need one"]
 ---
+
+In 2017, Google described a find from its app store, **Google Play**. A model decided there which apps are shown on the home page. The team compared two things: what the model saw in *training*, and what it saw in *live use* on the same day. A few columns were always filled in during training, and always *empty* live.
+
+No error message. The model had simply calculated on without them, and nobody had known. After the repair, **2% more apps** were installed from this page. For a shop of this size, that is enormous. And nobody had improved the model.
+
+This kind of mistake has a name: **training-serving skew**. In training, the model sees different numbers than later in real life. This lesson is about where it comes from, and about a tool that is supposed to prevent it: the feature store.
+
+Interviewers like to ask about it, because this is where a good notebook differs from a working product. Unity, Reddit and Cognitiv have you design a feature store. Netflix shows you a change in the code in which all the tests pass, and asks what will still go wrong. By the end of this lesson you will be able to:
+
+- explain why the same number is stored in two places,
+- find and prevent differences between training and live use,
+- build training data without looking into the future by accident,
+- say when a feature store is worth it, and what is enough otherwise.
+
+*The company with the cooking boxes is invented. Versions and studies are as of December 2026.*
+
+## Online vs offline features
+
+A company sends boxes with ingredients to people who cook at home. A model is to find out who will probably cancel, so that somebody can call them in time. It works with numbers such as:
+
+- complaints in the last 30 days,
+- days since the last box,
+- average rating.
+
+Such a number is called a **feature**. And each of them is needed in two very different situations:
+
+| | Training | Live |
+|---|---|---|
+| Question | "How many complaints did *all* 200,000 customers have, on *each* day of the last two years?" | "How many does Mrs Okafor have, *right now*?" |
+| May take | Hours | A few milliseconds |
+| Needs | The whole history | Only the newest value |
+| Stored in | A large, cheap table | A small, quick memory |
+| Called | **Offline store** | **Online store** |
+
+No storage is good at both. So the same number is in two places. And this is where the trouble begins: *do both say the same?*
+
+A **feature store** is the caretaker for this. You write down *once* how "complaints in the last 30 days" is calculated. It takes care of the rest: calculating it, filling both places, and handing it out for training and for live use.
+
+With **Feast**, a free tool, handing it out looks like this:
+
+```python
+# for training: the value of each customer at a certain time in the past
+rows = store.get_historical_features(
+    entity_df=who_and_when,                       # two columns: customer, event_timestamp
+    features=["customer_stats:complaints_30d"],
+).to_df()
+
+# live: the newest value for one customer
+now = store.get_online_features(
+    features=["customer_stats:complaints_30d"],
+    entity_rows=[{"customer": 4711}],
+).to_dict()
+```
+
+The *name* is the same in both, and that is the whole point.
+
+## Training-serving skew
+
+How can one number turn into two different ones? Usually without anybody making a mistake:
+
+<VideoEmbed id="nvJImAbUMdI" title="One number, calculated in two ways" credit="Cold Start ML" start={106} end={166} />
+
+With the cooking boxes, it was like this. Priya wrote the training in SQL. Tom programmed the live service half a year later. Both did good work:
+
+| Question | Priya (training) | Tom (live) |
+|---|---|---|
+| What are "30 days"? | 30 calendar days | The last 720 hours |
+| Which time zone? | That of the customer | That of the server |
+| No complaint at all? | Empty | 0 |
+| Does a withdrawn complaint count? | No, the table had been cleaned | Yes |
+
+Each decision is sensible. Together, the model learned with *one* number and works with *another*.
+
+### How do you find it?
+
+By comparing. This is the most important exercise in the whole lesson, and it needs no tool:
+
+1. **Record live** which numbers the model got. For each customer, with the time.
+2. **The next day,** calculate the same numbers for the same customers *with the code from training*.
+3. **Compare them, row by row.** How many are the same?
+
+If 99.9% agree, good. If it is 94%, look at ten of the differences. Usually it is *one* cause.
+
+Do not only compare the averages! If half of the customers have one too many and the other half one too few, the average is perfect, and every row is wrong.
+
+### How do you prevent it?
+
+From cheap to expensive:
+
+- **Use the same code.** One function, used by both. This prevents most of it, and costs an afternoon.
+- **Train with what was recorded live.** If the model saw 3, then 3 is in the training data. Google calls this the best way. It was introduced for the home page of YouTube, with clearly better results. The catch: for a *new* number, you have to wait for weeks until enough has been recorded.
+- **A feature store.** One definition, calculated by the tool for both.
+
+None of them replaces the comparison. Even companies with a large feature store keep on measuring whether both sides agree.
+
+## Point-in-time correctness
+
+Now the most difficult part. Even if both use the same code, the training data can be wrong. The reason is *time*:
+
+<VideoEmbed id="i1zMAJcPYis" title="In March, there were three purchases, not 47" credit="Fred Boundou" start={181} end={271} />
+
+So each row needs the value *of that time*. This is called **point-in-time correct**, and looking up the matching value an **as-of join**: "What was it, as of 5 March at 9 o'clock?"
+
+But "of that time" is trickier than it sounds. Try it out. You are building training data for one customer. Four predictions were made in the past. On the left is what the model *really* saw at the time. Which way of counting gives you the same?
+
+<WhatWeKnew />
+
+There are three steps to it, and most people stop after the second:
+
+**1. Not today's value.** It contains the complaints that came *after* the prediction. Somebody who cancels often complains a lot shortly before. So the model learns: "Many complaints → cancels". This is brilliant in the test and useless in practice, as the complaints do not exist yet when it has to decide.
+
+**2. Not what had happened, but what was *known*.** The letter from day 10 was only entered on day 12. On day 11, nobody could know about it. That is why every entry needs **two times**: when it happened, and when it arrived.
+
+**3. And exactly as old as live.** If the live value is only calculated at night, the model does not know about a complaint from 2 pm in the evening. Then your training data must not know about it either.
+
+### A test for this
+
+How do you find out whether you have looked into the future by accident? *Change the future.* Replace everything after the time in question with nonsense, and calculate again. If your number changes, it knew something it could not have known.
+
+In 2026, somebody built such a test for a system that checks bank transfers. It found **three mistakes** that people had overlooked when reading the code. For example, a new customer with no history at all already had "1 earlier payment". You will find the test as code in the [next lesson](/learn/production/mlops/testing-ml-systems).
+
+## When you need one
+
+A feature store is one more system that has to run, day and night. Somebody has to look after it, update it, and get up when it is down. So ask honestly:
+
+<VideoEmbed id="i1zMAJcPYis" title="Probably not. But then do this instead" credit="Fred Boundou" start={611} end={667} />
+
+| Your situation | What fits |
+|---|---|
+| One model, predictions once a night | **No.** One table, one shared function |
+| One model, live, 10 features | **No.** The same function, a small quick memory, and the daily comparison |
+| Several teams calculate the same numbers | **Probably.** The gain is that each one is only calculated once |
+| Many models, live, values from the last few seconds | **Yes** |
+
+Whatever you choose, three habits cost little and help immediately:
+
+1. *One function* per number, for training and live use.
+2. *Two times* for every entry: happened, and arrived. You cannot make up for this later.
+3. *Never overwrite.* Add a new value, keep the old one.
+
+If you do need one: **Feast** (0.69) is free, and brings your own storage together. It does not calculate the numbers for you, though, or only the simple ones. The large clouds have their own, and so does **Databricks**, which bought the best-known provider, Tecton, in 2025. If you already work with one of them, start there.
+
+### How fresh does it have to be?
+
+This is the question that decides about the effort. "As fresh as possible" is not an answer:
+
+| Freshness | Example | Effort |
+|---|---|---|
+| Once a day | Average rating | Low |
+| A few minutes | Is there a problem with today's delivery? | Medium |
+| At the moment of the question | What is in the shopping basket? | Low, it is already in the question! |
+| Seconds, from many sources | Attempts to log in during the last minute | **High** |
+
+Measure before you build the last row. Take your training data, make the value artificially one hour old, and test. If the model hardly gets worse, you have just saved yourself months.
+
+**The company with the cooking boxes** did not buy a feature store. Priya and Tom sat down together and wrote *one* function. Each complaint got a second time. And every morning, a small program compares 1,000 customers. In the first week, 91% agreed. The rest was the time zone. The model found a third more of the people who were about to cancel, and it was still the same model.
+
+## Notebook
+
+In the notebook, you build a small feature store. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- fill in the past in three ways, and see which one fits the live values,
+- see how a look into the future makes the test result nicer than reality,
+- compare two programs for the same number, by average and by row,
+- find out how fresh a value has to be.
+
+<OpenInColab notebook="notebooks/mlops/feature-stores.ipynb" />
+
+### Common mistakes
+
+- **Writing the same number twice,** once for training and once for live use.
+- **Joining today's table** to training rows from last year.
+- **Only storing when something happened,** and not when it arrived.
+- **Only comparing averages.**
+- **Overwriting values.**
+- **Changing a definition** while three models are using it.
+- **A feature store for one model.**
+- **Everything in seconds,** without having measured whether it helps.
+
+## Interview questions
+
+<InterviewQA lesson="21-feature-stores" />
