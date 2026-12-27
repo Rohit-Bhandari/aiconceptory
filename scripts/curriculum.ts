@@ -319,8 +319,8 @@ export const curriculum: Tab[] = [
         ['responsible-ai', 'Responsible AI', '', 'Apply bias, fairness, privacy and transparency practice to a project.', ['Bias and fairness checks', 'Privacy', 'Transparency and documentation', 'Practical checklist'], 24],
       ]),
       mod(21, 'mlops', 'MLOps', true, 'intermediate', [
-        ['ml-lifecycle', 'The ML lifecycle', '', 'Describe the ML lifecycle and its maturity levels.', ['Stages from data to monitoring', 'Manual to automated pipelines', 'Maturity levels', 'Roles and hand-offs']],
-        ['data-pipelines', 'Data pipelines and orchestration', '', 'Explain how pipelines are scheduled and orchestrated.', ['Airflow, Prefect, Dagster, Kubeflow', 'Batch vs streaming', 'Kafka at a concept level', 'Designing reliable pipelines']],
+        ['ml-lifecycle', 'The ML lifecycle', '', 'Describe the ML lifecycle and its maturity levels.', ['Stages from data to monitoring', 'Manual to automated pipelines', 'Maturity levels', 'Roles and hand-offs'], 23],
+        ['data-pipelines', 'Data pipelines and orchestration', '', 'Explain how pipelines are scheduled and orchestrated.', ['Airflow, Prefect, Dagster, Kubeflow', 'Batch vs streaming', 'Kafka at a concept level', 'Designing reliable pipelines'], 24],
         ['data-quality', 'Data quality and validation', 'h', 'Validate data before it reaches a model.', ['Schema checks', 'Data tests', 'Label quality', 'Lineage']],
         ['reproducibility-tracking', 'Reproducibility and experiment tracking', '', 'Make experiments repeatable with versioning and tracking.', ['Data and model versioning with DVC', 'MLflow and W&B', 'Pinned environments', 'What to log']],
         ['distributed-training', 'Distributed training', 'ha', 'Explain how large models train across many GPUs.', ['DDP and FSDP', 'DeepSpeed ZeRO', 'Data, tensor and pipeline parallelism', 'Checkpointing and spot instances']],

@@ -3,10 +3,199 @@ title: "Data pipelines and orchestration"
 description: "Explain how pipelines are scheduled and orchestrated."
 id: "21-data-pipelines"
 number: "21.2"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 24
 difficulty: intermediate
 topics: ["Airflow, Prefect, Dagster, Kubeflow","Batch vs streaming","Kafka at a concept level","Designing reliable pipelines"]
 ---
+
+A flower wholesaler buys tulips at the auction every morning at five. How many? This is suggested by a model, based on the orders of the last days. The orders are collected every night by a small program: read, sum up, write into the table.
+
+On Tuesday night, the program has just written everything. Then the network is down for a moment, and it reports an error. At 3:10, Jonas is woken up. He looks at it, everything works again, and he presses **"Run again"**. Green tick. Back to bed.
+
+At 5:00, the model orders **twice as many tulips**. 40,000 stems too many.
+
+The orders were already in the table. The second run wrote all of them *again*. No error, no alarm, a green tick. Jonas did exactly what everybody would have done.
+
+**The program could run. It could not run twice.** This one property separates a script from a pipeline, and it comes up in nearly every interview on this topic. NVIDIA asks for it directly, together with filling in old days. Shopify wants to know: nightly or continuously? Unity lets you program a small scheduler. By the end of this lesson you will be able to:
+
+- say what an orchestrator does, and which of the well-known ones fits,
+- decide between batch and streaming, starting with the user,
+- explain Kafka without a single technical detail too many,
+- build a pipeline that can be started again without fear.
+
+*The wholesaler is invented. Versions and studies are as of December 2026.*
+
+## Airflow, Prefect, Dagster, Kubeflow
+
+A pipeline consists of steps: fetch the orders, clean them, sum up, train, check. Some have to wait for others, some can run at the same time. Drawn, this is a **DAG**: arrows from step to step, and never in a circle.
+
+You could start each step with a timer (cron): fetching at 2:00, summing up at 2:30, "it'll be finished by then". This works for a year. Then there are more orders, fetching takes 40 minutes, and at 2:30 half of the data is summed up. *Without an error.*
+
+An **orchestrator** does it properly. It does not do the work itself. It is the conductor: who is next, who has to wait, who tries again, who is informed. Why is this needed as soon as it is more than two sources?
+
+<VideoEmbed id="yeIe0LTbIq8" title="40 databases, 15 interfaces, and one night" credit="KodeKloud" start={114} end={193} />
+
+In code, it looks like this. The functions are ordinary Python. The last line describes the order:
+
+```python
+from airflow.sdk import dag, task
+
+@dag(schedule="0 2 * * *", catchup=False)
+def tulips():
+    @task(retries=3)
+    def fetch(ds=None): ...          # ds: the date of this run, not "now"
+    @task
+    def check(orders): ...           # stops everything if something is wrong
+    @task
+    def sum_up(orders): ...
+    sum_up(check(fetch()))
+
+tulips()
+```
+
+### Which one?
+
+They differ less in what they can do than in *how you think* with them:
+
+| | You describe … | Fits when |
+|---|---|---|
+| **Airflow** (3.4) | *Tasks:* first this, then that | Many different systems. By far the most widespread |
+| **Dagster** (1.13) | *Results:* this table should exist and be fresh | Everything revolves around tables and models |
+| **Prefect** (3.9) | *Your Python,* nearly unchanged | A small team wants to start today |
+| **Kubeflow Pipelines** (2.18) | *Containers* on Kubernetes | Training with GPUs, Kubernetes is already there |
+
+Three things to know, as many comparisons on the internet are out of date. Since version 3, Airflow can also think in results ("assets"). In July 2026, Prefect announced that it is taking over Dagster. Both products are to continue. And the clouds offer Airflow ready to use, so that you do not have to look after it yourself.
+
+My advice for the choice: take what your company already has. The difference between the tools is smaller than the difference between "one" and "three at the same time". And for one job per night, cron with an e-mail in case of errors is perfectly fine.
+
+## Batch vs streaming
+
+**Batch:** collect, and then process everything at once. Every night, every hour. **Streaming:** each event immediately, as it comes.
+
+Streaming sounds modern. But ask first: **what does somebody do differently if they know it a minute later instead of tomorrow?**
+
+| Question | How fresh? | |
+|---|---|---|
+| How many tulips will we buy at five in the morning? | Once a day | **Batch** |
+| Which delivery van is late? | Minutes | Small batches, every 5 minutes |
+| Is this card payment fraud? | Milliseconds | **Streaming** |
+| How was the month? | Once, but *exact* | **Batch** |
+
+Most things that are called "real time" belong in row 2. A job every five minutes is boring, easy to understand, and quickly repaired.
+
+Why not simply always streaming, just to be safe? Because the price is hidden:
+
+| | Batch | Streaming |
+|---|---|---|
+| Runs | An hour a night | Always. So somebody is always on call |
+| Something was wrong | Run the night again | What has already been sent, has been sent |
+| "All orders of Tuesday" | Simple: Tuesday is over | When *is* Tuesday complete? |
+
+The last row is the difficult one. An order from Tuesday can arrive on Wednesday, because the shop had no internet. So there are two times: when something **happened**, and when it **arrived**. A streaming system has to decide how long it waits. This limit is called a **watermark**: "I consider everything before 10:00 as complete. Whatever comes later goes into the correction."
+
+Often, the answer is **both**: a quick number for the screen, which may be slightly wrong. And at night the exact one, which replaces it. This is precisely what Shopify asks for: figures within five minutes for the product team, an exact table by the morning for the finance department.
+
+## Kafka at a concept level
+
+Suppose twelve programs want to know about each order: warehouse, invoice, statistics, the model, and so on. If the shop informs each one itself, it has twelve connections. If one of them is down, the shop hangs.
+
+**Kafka** stands in the middle. The easiest picture is a post office:
+
+<VideoEmbed id="5dmQxG-2pgQ" title="Kafka as a post office" credit="KodeKloud" start={182} end={312} />
+
+The picture has one weak point. With the post, the letter is gone after delivery. With Kafka, it **stays where it is**. So rather imagine a **logbook**, in which new lines are only written at the end:
+
+| Term | In the logbook |
+|---|---|
+| **Topic** | One book per subject: `orders` |
+| **Partition** | The book is split into volumes, so that several can write and read |
+| **Offset** | The line number. Each reader has a bookmark |
+| **Consumer group** | A team that shares the volumes. Each volume is read by exactly one of them |
+| **Replication** | Copies of each volume on other computers |
+
+Everything that is asked about it follows from this picture:
+
+- **Order** only exists *within* a volume. So everything about one customer has to go into the same one. For this, the customer number is given as the key.
+- **More readers than volumes** is no use. With 6 volumes, the seventh reader has nothing to do.
+- **Reading again** is possible: put the bookmark back. New program, old events. This is the great strength.
+- **Twice** happens. A reader processes line 88 and crashes *before* moving the bookmark. Its replacement begins at 88. This is called **at least once**, and is the normal case.
+
+"But there is *exactly once*!" Yes, within Kafka. As soon as you write into your own table or send an e-mail, you have to make sure yourself that twice does no harm. And with this, we are back with the tulips.
+
+## Designing reliable pipelines
+
+Here is Jonas's night, with three small mishaps. Find a setting in which all the days are right:
+
+<RunItAgain />
+
+"Add at the end" is wrong, no matter what you tick. The other two ways can be made right. What they have in common is called **idempotent**: once or ten times, the result is the same.
+
+### Six rules
+
+1. **Replace instead of adding.** Delete the day and write it again, both in *one* step. Or merge by a number that is unique.
+2. **Give it the date, never "today".** If the job from Tuesday is started again on Friday, it has to calculate Tuesday. A `now()` in the code is a time bomb.
+3. **Keep the raw data, unchanged.** Then you can calculate everything again if there was a mistake in the program.
+4. **Look back.** Always calculate the last few days again, as latecomers arrive. How many days? Look at your data: after how many days have 99.9% arrived?
+5. **Check, and only then publish.** Write into a side table, check it, then swap. Nobody sees half a table.
+6. **Better to stop loudly than to continue wrongly.** Old numbers with a warning are better than new, wrong ones.
+
+### A test that nearly nobody runs
+
+In October 2026, researchers let eleven AI models write data pipelines, 40 tasks. Then they tested as usual: run once, compare the result. **86 to 100% passed.**
+
+Then they ran the *same* programs again, but this time as in real life: some data came late, some twice, one run was repeated. Of those that had passed, between **7 and 79%** now delivered wrong results, depending on the model. Not with a crash. *Quietly wrong.* The most frequent mistake in every model: things that came twice.
+
+You can use this today, for your own code as well as for code from an assistant. Three lines are enough: run it, run it again, compare. Then once with a latecomer. If the table is not the same as if everything had arrived at once, the pipeline is not finished.
+
+### Filling in the past
+
+The marketing department wants a new column, for the last two years. You have to calculate 730 days again. This is called a **backfill**, and with rules 1 to 3, it is boring: start the same job with 730 different dates. A few precautions:
+
+- *First three days,* then compare them with the old ones. Then the rest.
+- *Not all at once.* Otherwise, the nightly job has no room any more. Ten at a time, and outside of the busy hours.
+- *Tell the others.* Whoever looks at the numbers of last year today will see different ones tomorrow.
+- *Into a new table,* and swap at the end.
+
+### What wakes you up?
+
+Do not only watch *whether* the job ran. Jonas's tick was green. Watch the **result**:
+
+| Question | Example |
+|---|---|
+| **Fresh?** | The newest order is less than 26 hours old |
+| **Complete?** | Between 800 and 1,500 orders on a Tuesday |
+| **Unique?** | Number of rows = number of order numbers |
+| **Plausible?** | Total at most 1.5 times last Tuesday |
+
+Any one of the last three would have stopped the tulips. Such checks are the subject of the next lesson.
+
+**The wholesaler** changed two things. The job now replaces the whole day, and always calculates the last three. And before the auction, a check compares the quantity with last week. Two months later, the network failed again. At 3:10, *nobody* was woken up. The job started itself again, three times, until it worked. Jonas only read about it at breakfast.
+
+## Notebook
+
+In the notebook, you build a small orchestrator and put a pipeline through a bad night. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- write a scheduler that knows the order and tries again,
+- see how "add" and "replace" behave when something is repeated,
+- let latecomers arrive, and find out how many days to look back,
+- play through a small Kafka with volumes and bookmarks.
+
+<OpenInColab notebook="notebooks/mlops/data-pipelines.ipynb" />
+
+### Common mistakes
+
+- **`INSERT` without thinking about the second run.**
+- **`now()` instead of the date of the run.**
+- **Streaming because it sounds modern.**
+- **Timers instead of dependencies:** "It'll be finished by then."
+- **Overwriting the raw data.**
+- **Relying on "exactly once"** although the last step is outside.
+- **Only watching whether the job ran,** and not what came out.
+- **A backfill over two years,** all at once, on a Monday morning.
+
+## Interview questions
+
+<InterviewQA lesson="21-data-pipelines" />

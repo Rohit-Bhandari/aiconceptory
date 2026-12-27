@@ -1,0 +1,330 @@
+{
+  "lesson": "21-data-pipelines",
+  "researched": "2026-12-27",
+  "questions": [
+    {
+      "id": "run-it-twice",
+      "tier": "must",
+      "question": "Your nightly job stops and is started again. How do you make sure that nothing is counted twice?",
+      "tests": "Idempotency; delete+insert in tx; upsert key; run date param; atomic swap; external effects key; test; dedupe within batch; raw immutable; not latest.",
+      "answer": "**I build the job so that running it twice gives the same result as running it once. This is called idempotent. Two ways: replace the whole day in one step, or merge by a unique number. Then \"start it again\" is no longer a decision, but a reflex, and a machine can do it.**\n\n*Example: a car wash chain sums up its sales every night.*\n\n**The wrong version:** `INSERT INTO sales SELECT … WHERE date = today`. Two mistakes in one line: it adds, and \"today\" is a different day on Wednesday than on Tuesday.\n\n**The right version:**\n\n```python\nimport sqlite3\ndb = sqlite3.connect(\":memory:\")\ndb.executescript(\"CREATE TABLE raw(id, day, euros); CREATE TABLE sales(day, euros);\")\ndb.executemany(\"INSERT INTO raw VALUES (?,?,?)\", [(1, \"Tue\", 12), (2, \"Tue\", 18), (2, \"Tue\", 18), (3, \"Wed\", 9)])   # 2 was sent twice\n\ndef job(day):                                                    # the day comes from outside\n    with db:                                                     # everything or nothing\n        db.execute(\"DELETE FROM sales WHERE day = ?\", (day,))\n        db.execute(\"INSERT INTO sales SELECT day, SUM(euros) FROM (SELECT DISTINCT id, day, euros FROM raw WHERE day = ?) GROUP BY day\", (day,))\n\nfor _ in range(3): job(\"Tue\")\nprint(db.execute(\"SELECT * FROM sales\").fetchall())   # [('Tue', 30)]\n```\n\nStarted three times, counted once.\n\n**Four details that make the difference:**\n1. *Delete and write together* (`with db`). If it stops in between, the old state is still there. Without this, the day would be empty for a while, and somebody is looking at it right then.\n2. *The day is a parameter.* So on Friday, I can repeat Tuesday.\n3. *Duplicates in the source itself* (number 2) are a second problem. Replacing the day does not solve it, only `DISTINCT` by number does.\n4. *Read from fixed raw data,* and not from \"the newest state\". Otherwise, the second run sees something different from the first one.\n\n**Replace or merge?**\n\n| | Replace the day | Merge by number |\n|---|---|---|\n| Good for | Sums, reports | Single records that change |\n| Needs | Raw data per day | A really unique number |\n| Trap | Latecomers for older days | Deleted records stay |\n\n**And what cannot be deleted?** E-mails, payments, orders. There, I give the action a fixed number, such as `newsletter-2027-03-02-customer-88`, and store it *before* sending. The second run sees: already there. With payments, most providers support this directly.\n\n**How do I prove it?** A test that every pipeline gets: run, copy the result, run again, compare. It takes ten minutes to write. In a study, 86 to 100% of pipelines written by AI passed the ordinary test, and up to 79% of these were wrong once something was repeated or came late.",
+      "followUps": [
+        "The number is not unique, but nearly always. What do you do?",
+        "The job sends 10,000 e-mails and stops at 6,000. How does it continue?",
+        "Replacing the day takes two hours, as the day has a billion rows. What now?"
+      ],
+      "mistakes": [
+        "\"I check beforehand whether it has already run.\"",
+        "`now()` in the query.",
+        "Deleting and writing in two separate steps."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/data-pipeline-reliability-backfills-and-spark-optimization",
+        "https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html",
+        "https://arxiv.org/abs/2610.02363",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-pipelines"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/data-pipeline-reliability-backfills-and-spark-optimization"
+        }
+      ]
+    },
+    {
+      "id": "night-or-stream",
+      "tier": "must",
+      "question": "Orders of a marketplace come in continuously, sometimes late or twice. The product team wants numbers within five minutes, the finance department wants an exact table every morning. Batch or streaming?",
+      "tests": "Hybrid; ask decision; one raw log; micro-batch; exact nightly recompute; watermark; same definition; reconcile; cost/on-call; corrections; dedupe; schema.",
+      "answer": "**Both, but from the same raw data. A small job every five minutes delivers a quick number that may be slightly wrong. At night, a second one calculates everything exactly and replaces it. I would only use real streaming if somebody had to act within seconds. Here, nobody does.**\n\n*Example: a marketplace for handmade ceramics.*\n\n**First I ask what is done with it.** \"Within five minutes\": the team watches whether something breaks after a release. For this, 98% right is enough. \"Exact every morning\": the sellers are paid according to it. Here, every cent counts, but there are hours of time.\n\n| | Quick | Exact |\n|---|---|---|\n| For | Product team | Finance |\n| Runs | Every 5 minutes, last 2 hours | At 4:00, last 7 days |\n| Latecomers | Partly missing | Included |\n| May it change? | Yes, constantly | Only with a note |\n| Marked as | \"Preliminary\" | \"Final, as of 4:00\" |\n\n**The structure:**\n1. Every order event goes **unchanged** into a store that is only added to. With two times: happened, and arrived.\n2. Both jobs read from there. *The same rules* for \"What is an order?\" in one place. If each job has its own definition, there will be two truths, and a meeting every month.\n3. Duplicates are removed by event number.\n4. Every morning, a comparison: quick against exact, yesterday. Up to 2% difference is normal. More means that something is broken.\n\n**Latecomers:** I look at the data. 97% arrive within a minute, 99.9% after three days. So the exact job always calculates the last 7 days again. What comes even later goes into a *correction* in the current month, as a closed month must not change any more. The finance department decides this, not I.\n\n**Why not streaming for everything?** It would be possible. But then something has to run around the clock, and somebody has to be on call. And \"calculate last Tuesday again with the corrected rule\" is one command with batch, and a project with streaming.\n\n**When would I change my mind?** If a fraud check is added that has to stop an order *before* it is confirmed. Then this *one* part becomes streaming, and the rest stays as it is.\n\n**What if a new column appears in the events?** Raw data accept it. The jobs ignore what they do not know, and stop if something they *need* is missing.",
+      "followUps": [
+        "The quick and the exact number differ by 6%. How do you look for the cause?",
+        "The product team now wants 5 seconds. What do you ask, and what does it cost?",
+        "A seller complains about a payment from three months ago. How do you explain it?"
+      ],
+      "mistakes": [
+        "Streaming, because events arrive continuously.",
+        "Two separate definitions of an order.",
+        "Not mentioning latecomers."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/choose-between-batch-and-streaming-for-a-data-pipeline",
+        "https://datadriven.io/data-pipeline-interview-questions",
+        "https://www.ryzlabs.com/interview-questions/data-engineer",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-pipelines"
+      ],
+      "reported": [
+        {
+          "company": "Shopify",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/choose-between-batch-and-streaming-for-a-data-pipeline"
+        }
+      ]
+    },
+    {
+      "id": "kafka-in-five-minutes",
+      "tier": "must",
+      "question": "Explain how Kafka works: partitions, copies, consumer groups. What does this mean for the order of messages, and can something arrive twice?",
+      "tests": "Log; partition=unit of order & parallelism; key; leader/followers, acks; group; offsets; at-most/at-least/exactly; end-to-end idempotence; rebalance; retention; example.",
+      "answer": "**Kafka is a logbook to which lines are only added at the end. The book is split into volumes, the partitions. Within a volume, the order is guaranteed, between volumes it is not. And yes, a message can be processed twice, if a reader crashes after the work and before moving its bookmark. So I build the processing in such a way that twice does no harm.**\n\n*Example: a lift company. 20,000 lifts report \"door open\", \"door closed\", \"stuck\".*\n\n**Partitions.** Topic `lifts`, 12 partitions. The *key* is the number of the lift. All messages with the same key go into the same volume. So for lift 88, \"stuck\" always comes before \"freed\". Whether lift 88 or lift 12 was stuck first, Kafka does not say. This is usually not important.\n\n**Copies.** Each volume lies on three computers. One is the leader, the others copy along. If the leader fails, another one takes over. The sender chooses how careful it is:\n\n| Setting | Waits for | Can be lost? |\n|---|---|---|\n| `acks=0` | Nobody | Yes, easily |\n| `acks=1` | The leader | If it fails immediately afterwards |\n| `acks=all` | Also the up-to-date copies | Practically not (with at least 2 of them) |\n\n\"Stuck\" gets `all`. For the brightness of the lamp, 1 would be enough.\n\n**Consumer groups.** The group \"emergency service\" with 4 programs shares the 12 volumes: 3 each. If one crashes, the others take over its volumes. With 13 programs, one would have nothing to do. The group \"statistics\" reads the *same* messages independently, with its own bookmarks.\n\n**Bookmarks and duplicates:**\n\n| | Bookmark is moved | Consequence of a crash |\n|---|---|---|\n| **At most once** | *Before* the work | Message lost |\n| **At least once** | *After* the work | Message twice. **The normal case** |\n| **Exactly once** | Together with the result | Neither, but only *within* Kafka |\n\n**From start to finish,** I have to help. The emergency service creates a case with the number `lift 88, message 4711`. If the same number comes again, nothing happens. Or: result and bookmark are written into the *same* database in one step. After a crash, I read the bookmark from there.\n\n**Two things that go wrong in real life:**\n- *One key is much too large.* A test lift sends 1,000 times as much, and its volume is lagging behind. The others are bored.\n- *Increasing the number of partitions* changes which volume a key goes into. For a moment, the order for a lift is no longer guaranteed. So plan for growth at the beginning.\n\n**And when not Kafka?** If one program gives work to another one and nobody else is interested, a simple queue is enough. Kafka is worth it when *several* want to read the same thing, or when I want to read again.",
+      "followUps": [
+        "A message cannot be processed and blocks its partition. What do you do?",
+        "How do you notice that a group is falling behind?",
+        "Why does Kafka not simply guarantee the order across everything?"
+      ],
+      "mistakes": [
+        "\"Kafka guarantees the order.\"",
+        "Regarding exactly once as solved, although writing into another system.",
+        "Forgetting the key."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/explain-kafka-partitions-and-delivery-semantics",
+        "https://kafka.apache.org/documentation/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-pipelines"
+      ],
+      "reported": [
+        {
+          "company": "Bloomberg",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-kafka-partitions-and-delivery-semantics"
+        }
+      ]
+    },
+    {
+      "id": "cron-is-enough",
+      "tier": "must",
+      "question": "Until now, you start your jobs with cron. A colleague wants to introduce Airflow. When is this worth it, and what does an orchestrator really give you?",
+      "tests": "Dependencies vs time; retries; state/history; backfill; alert; visibility; cost of running; thresholds; managed; Dagster/Prefect diff; migration; not compute.",
+      "answer": "**Cron starts something at a certain time. An orchestrator knows why something is started: because the predecessor has finished. As long as I have single, independent jobs, cron is enough. It is worth it as soon as jobs wait for each other, or as soon as somebody regularly asks \"Did it run last night?\".**\n\n*Example: a cinema chain. At first one job, now 14.*\n\n**What does cron not do?**\n\n| Situation | With cron | With an orchestrator |\n|---|---|---|\n| Job B needs the result of A | \"A at 2:00, B at 3:00, that'll do\" | B starts when A has *succeeded* |\n| A takes three hours today | B calculates with half the data, *without an error* | B waits |\n| The network is down for a moment | Failed, somebody gets up | Tries again after 5 minutes |\n| What was on Tuesday? | Search in log files | One click |\n| Calculate March again | Write a script | One command with a period |\n\nThe second row is the really dangerous one.\n\n**What does it cost?** A system that itself has to run, be updated and be monitored. If I run Airflow myself, that is quickly a few hours a week. So if possible, take it ready-made from the cloud. And everybody has to learn it.\n\n**My limit, roughly:**\n- 1 to 5 independent jobs: cron, plus a service that sends a message if a job does *not* report. (Cron does not notice that it has not run!)\n- From about 10, or from the first chain of three: orchestrator.\n- 14 jobs with 9 dependencies, as here: yes.\n\n**Which one?** Airflow, if many different systems are involved and we want to find people who know it. Dagster, if we think in tables: \"this one should be fresh\". Prefect, if it should stay as close to ordinary Python as possible. If somebody in the company already runs one of them well, this one.\n\n**Two misunderstandings that I would address immediately:**\n1. *The orchestrator does not do the calculating.* It gives the order to the database or a computing cluster. Whoever processes 50 GB within Airflow brings it to its knees.\n2. *It does not repair bad jobs.* If a job adds instead of replacing, \"try again three times\" now makes the mistake three times, automatically! So first make the jobs repeatable, and only then switch on the repetition.\n\n**How do I introduce it?** The chain that hurts most first. Four weeks later, the rest, one after the other. And for one week both side by side, with comparison of the results.",
+      "followUps": [
+        "How do you notice that a job never started?",
+        "The orchestrator itself is down. What happens with the 14 jobs?",
+        "Would you put training a model for 9 hours into the same system?"
+      ],
+      "mistakes": [
+        "\"Airflow is the standard.\"",
+        "Calculating large amounts of data in the orchestrator.",
+        "Switching on repetitions for jobs that add."
+      ],
+      "sources": [
+        "https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html",
+        "https://datadriven.io/data-pipeline-interview-questions",
+        "https://www.ryzlabs.com/interview-questions/data-engineer",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-pipelines"
+      ],
+      "reported": []
+    },
+    {
+      "id": "two-years-again",
+      "tier": "often",
+      "question": "A formula was wrong. You have to calculate two years of data again, while the system is running. How do you proceed?",
+      "tests": "Scope; raw available; idempotent param; sample; side table; throttle; order; downstream models/reports; communicate; validate; swap; old version kept; code version vs. date; cost.",
+      "answer": "**I calculate into a second table, start with three days, compare, then the rest in small portions, and swap at the end. The calculating is the simple part. The difficult part is everything that depends on the old numbers: reports, models, and people who have made decisions with them.**\n\n*Example: an electricity supplier. \"Consumption per household\" also counted the solar power that was fed in.*\n\n**1. How large is the damage?** Since when, which tables, who reads them? I look at who has accessed them in the last 90 days: 4 reports, 1 model, a monthly letter to 12,000 customers. The last item does not belong to me alone. I call the customer department *before* I calculate anything.\n\n**2. Do I still have the raw data?** If yes, good. If they were only kept for 13 months, I can only repair 13, and must say so openly. (And from today on, keep them longer.)\n\n**3. Try it with three days.** An ordinary one, one from the summer with a lot of sun, and the change to summer time. Old next to new:\n\n| Day | Old | New | Expected? |\n|---|---|---|---|\n| 14 January | 9.1 | 9.0 | Yes, hardly any sun |\n| 2 July | 14.8 | 7.3 | Yes |\n| 29 March | 8.7 | **0** | **No!** An hour is missing |\n\nThis is what the three days are for.\n\n**4. Then 730 days, but politely:**\n- into `consumption_v2`, not into the live table,\n- ten days at the same time, only between 20:00 and 2:00, so that the nightly job has room,\n- newest months first, as they are used most,\n- each day is repeatable. If day 412 fails, only day 412 runs again.\n\n**5. Check:** number of households per day the same as before? Total of the year against the meter readings? 50 households by hand?\n\n**6. Swap.** The live view now points to v2. The old table stays for 90 days, for the question \"Why was it 14.8 last month?\".\n\n**7. What depends on it?**\n- *The model* was trained with wrong numbers. New data and an old model do not fit together! So train it again *first*, and switch both on the same day.\n- *Reports:* a line on the chart: \"Corrected on 3 May\".\n- *The customers:* a letter, if somebody paid too much.\n\n**A trap:** in these two years, the program itself was changed, for example because a new type of meter was added in 2026. I calculate everything with *today's* program. Is it right for 2025? This is another reason for choosing a day from the oldest year for the test.\n\n**Time:** two days for the program, one night for the calculation, two weeks for the people.",
+      "followUps": [
+        "The nightly job is running at the same time and writes new days. Into which table?",
+        "Half of the raw data is in an old format. What do you do?",
+        "How would you have noticed the wrong formula earlier?"
+      ],
+      "mistakes": [
+        "Overwriting directly in the live table.",
+        "Starting all days at once.",
+        "Forgetting the model that was trained with it."
+      ],
+      "sources": [
+        "https://airflow.apache.org/docs/apache-airflow/stable/core-concepts/backfill.html",
+        "https://www.ryzlabs.com/interview-questions/data-engineer",
+        "https://datadriven.io/data-pipeline-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-pipelines"
+      ],
+      "reported": []
+    },
+    {
+      "id": "how-far-back",
+      "tier": "often",
+      "question": "Some data arrive late. How many days should your job look back? Calculate it from data, and say what happens with the rest.",
+      "tests": "Event vs arrival time; empirical lateness; percentile by value; cost; per source; code; tail handling: correction; monitor; censoring of recent; weekend.",
+      "answer": "**I do not guess the number, but measure it: how many days lie between \"happened\" and \"arrived\"? Then I choose the smallest window that covers, for example, 99.9%. The rest is not forgotten, but goes into a correction, and I watch whether it grows.**\n\n*Example: a logistics company. Drivers record deliveries offline, and the devices report later.*\n\n```python\nfrom collections import Counter\n\nlate = Counter({0: 90_000, 1: 7_000, 2: 1_500, 3: 1_150, 4: 200, 7: 90, 14: 45, 40: 15})   # days late -> deliveries\ntotal = sum(late.values())\n\ndef window(share):\n    seen = 0\n    for days in sorted(late):\n        seen += late[days]\n        if seen / total >= share: return days\n\nfor share in (0.95, 0.99, 0.999): print(f\"{share:.1%} complete: look back {window(share)} days\")\nrest = sum(n for d, n in late.items() if d > 7)\nprint(f\"later than 7 days: {rest} of {total:,}\")\n# 95.0% complete: look back 1 days\n# 99.0% complete: look back 3 days\n# 99.9% complete: look back 7 days\n# later than 7 days: 60 of 100,000\n```\n\n**Now the decision.** One day more costs computing time, nothing else. So I would take 7. The jump from 3 to 7 days brings in 290 of 100,000 deliveries. Is it worth it? If *money* depends on it, yes. For a chart, 3 is enough.\n\n**What do I do with the 60?**\n- *Not throw them away silently.* They go into a table \"too late\", and somebody sees it.\n- Once a month, a larger run over 60 days, for the final accounts.\n- 15 of them came 40 days late. This is not chance. All from the same van, whose device was broken. The rest is often a *message* about something else.\n\n**Traps when measuring:**\n1. *Deliveries from yesterday cannot be 14 days late yet.* If I include the last two weeks in the measurement, it looks better than it is. So only use days that are at least 60 days old.\n2. *One number for everything?* The app has 1 day, the partner company 9. Each source gets its own window.\n3. *After holidays,* everything is later. I look at the worst week and not only at the average.\n4. *Counting by number or by value?* If the late ones are the large orders, 0.1% of the number can be 5% of the money.\n\n**And the job itself** replaces all 7 days each night. So it has to be repeatable. Then yesterday's number *changes* today. I write this next to the chart: \"The last 7 days are still changing.\" Otherwise, somebody calls every morning.\n\n**Watch:** every week, the share that comes after the window. If it rises from 0.06 to 0.5%, something has changed, and I want to know it before the finance department does.",
+      "followUps": [
+        "The computing time for 7 days is too expensive. What alternative is there to calculating everything again?",
+        "A model uses these numbers as features. Why are latecomers particularly dangerous here?",
+        "How does a streaming system solve the same problem?"
+      ],
+      "mistakes": [
+        "\"Three days is usual.\"",
+        "Dropping latecomers without counting them.",
+        "Measuring with data that are too fresh."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.02363",
+        "https://datadriven.io/data-pipeline-interview-questions",
+        "https://www.ryzlabs.com/interview-questions/data-engineer",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-pipelines"
+      ],
+      "reported": []
+    },
+    {
+      "id": "fails-for-a-week",
+      "tier": "often",
+      "question": "For a week, a nightly pipeline has been failing in the transformation step. It processes 10 million sales records from several customers. How do you proceed?",
+      "tests": "Stop bleeding: stale label, isolate tenant; what changed; error message, first bad day; bisect data; bad rows quarantine; types; OOM vs data; fix; replay; prevent contract; comms.",
+      "answer": "**First make sure that the customers know what they see: numbers from a week ago. Then find the first bad night and ask what was different on that day. Mostly, it is not the program that has changed, but the data of one customer. Then the others have to be freed from it today.**\n\n*Example: a service that produces sales reports for 40 garden centres.*\n\n**First hour:**\n- A line in the report: \"As of 3 May. We are working on it.\" An old number without a note is a wrong number.\n- Error message of the *first* night, not of the last one: `could not convert '1.299,00' to number`.\n- What was different on 3 May? No release from us. But a garden centre has a new cash register.\n\n**Second hour: isolate it.** 39 of 40 have nothing to do with it. Why are they without numbers? Because everything runs in one large step. So today: run it *per customer*. 39 are up to date again at noon. This is the most important moment of the whole answer. The pressure is off.\n\n**Then the cause.** If the message had not been so clear, I would divide in half: half of the rows, does it fail? Then half of this half. With 10 million rows, that is 24 steps, and quicker with a query: \"Which rows cannot be converted?\" Here: 41,000, all from customer 17, thousands separator and comma swapped.\n\n| If instead … | Then rather |\n|---|---|\n| It fails at a different place each time | Memory, network |\n| Only since the amount doubled | One customer much larger than the others |\n| It runs, but takes 9 hours instead of 1 | Missing index, or a join that multiplies |\n\n**Repair:**\n1. Convert the format for this customer. *Not* \"ignore everything that doesn't fit\". Then 41,000 sales would simply be missing.\n2. Calculate the seven days again. This is simple if every day replaces itself.\n3. Compare the totals with the customer's cash register.\n\n**So that it does not happen again:**\n- *Check at the entrance:* what arrives is tested before it goes in. Bad rows go aside, with a reason. Up to 0.5% → continue with a note. Above → stop *this customer*, and not everybody.\n- *An agreement* with the customers: this is what the file looks like. New cash register? Two weeks' notice, and a test file.\n- And the question that hurts: why did it take a week? The job was red on the first night. The message went to an address that nobody reads any more.\n\nIn a study of mistakes in data pipelines, wrong data types were the most frequent cause, with 33%. So this case is not bad luck, but the ordinary one.",
+      "followUps": [
+        "Customer 17 says: \"We haven't changed anything.\" How do you continue?",
+        "How do you decide at how many bad rows you stop?",
+        "Your boss wants to know what the week has cost. What do you reckon with?"
+      ],
+      "mistakes": [
+        "Rewriting the program first.",
+        "Letting everybody wait because of one customer.",
+        "Simply dropping bad rows."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/pipeline-transformation-failures",
+        "https://arxiv.org/abs/2309.07067",
+        "https://arxiv.org/abs/2612.23535",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-pipelines"
+      ],
+      "reported": []
+    },
+    {
+      "id": "how-many-partitions",
+      "tier": "often",
+      "question": "How many partitions and how many consumers do you need for an event topic? Calculate it, and say what happens with a very large key and when one consumer fails.",
+      "tests": "Throughput calc; max(P/C); headroom; consumer count ≤ partitions; N+1; catch up time; ordering; hot key; rebalance duplicates; increase later caveat; cost of too many.",
+      "answer": "**The number of partitions limits how many can work at the same time. So I calculate: messages per second at the peak, divided by what one consumer manages, plus reserve for failure and for catching up. Then round up to a number that can be divided well. A single key that is too large is not solved by more partitions.**\n\n*Example: a chain of petrol stations. Each fuelling creates messages.*\n\n**The calculation:**\n\n| | |\n|---|---|\n| Peak (Friday 17:00) | 6,000 messages/s |\n| One consumer manages (measured!) | 500 messages/s |\n| Needed at the peak | 6,000 / 500 = **12** |\n| Growth over two years, × 1.5 | 18 |\n| Rounded, easy to divide | **24 partitions** |\n\n**How many consumers?** With 24 partitions: 1, 2, 3, 4, 6, 8, 12 or 24, so that everybody has the same amount. 12 are exactly enough for the peak. But if one fails, 11 manage only 5,500, and the backlog grows. So **24 consumers at the peak**, or 12 outside of it.\n\n**Catching up is often forgotten.** After a failure of 30 minutes in the peak, there are 6,000 × 1,800 = 10.8 million messages waiting. With 24 consumers (12,000/s), 6,000/s are left for catching up: another 30 minutes. With 13 consumers, it would take six hours.\n\n**What happens if one fails?** The group distributes its partitions anew. For a few seconds, some messages are not processed, and those that had been done but not yet ticked off come *again*. So: processing must be repeatable. And a consumer that takes too long for one message is regarded as dead. This produces the same effect without any failure.\n\n**The key that is too large.** The key is the petrol station, so that the order is right. The motorway station has 8% of all messages: 480/s. It goes into *one* partition, together with others, and this one lags behind. More partitions do not help, as one key always goes into one. Possible ways:\n\n| Way | Price |\n|---|---|\n| Key = station + pump | Order only per pump. Usually sufficient! |\n| Own topic for the large ones | More to look after |\n| Make processing quicker (in portions) | Work, but helps everybody |\n\nI would first ask: *for what* do we need the order? \"Start before end of the same fuelling.\" So the key can be the *fuelling*. Then the problem disappears.\n\n**Why not simply take 500 partitions?** More open files, longer redistribution after a failure, smaller portions, therefore less throughput. And adding later is possible, but then keys move to a different partition, and the order breaks for a moment. So once with reserve, and not a hundredfold.",
+      "followUps": [
+        "How do you measure the 500 messages per second honestly?",
+        "The consumer calls a slow interface. What do you change?",
+        "How would you increase from 24 to 48 without losing the order?"
+      ],
+      "mistakes": [
+        "More consumers than partitions.",
+        "Calculating with the average instead of the peak.",
+        "Wanting to solve a hot key with more partitions."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/allocating-partitions-and-consumers-for-a-kafka-style-event-topic",
+        "https://kafka.apache.org/documentation/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-pipelines"
+      ],
+      "reported": [
+        {
+          "company": "Walmart Labs",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/allocating-partitions-and-consumers-for-a-kafka-style-event-topic"
+        }
+      ]
+    },
+    {
+      "id": "three-red-nights",
+      "tier": "often",
+      "question": "A table contains all runs of your pipelines. Write a query that finds those whose latest runs are a streak of at least three failures. When did the streak begin?",
+      "tests": "Exclude running; last non-failed per dag; count after; min date; edge: never succeeded; order by logical date; skipped ends; window vs groupby; test; why logical date.",
+      "answer": "**The trick: for each pipeline, I look for the last run that did not fail. Everything after it is the current streak. Then I only have to count and take the earliest date. The special case is a pipeline that has never succeeded: there is no last good run.**\n\n*Example: runs with pipeline, date and state. Runs that are still going on do not count. \"Skipped\" ends a streak.*\n\n```python\nimport sqlite3\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"CREATE TABLE runs(pipeline, day, state)\")\ndb.executemany(\"INSERT INTO runs VALUES (?,?,?)\", [\n    (\"bread\", 1, \"success\"), (\"bread\", 2, \"failed\"), (\"bread\", 3, \"failed\"), (\"bread\", 4, \"failed\"), (\"bread\", 5, \"running\"),\n    (\"cake\", 1, \"failed\"), (\"cake\", 2, \"failed\"), (\"cake\", 3, \"failed\"), (\"cake\", 4, \"success\"),\n    (\"rolls\", 1, \"failed\"), (\"rolls\", 2, \"failed\"), (\"rolls\", 3, \"failed\"),\n    (\"tarts\", 1, \"failed\"), (\"tarts\", 2, \"failed\"), (\"tarts\", 3, \"skipped\"), (\"tarts\", 4, \"failed\")])\nquery = '''\nWITH done AS (SELECT * FROM runs WHERE state <> 'running'),\n     good AS (SELECT pipeline, MAX(day) AS day FROM done WHERE state <> 'failed' GROUP BY pipeline)\nSELECT d.pipeline, COUNT(*) AS failures, MIN(d.day) AS since\nFROM done d LEFT JOIN good g ON g.pipeline = d.pipeline\nWHERE d.day > COALESCE(g.day, 0)\nGROUP BY d.pipeline HAVING COUNT(*) >= 3 ORDER BY d.pipeline'''\nfor row in db.execute(query): print(row)\n# ('bread', 3, 2)\n# ('rolls', 3, 1)\n```\n\n**Check all four by hand:**\n- *bread:* 2, 3, 4 failed, 5 is still running and does not count → 3 since day 2. ✓\n- *cake:* had three failures, but then succeeded → not included. ✓\n- *rolls:* has never succeeded. Without `LEFT JOIN` and `COALESCE`, precisely the worst one would be missing! ✓\n- *tarts:* \"skipped\" interrupts → only 1. ✓\n\nAfter `WHERE`, only failed runs can be left, as everything after the last good one is a failure. So I do not need to check it again.\n\n**What I would ask beforehand:**\n1. Sort by which date? By the day *for which* the run was meant, and not by when it ended. If somebody repeats day 2 on day 9, it is still day 2.\n2. Two runs for the same day, first red, then green? Then only the last attempt per day counts. This has to be sorted out beforehand, with `ROW_NUMBER()`.\n3. Do manual starts count?\n\n**An alternative** with window functions: number all runs from the back, and count until the first good one. This is just as right. I take the version that I can still understand in half a year.\n\n**What is it good for in real life?** *One* red night happens, and repairs itself. Nobody should be woken up because of it. Three in a row are a real problem. With this query, a message is sent in the morning, with \"since when\" in it. This is the most useful piece of information for whoever starts looking.",
+      "followUps": [
+        "How do you find the longest streak ever for each pipeline, and not only the current one?",
+        "The table has 500 million rows. What do you change?",
+        "How do you also find pipelines that have not run at all?"
+      ],
+      "mistakes": [
+        "Counting all failures instead of the latest ones.",
+        "Losing the pipeline that has never succeeded.",
+        "Sorting by the time of the end."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/find-dags-whose-latest-completed-runs-are-consecutive-failures",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-pipelines"
+      ],
+      "reported": []
+    },
+    {
+      "id": "small-scheduler",
+      "tier": "senior",
+      "question": "Write a small scheduler: tasks with dependencies, each one only runs after its predecessors have succeeded, with repetitions. In the end, it says what happened to each task.",
+      "tests": "API; validate unknown, cycle; topo; status enum; retry; upstream_failed; isolate exceptions; test; extension parallel, persistence, idempotent.",
+      "answer": "**Three things matter: check before starting whether the plan is possible at all. Do not let one failure stop everything, but only what depends on it. And distinguish at the end between \"failed\" and \"not even started\". Whoever is woken up at night needs exactly this distinction.**\n\n```python\nfrom graphlib import CycleError, TopologicalSorter\n\nclass Pipeline:\n    def __init__(self): self.tasks = {}\n    def task(self, *after, retries=0):                                  # @p.task(\"fetch\", retries=2)\n        def add(f): self.tasks[f.__name__] = (f, after, retries); return f\n        return add\n    def run(self):\n        for name, (_, after, _) in self.tasks.items():\n            if missing := set(after) - set(self.tasks): raise ValueError(f\"{name} waits for unknown {sorted(missing)}\")\n        order = list(TopologicalSorter({n: t[1] for n, t in self.tasks.items()}).static_order())   # raises CycleError\n        state = {}\n        for name in order:\n            f, after, retries = self.tasks[name]\n            if any(state[a] != \"ok\" for a in after): state[name] = \"not started\"; continue\n            for attempt in range(retries + 1):\n                try: f(); state[name] = \"ok\"; break\n                except Exception as e: state[name] = f\"failed after {attempt + 1}: {e}\"\n        return state\n\np, tries = Pipeline(), []\n@p.task()\ndef fetch(): pass\n@p.task(\"fetch\", retries=2)\ndef prices():\n    tries.append(1)\n    if len(tries) < 3: raise OSError(\"network\")                         # works at the third attempt\n@p.task(\"fetch\")\ndef stock(): raise ValueError(\"empty file\")\n@p.task(\"prices\", \"stock\")\ndef report(): pass\n@p.task(\"prices\")\ndef labels(): pass\n\nfor name, state in p.run().items(): print(name, \"->\", state)\n# fetch -> ok\n# prices -> ok\n# stock -> failed after 1: empty file\n# labels -> ok\n# report -> not started\n```\n\n**What can be seen:** `prices` managed it at the third attempt. `stock` failed, therefore `report` was not started. But `labels` ran nevertheless, as it does not need `stock`. One mistake, and three of five tasks are finished nevertheless.\n\n**Decisions that I would mention:**\n- *Checking first.* A circle or a typing mistake in a name must be noticed immediately, and not at 4 o'clock after three hours of computing.\n- *The order comes from the standard library* (`graphlib`). In an interview, I would ask whether I may use it. Otherwise, I count the open predecessors per task (Kahn), 10 lines.\n- *Catching every exception* is right here, as the task is foreign to me. But `KeyboardInterrupt` still gets through.\n\n**What is missing for real use,** in this order:\n1. **Memory.** If the scheduler crashes, it does not know what has already been done. So write each state into a database *before* and *after* the task. After a restart: \"was running\" means unclear → start again. So the tasks must be repeatable.\n2. **Waiting between attempts,** longer each time. Three attempts in one second do not help against a network failure.\n3. **A time limit per task.** Otherwise one waits for ever.\n4. **At the same time.** `TopologicalSorter` can do this: `get_ready()` delivers everything that may start now, `done()` reports back.\n5. **Not every mistake is worth a repetition.** \"Network\": yes. \"Empty file\": will still be empty in a minute.\n\n**Tests:** circle, unknown name, success at the last attempt, failure at the very front (everything \"not started\"), empty pipeline. And two tasks with the same name: at the moment, the second one silently overwrites the first! I would turn this into an error.",
+      "followUps": [
+        "Change it so that independent tasks run at the same time.",
+        "How do you pass on results from one task to the next?",
+        "The scheduler runs on two computers for safety. How do you prevent double starts?"
+      ],
+      "mistakes": [
+        "Aborting everything at the first failure.",
+        "Noticing a circle only while running.",
+        "Only reporting success and failure, and not \"not started\"."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/implement-a-lightweight-etl-pipeline-scheduler-in-python",
+        "https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-pipelines"
+      ],
+      "reported": [
+        {
+          "company": "Unity",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-a-lightweight-etl-pipeline-scheduler-in-python"
+        }
+      ]
+    },
+    {
+      "id": "orchestrate-training-data",
+      "tier": "senior",
+      "question": "Design the orchestration for pipelines that produce training data: many teams, versions, repetitions, large computing jobs. A broken data set must never reach a training.",
+      "tests": "Versioned immutable datasets; task graph; state store; workers lease/heartbeat; attempt IDs; validate gate; atomic publish pointer; lineage; backfill; queues cpu/gpu, fairness; quarantine; revocation.",
+      "answer": "**The core is not the scheduler, but the publishing. Every run writes into its own, invisible place. Only when all checks have passed is one pointer moved: \"version 48 is valid\". A training can only read valid versions. Then crashes, repetitions and half-finished jobs can no longer do any harm.**\n\n*Example: a company that trains robots for sorting laundry. 12 teams, 300 pipelines.*\n\n**1. Four parts:**\n\n| Part | Knows | If it crashes |\n|---|---|---|\n| **Planner** | Which step may start now | Restarts, reads everything from the store |\n| **Store** (database) | State of every step and every attempt | The only thing that must not be lost. Two copies |\n| **Workers** | Only their current step | The step is given to somebody else |\n| **Register of data sets** | Versions, origin, valid or not | – |\n\nThe planner keeps nothing in its head. This is why it may crash.\n\n**2. A worker disappears.** Each one reports every 20 seconds: \"Still on it.\" If this is missing three times, the step is given to somebody else. But perhaps it is not dead, only slow! Then two are writing. So each *attempt* has its own number and its own folder: `laundry/v48/step3/attempt2/`. Only the attempt that the planner recognises counts. The other one writes into the void.\n\n**3. From finished to valid:**\n1. All steps done → state \"to be checked\".\n2. Checks: number of pictures, share per type of laundry, no picture also in the test set, 200 samples seen by a person.\n3. Passed → *one* line in the register is changed. This happens completely or not at all.\n4. Failed → stays invisible, message to the owner, can be looked at for 14 days.\n\nA version is never changed afterwards. Correction = version 49.\n\n**4. Origin.** For each version: input versions, code version, settings, who. With this, I can answer in both directions. \"What is in it?\" And more important: \"Camera 7 was broken in March. *Which* data sets and which models are affected?\" Then these versions are marked as recalled, and a training that wants to read them stops.\n\n**5. Fair among 12 teams.**\n- Separate queues for normal computers and GPUs. A small check must not wait behind a GPU job.\n- Each team has a guaranteed share. Free ones may be borrowed, and are given back at the next step boundary.\n- Large repetitions (two years again) go into a queue of their own with low priority.\n- Limit per team, so that a loop does not start 10,000 jobs.\n\n**6. Saving:** if the input version, code and settings of a step are the same as before, its result is reused. With repetitions after a small change at the end, that is often 90%.\n\n**What do I build myself?** The planner: no. Airflow, Dagster or something similar can do 1 and 2. I would put my time into 3 and 4, as this is *our* problem.\n\n**How do I test it?** I randomly shoot down workers while a data set is being created, 100 times. After that, version 48 must be the same bit by bit, or it must not exist. There is no third possibility.",
+      "followUps": [
+        "A check passes, although the data are broken. How do you limit the damage?",
+        "A team needs its data in 10 minutes, although the queue is full. What do you do?",
+        "How do you delete a person's pictures from 60 versions?"
+      ],
+      "mistakes": [
+        "Writing directly into the final place.",
+        "The state only in the memory of the planner.",
+        "Changing published versions."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-work-orchestration-for-machine-learning-data-pipelines",
+        "https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html",
+        "https://arxiv.org/abs/2612.23535",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-pipelines"
+      ],
+      "reported": [
+        {
+          "company": "Mercor",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-work-orchestration-for-machine-learning-data-pipelines"
+        }
+      ]
+    },
+    {
+      "id": "file-comes-sometime",
+      "tier": "senior",
+      "question": "Every morning at about six, a file with weather forecasts appears: 10 scenarios, 15 days, by the hour. Five models calculate prices from it for traders. The file sometimes comes late, sometimes not at all, sometimes broken. Design this.",
+      "tests": "Sensor not clock; completeness check; versioned; fan-out per scenario/model; dependencies between models; deadline; partial/stale labelled; dashboards; scale 1000s scenarios; re-publication; alerts; numbers.",
+      "answer": "**I do not start at a time, but when the file is there and complete. And I plan backwards from the moment at which the traders need the result. For each delay, there is a prepared answer. The worst case is not \"no numbers\", but yesterday's numbers that look like today's.**\n\n**1. How much is it?** 10 scenarios × 360 hours = 3,600 rows per place. Tiny! The effort lies in the models. If one takes 2 minutes per scenario: 5 × 10 × 2 = 100 minutes one after the other. Trading begins at 8:00. So calculate at the same time: with 10 workers, about 10 minutes, plus what has to wait for each other.\n\n**2. When does it start?** From 5:30, look every minute. Not only \"Is the file there?\" but:\n\n| Check | Why |\n|---|---|\n| Size unchanged for a minute | Perhaps it is still being uploaded |\n| 10 × 360 rows, no gaps | Half a file |\n| *Date in it* = today | Yesterday's file under a new name |\n| Temperature between −60 and 60 | Units |\n| Different from yesterday | Somebody has copied it |\n\nPassed → store it unchanged with a number (`2027-03-02_a`). If a corrected one comes at 7:15, it becomes `_b`, and everything runs again. The screen says which one is being used.\n\n**3. The plan:**\n\nDemand, wind, sun, water: can all be calculated at the same time, for each scenario. The *price* needs all four, but only of the **same** scenario. So scenario 3 can already have a price while scenario 7 is still calculating wind. That makes 50 small steps instead of 5 large ones. If \"wind, scenario 7\" crashes, only this one runs again.\n\n**4. The clock for the traders:**\n\n| Time | Situation | What the screen shows |\n|---|---|---|\n| until 7:00 | File there | Fresh, all 10 |\n| 7:15 | No file | **\"As of yesterday\"**, in yellow. Message to us |\n| 7:40 | 8 of 10 scenarios finished | These 8, \"2 are missing\" |\n| 8:00 | Still nothing | Yesterday's, *shifted by one day*, and a call to the supplier |\n\nWhat is acceptable is decided by the traders and not by me. I would sit down with them: \"Would you rather have 8 of 10 at 7:40 or all at 8:10?\" With money at stake, some would rather have nothing than something old. Then this is the right answer.\n\n**5. Publishing:** first everything into a side table. If a scenario is complete, it is released with *one* step. Nobody sees demand from today with wind from yesterday.\n\n**6. If 10 become 5,000 scenarios?** 25,000 steps of 2 minutes: 830 hours of computing. In an hour, that is 830 computers. Then I would first ask whether the models can calculate 100 scenarios at once (usually yes, and this brings more than any cluster). Then steps in portions of 100. The planner should not manage 25,000 individual ones.\n\n**7. Alarms:** file missing at 7:00. Not everything finished at 7:40. And *too good*: all scenarios identical. In addition, every evening: prediction against real price, per model. Otherwise the pipeline is perfect and the model has been wrong for weeks.\n\n**What do I build first?** One scenario, one model, one table, from start to finish, with the five checks from point 2. That is running after a week. The checks are worth more than the speed.",
+      "followUps": [
+        "The supplier changes the order of the columns. Do you notice it?",
+        "One model is a black box and sometimes hangs. What do you do?",
+        "The traders want to try a scenario of their own at 10 o'clock. How does this fit in?"
+      ],
+      "mistakes": [
+        "Starting at 6:00 and hoping.",
+        "Showing old numbers without saying so.",
+        "One large job for everything."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-daily-weather-forecast-pipeline-that-runs-power-models-for-energy-traders",
+        "https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-pipelines"
+      ],
+      "reported": [
+        {
+          "company": "Engelhart",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-daily-weather-forecast-pipeline-that-runs-power-models-for-energy-traders"
+        }
+      ]
+    }
+  ]
+}

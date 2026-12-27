@@ -119,6 +119,8 @@ import { GuessOrPass } from '@/components/lesson/GuessOrPass';
 import { GuardBoard } from '@/components/lesson/GuardBoard';
 import { HitOrMiss } from '@/components/lesson/HitOrMiss';
 import { ThreeFairs } from '@/components/lesson/ThreeFairs';
+import { RetrainCost } from '@/components/lesson/RetrainCost';
+import { RunItAgain } from '@/components/lesson/RunItAgain';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -271,6 +273,8 @@ export function getMDXComponents(components?: MDXComponents) {
     GuardBoard,
     HitOrMiss,
     ThreeFairs,
+    RetrainCost,
+    RunItAgain,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,
