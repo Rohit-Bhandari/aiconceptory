@@ -311,8 +311,8 @@ export const curriculum: Tab[] = [
     icon: 'Rocket',
     modules: [
       mod(20, 'llm-evaluation-responsible-ai', 'LLM evaluation, guardrails & responsible AI', true, 'intermediate', [
-        ['designing-evals', 'Designing evals', '', 'Design an eval suite for an LLM feature.', ['Golden sets', 'Offline vs online evals', 'A/B tests for LLM features', 'Keeping evals honest']],
-        ['llm-as-judge', 'LLM-as-judge', 'h', 'Use an LLM as a judge, and know its biases.', ['Rubric design', 'Calibrating against human labels', 'Known biases', 'When not to use a judge']],
+        ['designing-evals', 'Designing evals', '', 'Design an eval suite for an LLM feature.', ['Golden sets', 'Offline vs online evals', 'A/B tests for LLM features', 'Keeping evals honest'], 24],
+        ['llm-as-judge', 'LLM-as-judge', 'h', 'Use an LLM as a judge, and know its biases.', ['Rubric design', 'Calibrating against human labels', 'Known biases', 'When not to use a judge'], 24],
         ['hallucination', 'Hallucination', 'h', 'Detect and reduce hallucination in LLM output.', ['Why models hallucinate', 'Detection methods', 'Mitigation by design', 'Measuring hallucination rates']],
         ['guardrails', 'Guardrails', '', 'Add input and output guardrails around an LLM.', ['Input and output filters', 'PII redaction', 'Topic restrictions', 'Refusal design']],
         ['red-teaming', 'Red-teaming', 'a', 'Test an LLM system for failures and misuse.', ['What red-teaming covers', 'Attack categories', 'Running a red-team exercise', 'Turning findings into tests']],

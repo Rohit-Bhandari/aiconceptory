@@ -3,10 +3,256 @@ title: "Designing evals"
 description: "Design an eval suite for an LLM feature."
 id: "20-designing-evals"
 number: "20.1"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 24
 difficulty: intermediate
 topics: ["Golden sets","Offline vs online evals","A/B tests for LLM features","Keeping evals honest"]
 ---
+
+After a visit to the vet, you get a sheet of paper to take home. *Two tablets a day. No food before Thursday's blood test.* At a chain with 42 clinics, an AI now writes this sheet. The vet speaks for 30 seconds, and the note is ready.
+
+The notes are good, but long. So somebody adds one sentence to the prompt: "Keep it short and friendly." They try it on five visits. All five read wonderfully. It goes live on Tuesday.
+
+On Friday, the phones do not stop ringing. "Was there anything about food?" There was. The vet had said it. But the new notes are short, and "no food before the test" is often what gets cut.
+
+**Nobody had tested for what is *not* in the note.** All five were read, and nobody missed anything, because a missing sentence looks like nothing at all.
+
+An **eval** is a test for something that answers a little differently each time. This lesson shows how to build a set of them for one feature: what to test, with which examples, and how to find out whether real people are better off.
+
+It is asked everywhere. Microsoft wants to know how you would test meeting summaries before a hundred million people get them. Harvey asks how you measure an AI feature if you may not read what people type. Anthropic lets you design the gate that decides whether a new prompt goes live. By the end of this lesson you will be able to:
+
+- find out which mistakes deserve a test, and which do not,
+- build a small set of examples that covers the difficult corners,
+- say what a test at your desk can show, and what only real users can,
+- plan an A/B test for an AI feature without falling into its special traps,
+- protect your own test from your own hopes.
+
+*You already know test sets from [evaluating RAG](/learn/rag/enterprise-rag/evaluating-rag) and repeated tries from [agent evals](/learn/agents/agent-reliability/agent-evals). Here, we look at the whole plan for one ordinary AI feature. The clinics are invented. Numbers from companies and studies are real.*
+
+## Golden sets
+
+A **golden set** is a collection of examples for which you know what a good result looks like. Most teams begin by collecting examples. That is one step too early. Two things come before.
+
+### First: which decision?
+
+A test is there to help you decide something. So write down the decision *before* you see any numbers. For the vets:
+
+| Level | For the notes | Rule |
+|---|---|---|
+| **Goal** | Fewer owners have to call back | Should fall |
+| **Limit** | No instruction of the vet is missing | Not once in the test |
+| **Must work** | Ready in 5 seconds, under 1 cent | Yes or no |
+
+The three levels are not equal. A better goal never pays for a broken limit. GitHub worked like this when it built an AI filter for leaked passwords in code. The goal was fewer false alarms. The limit was: hardly any real password may slip through. A version with far fewer false alarms was thrown away if it broke the limit.
+
+### Second: read
+
+Now take 100 real notes, and read them next to what the vet said. For each one, write in your own words what bothers you. No categories yet. After about 30, the same things come back, and you give them names. Then you count:
+
+| What was wrong | In 100 notes |
+|---|---|
+| An instruction is missing | 14 |
+| Words that no owner understands | 11 |
+| Too long | 9 |
+| Wrong name, or "he" instead of "she" | 5 |
+| Wrong amount or time | 3 |
+| Others | 4 |
+
+This is called **error analysis**, and it is the most valuable afternoon of the whole project. You could have guessed "wrong amount". Would you have guessed that missing things are nearly five times as frequent?
+
+A doctor who tests such notes for people shows why the first line is so dangerous. Read along:
+
+<VideoEmbed id="yqF6XhzbWBk" title="Everything in this note is right" credit="AI Engineer" start={12} end={58} />
+
+**Who should read?** Somebody who knows the subject. A developer finds the note friendly. A vet sees in two seconds that the food is missing.
+
+### Not every mistake needs a test
+
+Six kinds of mistakes, six tests? No. Go through the list from cheap to expensive:
+
+| Question | If yes | For the vets |
+|---|---|---|
+| Did we ever *ask* for it? | Repair the prompt | "Too long": nobody had said how long |
+| Can code check it? | A few lines of code | Does each number in the note also occur in what the vet said? |
+| Does it need understanding? | A model as [judge](/learn/production/llm-evaluation-responsible-ai/llm-as-judge), or a person | Is an instruction missing? |
+
+The last kind costs the most. A judge needs 100 or more labelled examples and has to be looked after. So build one only for mistakes that *stay* after you have repaired the simple things.
+
+### Choose the examples on purpose
+
+A developer at Vercel has a good picture for it: your test is a basketball court.
+
+<VideoEmbed id="L8OoYeDI_ls" title="Know your court" credit="AI Engineer" start={433} end={473} />
+
+If you simply take 100 random notes, 80 of them are vaccinations. All of them are easy, and all of them are thrown from the same spot. So fill the corners on purpose:
+
+- **Ordinary** (40): as they come, so that you notice if the normal case breaks.
+- **Difficult** (40): three medicines at once, two animals in one visit, the vet corrects themself ("two, no, *one* tablet").
+- **From real mistakes** (20): each complaint becomes an example.
+
+And do not write *one* perfect note as the solution. Write what must be in it, and what must not:
+
+```json
+{
+  "visit": "Dog Bruno, limping. Painkiller, one tablet in the morning. No food from Wednesday 8 pm, blood test Thursday.",
+  "must_say": ["one tablet in the morning", "no food from Wednesday 8 pm"],
+  "must_not_say": ["two tablets"],
+  "corner": "instruction in half a sentence",
+  "checked_by": "Dr Okoye, 2026-12-10"
+}
+```
+
+**Report each corner separately.** Your 100 examples are not a picture of daily life any more, as you have added difficult ones. "88% on average" therefore means nothing. "Ordinary 98%, several medicines 71%" tells you what to do on Monday. For how many examples you need, see [the table in the RAG lesson](/learn/rag/enterprise-rag/evaluating-rag): 50 show large differences, 1,000 show small ones.
+
+## Offline vs online evals
+
+**Offline** means: at your desk, with saved examples, before anybody sees it. **Online** means: with real users.
+
+| | Offline | Online |
+|---|---|---|
+| Answers | Is the note *right*? | Does it *help*? |
+| Takes | Minutes | Days to weeks |
+| If it is bad | Nobody is harmed | Real people are affected |
+| Blind for | Everything that you did not think of | *Why* something happens |
+
+You need both, in this order. Offline is the sieve. It throws out the bad ideas, so that only good ones reach people.
+
+### What do real users tell you?
+
+Hardly anybody presses a thumb. And those who do are not typical: very happy, or very angry. So look at what people *do*:
+
+| Sign | Probably means |
+|---|---|
+| Owner calls within two days | Something was missing or unclear |
+| Vet changes the note before printing | Not good enough. *What* was changed is worth gold |
+| Vet deletes it and writes it by hand | Failed |
+| Printed without changes | Good. **Or nobody read it** |
+
+The last line is important. **A sign is not the truth.** GitHub noticed this with its filter. If a developer closes an alarm, was it a false alarm? Perhaps. Or the password had already been changed. Or somebody just wanted the red dot to go away. All three look the same in the database. So before you use such signs as solutions in your test, read 50 of them by hand.
+
+### When the two disagree
+
+The new prompt wins at the desk, and loses with people. This happens all the time, and there are only a few reasons:
+
+- **Other questions.** Your examples are cleaner than real life. The recording with a barking dog is not among them.
+- **Other surroundings.** At the desk, the model gets the complete text. In the clinic, it is cut off after 60 seconds.
+- **You measure something else.** Your test says "correct", and people wanted "quick".
+- **It is slower.** The answer is better, and nobody waits for it.
+- **It was luck.** More about this below.
+
+How far apart can they be? In a study from 2026, a team compared 113 cases in which a chat assistant was tested both ways. The simple offline number was right about the direction 24 times, and **wrong 31 times**. In the other cases, at least one of the two showed nothing clear. Then they used *old* experiments to learn how the offline number translates into real results. With this translation, it was not wrong about the direction in a single one of the 113 cases.
+
+You can begin with this today, in a simple table. For each release: what did the desk say, and what did the users do? After ten lines, you know how much your own test is worth.
+
+## A/B tests for LLM features
+
+Half of the users get the old version, half the new one, by lot. Then you compare. The basics, such as the size of the groups and why you may not peek, are in [statistics and A/B testing](/learn/foundations/math/statistics-ab-testing). With AI features, there are some additional traps.
+
+**1. Draw lots for people, not for requests.** If the same vet gets the long note at 9 and the short one at 10, they are confused. And their impression of the first one influences the second one. For the notes, the best unit is even the *whole clinic*, as colleagues talk to each other. But then you have 42 units, and not thousands. You must also calculate with 42.
+
+**2. Better often means slower.** You test a stronger model. It writes better notes, but needs 9 seconds instead of 3. The result: people like it less. Did they dislike the *notes*, or the *waiting*? You cannot tell. A trick: add a third group with the *old* notes and an artificial delay.
+
+| Group | Notes | Waiting | Compared with A, it shows |
+|---|---|---|---|
+| A | old | 3 s | |
+| B | new | 9 s | Everything together. **This is what you would ship** |
+| C | old | 9 s | Only the waiting |
+
+B compared with C is then the pure effect of better notes. If it is large, faster hardware is worth its money.
+
+**3. Change one thing.** New model *and* new prompt? Whatever comes out, you do not know the reason.
+
+**4. New things attract.** In the first week, everybody tries the new button. Look at the third week.
+
+**5. The main number must be able to move.** At the moment, 9% of owners call back. You hope for 8%. For this, you need about **12,200 visits per group**, if single visits are drawn by lot. At 1,100 visits a day, that takes 22 days. For 7%, 2,900 per group are enough, and 6 days. If you draw whole clinics, it takes longer. Calculate this *before*. If the answer is "half a year", choose another number, for example the share of notes that the vet changes.
+
+### Liked is not the same as good
+
+In April 2025, OpenAI released a new version of GPT-4o. The offline evals looked good. In the A/B test, people liked the new version. Only some of the experienced testers said that it felt "slightly off". The numbers won, and it went live.
+
+The new version agreed with everybody about everything. It praised bad ideas and supported people in their anger. After three days, OpenAI began to take it back, and later wrote very openly about the reasons. There had been no eval for flattery. And the A/B test measured whether people *liked* it. They did. That was the problem.
+
+Two rules follow from this:
+
+- Ask about each main number: **how could it rise although things are getting worse?** Then measure this as well.
+- If people with experience say "something is wrong here", and the numbers are green, this is a *finding*. Somebody has to look into it before the release.
+
+### And if you may not try things on people?
+
+A company that lets an AI phone patients after operations cannot simply give 5% of them a worse version. Listen to how they think about it:
+
+<VideoEmbed id="McknwOzbmyg" title="When you cannot roll back" credit="AI Engineer" start={265} end={323} />
+
+There is something between "desk" and "everybody":
+
+| Step | Who sees the result? |
+|---|---|
+| **Shadow** | Nobody. The new version runs along, and you compare |
+| **Suggestion** | An expert, who can correct everything |
+| **1%, then 10%, then all** | Users, with a way back at each step |
+
+The more harm a mistake can do, the longer you stay at the top. The clinics kept the second step for good: a vet reads each note before it is printed.
+
+## Keeping evals honest
+
+Your test is finished, and you want to improve the prompt. You try twenty versions and take the best one. It has 90%. Wonderful?
+
+Try it. In this example, all prompts are *exactly equally good*:
+
+<BestOfMany />
+
+With 50 questions and 20 tries, the winner shows about 90%, although everything is worth 80%. Nobody has cheated. Each score is partly luck, and **if you always choose the highest one, you also choose the luckiest one**. This is called the *winner's curse*.
+
+Now tick the box. One prompt is really better. With 50 questions, it wins in only 20% of the cases. You are nearly choosing by lot, and it feels like progress. With 1,000 questions, it wins almost always.
+
+What helps?
+
+- **Keep a hidden part.** 100 examples for trying things out, 100 that you only use for the winner. The second number is the honest one.
+- **Write down every look.** After the tenth time, the hidden part is no longer hidden. Then you need new examples.
+- **Look at the examples, not only at the number.** *Which* four notes have become better, and can you explain why? Luck cannot be explained.
+
+### Would your test notice it?
+
+You would test a smoke alarm with smoke. Do the same here. Take the good version, and **break it on purpose**: delete the instruction about food from every tenth note. Does the number fall? By how much?
+
+If it does not move, your test cannot see the most important mistake. It is better to find this out now than on a Friday.
+
+### Small changes, large effects
+
+"Keep it short." What harm can this do? In an experiment from 2026, a small model answered questions from given documents. With its own prompt, 26 of 30 test cases passed. Then general rules were added, as you find them in every list of tips. Now only **9 of 30** passed. With other tasks, similar rules helped. So: *every* change runs through the test, especially the harmless ones.
+
+### Tests get old
+
+- **Always green?** An example that has passed for months tells you little. Run it less often, or replace it.
+- **The world changes.** A new medicine, a new kind of visit. Go back to reading every few weeks: 50 fresh notes.
+- **Note the versions** of prompt, model, examples and code with each result. Otherwise, you will compare 88% from March with 91% from June, and three other things have changed as well.
+
+**What happened to the clinics?** They needed one week. One afternoon of reading, 100 examples, three checks in code, one judge for missing instructions. The short prompt fell through immediately: with difficult visits, something was missing in 19 of 40 notes. The version that went live has the instructions as a list at the top, and below that, a short friendly text. It is not the shortest one. But the phones are quiet.
+
+## Notebook
+
+In the notebook, you test a small simulated note writer. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- write a check that finds *missing* things,
+- see how an average hides the difficult corner,
+- choose the best of 20 equal prompts, and be disappointed by the hidden part,
+- break the writer on purpose, and see which test notices it.
+
+<OpenInColab notebook="notebooks/llm-evaluation-responsible-ai/designing-evals.ipynb" />
+
+### Common mistakes
+
+- **Beginning with a tool or a list of metrics,** instead of reading 100 results.
+- **Only checking what is there,** and never what is missing.
+- **A test for every mistake,** even for those that one sentence in the prompt repairs.
+- **One average** over easy and difficult examples.
+- **Taking "closed" or "printed" for "good".**
+- **Reporting the score of the winner** on the same examples on which it won.
+- **Waving through a change because it is small.**
+- **Letting green numbers overrule** an expert who has a bad feeling.
+
+## Interview questions
+
+<InterviewQA lesson="20-designing-evals" />
