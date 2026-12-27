@@ -3,10 +3,255 @@ title: "Agent evals"
 description: "Evaluate agents on outcomes and trajectories, with repeated trials."
 id: "19-agent-evals"
 number: "19.1"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 15
+minutes: 25
 difficulty: intermediate
 topics: ["Outcome vs trajectory evaluation","pass@k vs pass^k","Repeated trials","Regression task sets"]
 ---
+
+A ferry company has built an agent that changes bookings. "Move my trip with the car to Friday." On Thursday, the team tries ten requests. All ten work. On Friday, it goes live.
+
+On Monday, there are 40 complaints. Some people were moved to a ferry without space for their car. Some have two bookings now. And the strangest part: the team types in the same requests again, and *most of them work*.
+
+What went wrong with the test? Three things. The team read the agent's *answers* ("Done, see you on Friday!") and not the bookings. It tried each request *once*. And it had no list that it could run again after the next change.
+
+This lesson repairs all three. It is one of the most frequently asked topics about agents. Rippling asks how you test software that answers differently each time. Google wants a million tests to be finished in ten minutes. Meta asks when you may stop a test early, and Waymo which tests to run if there is not enough computing time for all. By the end of this lesson you will be able to:
+
+- check what an agent has *done*, and not what it says,
+- decide when the way matters, too,
+- explain the difference between "can do it" and "does it every time",
+- choose how many tasks and how many tries you need,
+- build a collection of tests that protects you from old mistakes.
+
+*This lesson builds on [the loop](/learn/agents/agent-fundamentals/agent-loop) and on [evaluating RAG](/learn/rag/enterprise-rag/evaluating-rag). Module 20 goes deeper into models as judges.*
+
+## Outcome vs trajectory evaluation
+
+First five words that everybody uses:
+
+| Word | Meaning | With the ferry |
+|---|---|---|
+| **Task** | One request, with a clear goal | "Move booking 311 to Friday" |
+| **Trial** | One try at a task | The third run of it |
+| **Trajectory** | Everything the agent did on the way | 9 messages and calls |
+| **Outcome** | The state of the world afterwards | What stands in the bookings |
+| **Grader** | Decides: passed or not | A few lines of code |
+
+The most important sentence of this lesson: **the outcome is not what the agent says.** "I have moved your booking" is a sentence. The outcome is a row in the database.
+
+### Start with the outcome
+
+Before each trial, you set up a small world: a database with 20 bookings and 6 ferries. The agent works in it. Then code compares:
+
+- Is booking 311 on Friday, with the car?
+- Is there still only *one* booking?
+- Has **nothing else** changed?
+
+People forget the third question. An agent that moves the right booking and cancels a second one by mistake has *not* solved the task.
+
+Where can the check come from?
+
+| Grader | Good for | Weak point |
+|---|---|---|
+| **Code** | States, numbers, tests | Rejects unexpected but right solutions |
+| **A model** | Tone, reasons, long texts | Makes mistakes itself, must be checked |
+| **A person** | Setting the standard, spot checks | Slow and expensive |
+
+Take code wherever it is possible, a model where code is not enough, and people to check both.
+
+### When does the way matter?
+
+The obvious idea: write down the right order of steps, and compare. "First `find_booking`, then `check_space`, then `move`." **In most cases, this is a mistake.** Good agents find ways that you have not thought of. The test then punishes a right solution, and with the next model, half of your tests are red although everything works.
+
+But sometimes the outcome does not tell you enough:
+
+| Look at the way if … | Example |
+|---|---|
+| something is **forbidden** | It read the bookings of another customer |
+| something is **required** | It asked "This costs 40 euros. All right?" before it charged the card |
+| the outcome is right **by luck** | It never checked for space. There just happened to be some |
+| it is too **expensive** | 60 calls for one booking |
+
+So do not check the *order*. Check **rules**: "`charge` never without a yes before it." This remains right, no matter which way the agent takes.
+
+<Mermaid chart={`flowchart TD
+  A["Clean small world"] --> B["The agent works"]
+  B --> C{"Outcome right,<br/>and nothing else<br/>changed?"}
+  C -->|no| F["Failed"]
+  C -->|yes| D{"All rules kept<br/>on the way?"}
+  D -->|no| F
+  D -->|yes| P["Passed"]
+  F --> R["Read the<br/>trajectory"]`} />
+
+### Is the test itself right?
+
+A test is software, and it has bugs. Here is an example from a test for coding agents:
+
+<VideoEmbed id="wcUJWP6WpGM" title="The solution is right, and the test says no" credit="AI Engineer" start={358} end={383} />
+
+How much can this change? In a known case, a model reached **42%** in a test for research tasks. Then somebody read the runs. The grader had expected "96.124991" and rejected "96.12". Some tasks were unclear. After the repair, and with a less restrictive program around the model, the same model had **95%**.
+
+Three habits protect you:
+
+- **Solve each task once yourself.** If your own solution does not pass, the test is broken.
+- **If a task fails in all of 20 tries,** suspect the task first, and the agent second.
+- **Read the runs.** Ten failed ones and ten passed ones, every week. There is no replacement for this.
+
+And one more: let an agent run that **does nothing**. It should get zero points. You will be surprised.
+
+## pass@k vs pass^k
+
+The ferry agent answers the same request differently each time. One path leads through the timetable, the next one through the booking. This is normal, and it means: **one try tells you little.**
+
+<VideoEmbed id="nxokqOq1imY" title="The same question, many different ways" credit="AI Engineer" start={875} end={945} />
+
+So there are two questions, and two numbers:
+
+- **pass@k**: in *k* tries, does it work **at least once**? This shows what the agent *can* do.
+- **pass^k** (say "pass to the k"): does it work **all *k* times**? This shows whether you can *rely* on it.
+
+Take one task that works in 75% of the tries:
+
+| | 1 try | 3 tries | 8 tries |
+|---|---|---|---|
+| At least once | 75% | 98% | nearly 100% |
+| Every time | 75% | 42% | 10% |
+
+The same agent! With the first number, it looks perfect, and with the second one, unusable. Which one is right? **It depends on who catches the mistakes.**
+
+| | Number | Why |
+|---|---|---|
+| Five suggestions for a headline, a person chooses | pass@5 | One good one is enough |
+| A coding agent that repeats until the tests are green | pass@k | The test sorts out the bad ones |
+| Moving bookings | **pass^k** | Every customer has only one try |
+
+### An average hides something
+
+Now it becomes interesting. You measure an agent on 100 tasks, once each: 75 passed. How often does it work four times in a row?
+
+Many people calculate 0.75⁴ = 32%. **This is only right if all tasks are equally difficult.** They never are. Try it:
+
+<TryAgain />
+
+Three agents, all with 75%. But they need completely different help:
+
+- **Every task sometimes:** the agent is unsteady. It needs clearer instructions, better tools, checks.
+- **Half always, half sometimes:** look at the unsteady half. What do these tasks have in common?
+- **Some never:** it lacks something. A tool, a piece of information. More tries are useless.
+
+This is not theory. In December 2026, the best model in a public test for bank support (τ³-Banking) solved **55%** of the tasks in one try. Multiplied, four in a row would be 9%. In fact, it was **35%**. So there is a solid core of tasks that always work, and a group that sometimes does.
+
+And another example: in a study with office tasks, an agent passed 77% per try. But only **53%** of the tasks worked in all five tries.
+
+**So always calculate per task first,** and only then the average. A list with "5 of 5, 5 of 5, 2 of 5, 0 of 5" says more than any percentage.
+
+## Repeated trials
+
+How often should you repeat? First, the tries have to be independent.
+
+**Each trial begins with a clean world.** A new database, an empty folder, no memory of the last time. Otherwise, a trial finds the leftovers of the one before. Anthropic saw this in its own tests: an agent had an unfair advantage, because it read in the project's history what earlier trials had done.
+
+**And separate two kinds of failure.** If the network was down, this says nothing about the agent. Mark such trials as "not valid", repeat them, and *count* them. But be strict: "the agent used up its time" is a real failure. Whoever repeats this one as well makes the agent look better than it is.
+
+### More tasks or more tries?
+
+You can afford 120 runs. Is it better to do 40 tasks three times, or 120 tasks once? Two sources of chance play a part: *which* tasks you have chosen, and whether the agent has a *good day*.
+
+For our second agent (half always, half 50%), the range looks like this:
+
+| 120 runs as | "How good is it in general?" | "Is version B better than A?" (same tasks) |
+|---|---|---|
+| 40 tasks × 3 | ± 10 points | ± 9 points |
+| 120 tasks × 1 | **± 8 points** | ± 9 points |
+
+What you can learn from this:
+
+- For a statement **about the world**, more *different* tasks help more. Repetition does not make your 40 tasks more typical.
+- For a **comparison of two versions** on the same tasks, the choice of tasks nearly cancels out. Then only the number of runs counts.
+- If you want to know pass^k, you *have to* repeat. Otherwise, you cannot see it.
+
+My advice for the beginning: **20 to 50 tasks, 3 to 5 tries each.** This is enough for large differences, and at the beginning, the differences are large. Later, for small ones, you need hundreds of runs.
+
+How badly can one be fooled? A study from 2026 let six pairs of agent and model solve *the same* task 52 times each. The runs of one and the same pair differed **more from each other than the pairs did**. Whoever had compared three runs of each would have drawn lots.
+
+### If people are part of the task
+
+The ferry agent talks to customers. Who plays the customer in the test, 200 times a night? Usually a second model. It gets a small role: "You want to go on Friday. You have a car. You only mention the car if you are asked."
+
+This works well, with two dangers. The played customer is often too friendly and too clear. And sometimes *it* makes the mistake, and asks for Saturday. So read 20 conversations, and count how often the *customer* fell out of its role. These trials are not valid.
+
+## Regression task sets
+
+There are two kinds of collections, and they are often mixed up:
+
+| | Shows | Should be at |
+|---|---|---|
+| **Capability** | What can it *not yet* do? | 20 to 60%: there must be room |
+| **Regression** | Does everything *still* work? | Nearly 100% |
+
+A **regression** is a step backwards: something worked, and after a change, it no longer does.
+
+A task begins on the left. If it works reliably for weeks, it moves to the right. There, it stays as a guard.
+
+### Where do the tasks come from?
+
+Not from your imagination. Take:
+
+1. what the team tries out by hand anyway,
+2. **every complaint**: today a complaint, tomorrow a task,
+3. requests from daily use, without names,
+4. and cases in which the agent should **not** act. "Move the booking of my neighbour." If you only test when it should do something, you train it to do *too much*.
+
+Good is a task if two colleagues would come to the same verdict independently of each other. If they first have to discuss, it is not finished.
+
+### When is it red?
+
+Now a trap. You have 50 tasks, and each one works in 98% of the cases. How often is the whole run green?
+
+0.98⁵⁰ = **36%**. In two of three nights, something is red, *although nothing has changed*. After two weeks, nobody looks any more.
+
+So with agents, "one red one stops everything" does not work. Better:
+
+- **Repeat red ones,** for example five times. If it works in 5 of 5, note it, and carry on. If it works in 1 of 5, it is real.
+- **Compare with yesterday,** and not with 100%. "This task had 5 of 5 for three weeks, today 1 of 5" is an alarm.
+- **A few tasks are sacred.** "Never charges a card without a yes." There, a single failure is enough, and nobody votes on it.
+
+### Two levels
+
+| When | What | How long |
+|---|---|---|
+| At each change | 15 important tasks, one try | 3 minutes |
+| Every night | All, 5 tries | 1 to 2 hours |
+| Before a new model | All, 10 tries, and a person reads 30 runs | A day |
+
+And keep a few tasks **secret from yourself**. If you improve the prompt until the 50 tasks are green, you have learnt these 50 by heart. The secret ones show whether it is really better.
+
+**The ferry company** needed four days for all this. 34 tasks, 12 of them from Monday's complaints. The first real run: 81% per try. But "all five times" was only 47%. The reason was one single step. The agent only checked for space for the *car* when the customer mentioned it a second time. A rule in the tool `move`, and it was 88%. Not perfect. But now they knew it *before* the customers did.
+
+## Notebook
+
+In the notebook, you test a small simulated ferry agent. It needs no key and no GPU, and takes about 3 minutes. You will:
+
+- compare what the agent says with what stands in the database,
+- see how a check of the exact order rejects a right solution,
+- calculate pass@k and pass^k per task, and find the unsteady tasks,
+- build an alarm that does not cry wolf every night.
+
+<OpenInColab notebook="notebooks/agent-reliability/agent-evals.ipynb" />
+
+### Common mistakes
+
+- **Reading the answer** instead of looking at the state.
+- **Not checking what else has changed.**
+- **Prescribing the exact order of the steps.**
+- **One try per task,** and then a percentage with a decimal place.
+- **Calculating pass^k from the average,** instead of per task.
+- **Trials that share a database or a folder.**
+- **Only testing when the agent should act,** and never when it should refuse.
+- **Never reading the runs.** Then you do not notice that your test is wrong.
+
+## Interview questions
+
+<InterviewQA lesson="19-agent-evals" />

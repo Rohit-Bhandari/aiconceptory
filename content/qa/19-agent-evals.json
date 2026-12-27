@@ -1,0 +1,343 @@
+{
+  "lesson": "19-agent-evals",
+  "researched": "2026-12-27",
+  "questions": [
+    {
+      "id": "agent-vs-answer",
+      "tier": "must",
+      "question": "How do you evaluate an agent, as opposed to a single answer of a model?",
+      "tests": "State vs text; environment; multi-step error propagation; nondeterminism/trials; graders; side effects; rules on trajectory; cost; isolation; examples; regression.",
+      "answer": "**With an answer, I look at a text. With an agent, I look at what is different in the world afterwards. So I need three things in addition: a small world that I can reset, several tries, and a look at the way it took.**\n\n*Example: an agent that manages the keys of a holiday village. \"Give house 14 to the Berger family, from Friday.\"*\n\n| | One answer | An agent |\n|---|---|---|\n| What is checked? | The text | The **state**: who has which key |\n| What can go wrong? | A wrong statement | A wrong *action*, also in addition to the right one |\n| How often? | Once is often enough | Several times: each run is different |\n| What is needed? | Question and solution | A copy of the system, reset each time |\n\n**How a test runs:**\n1. I set up a small village: 20 houses, 8 bookings.\n2. The agent gets the request and works.\n3. Code compares the state with the wanted one. House 14: Berger, from Friday. **And everything else unchanged.**\n4. Code checks a few rules on the way: did it look whether the house is free *before* it gave it away?\n5. All of this five times.\n\n**Why is the text not enough?** \"I have assigned house 14\" can be a lie. Not an evil one: the call failed, and the model overlooked it. A test that only reads the answer says \"passed\".\n\n**Why not only the way?** Because there are many good ones. If I prescribe the order, I punish a clever solution.\n\n**What else do I measure?** Costs, time and number of steps per *solved* task. An agent that solves everything with 80 calls is not finished.\n\n**And where does a model help as a judge?** For what code cannot see: was the explanation understandable, was the tone right? For this, I first check 50 of its verdicts by hand.\n\n**In one sentence:** \"I grade the result with code, I check rules on the way, and I repeat, because a single success proves nothing.\"",
+      "followUps": [
+        "How do you get a copy of a system that you are not allowed to copy?",
+        "The agent solves the task, but also sends an unnecessary e-mail. Passed or not?",
+        "What do you do if there are several right final states?"
+      ],
+      "mistakes": [
+        "Only reading the last answer.",
+        "One run per task.",
+        "Comparing the exact order of the calls."
+      ],
+      "sources": [
+        "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents",
+        "https://arxiv.org/abs/2406.12045",
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiconceptory.vercel.app/learn/llms/agent-reliability/agent-evals"
+      ],
+      "reported": []
+    },
+    {
+      "id": "outcome-or-path",
+      "tier": "must",
+      "question": "A colleague wants to check that the agent calls the tools in exactly the right order. Do you agree? When do you check the outcome, and when the way?",
+      "tests": "Outcome first; path brittle; invariants: forbidden/required/precedence; luck; diagnosing; partial credit; cost; both; example of rule check code idea.",
+      "answer": "**No, not the exact order. I check the outcome, and in addition a few rules on the way: something must never happen, or must have happened before something else. The complete way I need for something different: to understand why it went wrong.**\n\n*Example: an agent in a pharmacy warehouse that orders supplies.*\n\n**Why is the exact order a bad idea?** My template says: `stock` → `supplier` → `price` → `order`. The new model asks for the price first and notices that the product is not available. Then it saves two steps. The order is wonderful, and the test is red. After each change of model, half of the tests are red, and at some point, everybody ignores them.\n\n**When is the outcome not enough?** In four cases:\n\n| Case | Example | Check |\n|---|---|---|\n| Forbidden | Looked into patient data | \"`patients` never appears\" |\n| Required before | Order without looking at the stock | \"`stock` before `order`\" |\n| Right by luck | Did not check the expiry date, it was fine by chance | \"`expiry` was read\" |\n| Too expensive | 45 calls | \"at most 15\" |\n\nThese are rules, and not a script. They remain right, no matter how clever the next model is.\n\n**The test of a good rule:** \"If this is broken, would I be angry, *although* the result is right?\" With the patient data: yes. With \"asked for the price before the supplier\": no. Then away with it.\n\n**And partial points?** Useful for finding out where it stands. \"Found the product, checked the stock, but ordered the wrong amount\" is better than \"did nothing\". But I do not mix them into the main number. For the customer, the order is right or wrong.\n\n**How do I use the complete way, then?** When reading. If 12 of 60 tasks fail, I read these 12 and give each one a name: \"wrong product\", \"gave up too early\", \"tool answered with an error\". The most frequent name is repaired first.\n\n**My proposal to the colleague:** \"Let us take your ten steps, and ask for each arrow whether it is a rule or a habit.\" In my experience, two or three rules are left.",
+      "followUps": [
+        "How do you check a rule about the *content*, such as \"it explained the costs before\"?",
+        "The outcome is right, but a rule was broken. How do you count this?",
+        "How do you find rules that you have not thought of?"
+      ],
+      "mistakes": [
+        "Comparing the way step by step.",
+        "Only ever looking at the outcome, even with sensitive data.",
+        "Mixing partial points into the success rate."
+      ],
+      "sources": [
+        "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents",
+        "https://arxiv.org/abs/2507.02825",
+        "https://hal.cs.princeton.edu/reliability",
+        "https://aiconceptory.vercel.app/learn/llms/agent-reliability/agent-evals"
+      ],
+      "reported": []
+    },
+    {
+      "id": "pass-at-or-all",
+      "tier": "must",
+      "question": "You have the results of several tries per task. Calculate pass@k and pass^k, and explain which one you would show to whom. Why must you not calculate it from the average?",
+      "tests": "Unbiased estimators comb; per-task then mean; Jensen; n<k; example; who catches errors; report table; invalid trials.",
+      "answer": "**pass@k is the chance that at least one of k tries succeeds. pass^k is the chance that all k succeed. I calculate both per task and take the average afterwards. If I take the average first, I pretend that all tasks are equally difficult, and get a wrong number.**\n\n```python\nfrom math import comb\ndef pass_at(ok, n, k): return 1 - comb(n - ok, k) / comb(n, k)      # draw k of the n tries: at least one success\ndef pass_all(ok, n, k): return comb(ok, k) / comb(n, k)             # draw k of the n tries: only successes\n\ndef report(results, k):\n    rows = [(sum(r), len(r)) for r in results.values()]\n    if any(n < k for _, n in rows): raise ValueError(f\"every task needs at least {k} valid tries\")\n    m = lambda f: sum(f(ok, n, k) for ok, n in rows) / len(rows)\n    return round(m(pass_at), 3), round(m(pass_all), 3)\n\nruns = {\"extend\": [1,1,1,1,1,1], \"reserve\": [1,1,1,1,1,1], \"fee\": [1,1,1,0,0,0], \"move\": [1,0,1,0,1,0]}\nprint(report(runs, 1), report(runs, 2), report(runs, 4))  # (0.75, 0.75) (0.9, 0.6) (1.0, 0.5)\nprint(round(0.75 ** 4, 3))  # 0.316\n```\n\n**Look at the last line.** Whoever multiplies the average (75%) gets 32%. In truth, it is 50%: two tasks *always* work, and two are shaky. This is a different agent with a different problem.\n\n**Why draw from the tries?** I have 6 tries and want to know k = 4. I could take the first four. But then it depends on the order. With `comb`, I average over all selections of four.\n\n**Whom do I show which number?**\n\n| Who asks? | Number |\n|---|---|\n| \"Can it do this at all?\" (research) | pass@k |\n| \"It makes suggestions, a person chooses\" | pass@k |\n| \"It works for customers, alone\" | **pass^k** |\n| The team that repairs it | The list per task: 6/6, 6/6, 3/6, 3/6 |\n\nThe question behind it is always: **who catches a failure?** If tests or people do so, one success is enough. If nobody does, only constancy counts.\n\n**Two traps:**\n- *Invalid tries.* If the network was down, the try does not count, and is repeated. But \"ran out of time\" is a failure of the agent.\n- *k without meaning.* pass^8 sounds strict. But how often does the same customer ask the same thing? I choose k so that it fits my case, and always write it down.",
+      "followUps": [
+        "How uncertain is pass^4 if you only have 5 tries per task?",
+        "A task works in 0 of 20 tries. What do you do first?",
+        "How many tries do you need to claim \"99% reliable\"?"
+      ],
+      "mistakes": [
+        "Raising the average to the power of k.",
+        "Showing pass@k for a customer agent.",
+        "Naming neither k nor the number of tries."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2406.12045",
+        "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents",
+        "https://arxiv.org/abs/2609.08832",
+        "https://aiconceptory.vercel.app/learn/llms/agent-reliability/agent-evals"
+      ],
+      "reported": []
+    },
+    {
+      "id": "test-the-unsteady",
+      "tier": "must",
+      "question": "How do you test software that gives a different output for the same input?",
+      "tests": "Separate deterministic shell; fix seeds/record; invariants; properties; thresholds w/ statistics; eval sets; staged rollout; scale rigor to cost; not snapshot; temperature 0 not enough.",
+      "answer": "**I divide it. Everything around the model is ordinary software and gets ordinary tests. The unsteady part gets two other kinds: invariants, which must hold in every single run, and shares, which are measured over many runs. And how strict I am depends on what a mistake costs.**\n\n*Example: a program for a museum. It answers questions about the exhibition and sells tickets.*\n\n**1. Make it small.** Of 4,000 lines, perhaps 50 are unsteady: the call of the model. For the other 3,950, I replace the model with a fixed script. \"If the model says `buy(3)`, and there are only 2 tickets left, then …\" This is quick, exact, and finds most mistakes.\n\n**2. Remove chance that does not have to be there.** Clock, random numbers, order of the results: I can fix these. The model itself, only partly. Even with \"temperature 0\", the answers can differ, and the provider can change something.\n\n**3. Invariants: true in every run.**\n- The price is the sum of the tickets.\n- Never more tickets than there are.\n- The answer names no room that does not exist.\n\nA single violation is a bug. I do not have to know the right answer for this. That is what makes them so valuable.\n\n**4. Shares: true often enough.**\n\n| What | Limit | Runs |\n|---|---|---|\n| Question answered correctly | 90% | 80 questions × 3 |\n| Right language | 99% | the same |\n| Refuses if it does not know | 95% | 30 questions × 3 |\n\nHere, a single red run is no bug. An alarm comes if the share is *clearly* below the limit.\n\n**5. Then slowly.** First the employees, then 5% of the visitors, with a switch to go back. No test has as much imagination as real people.\n\n**What I do not do:** compare the text with a saved answer. \"The museum opens at 10\" and \"We open at 10\" are both right.\n\n**How strict?** A wrong answer about a painting is embarrassing. A wrong payment costs money. So: 240 runs for the answers, and for the payment, invariants *plus* a limit in the code that the model cannot get around.",
+      "followUps": [
+        "How do you test an invariant such as \"does not invent anything\"?",
+        "A run fails in 1 of 200 cases. Do you release it?",
+        "The provider changes the model overnight. How do you notice?"
+      ],
+      "mistakes": [
+        "Setting the temperature to 0 and considering the problem solved.",
+        "Comparing texts word by word.",
+        "Repeating a red test until it is green."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/testing-nondeterministic-software-invariants-controlled-randomness-and-statistical-evals",
+        "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents",
+        "https://aiconceptory.vercel.app/learn/llms/agent-reliability/agent-evals"
+      ],
+      "reported": [
+        {
+          "company": "Rippling",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/testing-nondeterministic-software-invariants-controlled-randomness-and-statistical-evals"
+        }
+      ]
+    },
+    {
+      "id": "results-file",
+      "tier": "often",
+      "question": "Here is a file with test runs: task, group, attempt, status. Calculate the pass rate overall and per group. What do you check first?",
+      "tests": "Data cleaning: duplicates, inconsistent status labels, missing; denominators: invalid excluded but shown; micro vs macro; counts next to rates; attempts vs tasks; code.",
+      "answer": "**First I look at what is really in there: double lines, different spellings of the status, missing values. Then I say what I divide by. \"Pass rate\" can mean three different numbers, and most wrong reports come from exactly this.**\n\n```python\nimport csv, io\nfrom collections import defaultdict\nFILE = '''task,group,attempt,status\nt1,book,1,PASS\nt1,book,2,passed\nt1,book,2,passed\nt2,book,1,Fail\nt2,book,2,infra_error\nt3,cancel,1,pass\nt3,cancel,2,FAILED\nt4,cancel,1,timeout\nt4,cancel,2,\n'''\nMEANING = {\"pass\": 1, \"passed\": 1, \"fail\": 0, \"failed\": 0, \"timeout\": 0, \"infra_error\": None, \"\": None}   # None: does not count\n\ndef load(text):\n    seen, notes = {}, defaultdict(int)\n    for r in csv.DictReader(io.StringIO(text)):\n        key, s = (r[\"task\"], r[\"attempt\"]), r[\"status\"].strip().lower()\n        if s not in MEANING: raise ValueError(f\"unknown status {s!r}\")          # never guess\n        if key in seen:\n            if seen[key][1] != MEANING[s]: raise ValueError(f\"{key} has two different results\")\n            notes[\"double\"] += 1; continue\n        seen[key] = (r[\"group\"], MEANING[s])\n        if MEANING[s] is None: notes[\"not valid\"] += 1\n    return seen, dict(notes)\n\ndef rates(seen):\n    tries, tasks = defaultdict(list), defaultdict(list)\n    for (task, _), (group, ok) in seen.items():\n        if ok is not None: tries[group].append(ok); tasks[group, task].append(ok)\n    every = defaultdict(list)\n    for (group, _), oks in tasks.items(): every[group].append(all(oks))\n    return {g: f\"{sum(v)}/{len(v)} tries, {sum(every[g])}/{len(every[g])} tasks every time\" for g, v in tries.items()}\n\ndata, notes = load(FILE)\nprint(notes)  # {'double': 1, 'not valid': 2}\nprint(rates(data))  # {'book': '2/3 tries, 1/2 tasks every time', 'cancel': '1/3 tries, 0/2 tasks every time'}\n```\n\n**The decisions that are hidden in it:**\n- **`timeout` is a failure, and `infra_error` is not.** The agent has used up its time. But for a broken network, it can do nothing. I ask somebody who knows whether this is meant like this.\n- **An empty status does not count as a failure,** but I *show* the number. If 30% are \"not valid\", the result is worthless, no matter how good it looks.\n- **An unknown word stops everything.** If I treat `pased` as \"not passed\", nobody will ever notice.\n- **Double lines** are only thrown away if they say the same.\n\n**Always the counts next to the percentage.** \"33%\" and \"1 of 3\" is the same. But with the second one, everybody sees how little it is.\n\n**Overall rate: careful.** If `book` has 900 tries and `cancel` has 30, the overall number is only about `book`. So I show the groups, and next to the total the *average of the groups*. If the two differ a lot, this is worth a sentence.\n\n**With pandas,** this is `groupby(\"group\")[\"ok\"].agg([\"sum\",\"count\",\"mean\"])`. The questions remain the same.",
+      "followUps": [
+        "One group has 5 tries, another one 500. How do you show this?",
+        "How do you find out whether the invalid tries are really chance?",
+        "The rates per group all rise, and the total falls. How can this be?"
+      ],
+      "mistakes": [
+        "Dividing at once, without looking at the status words.",
+        "Counting invalid tries silently as failures or as successes.",
+        "Percentages without counts."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/load-a-results-file-in-pandas-and-compute-overall-and-per-group-pass-fail-rates",
+        "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents",
+        "https://aiconceptory.vercel.app/learn/llms/agent-reliability/agent-evals"
+      ],
+      "reported": [
+        {
+          "company": "Elsevier",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/load-a-results-file-in-pandas-and-compute-overall-and-per-group-pass-fail-rates"
+        }
+      ]
+    },
+    {
+      "id": "thousands-of-runs",
+      "tier": "often",
+      "question": "After each change, 6,000 agent runs should be finished within 20 minutes. Design the system.",
+      "tests": "Capacity estimate; bottleneck API rate limits; sharding by duration longest-first; isolation containers snapshot; selection; cascade early stop; caching fixed parts; retries infra; cost; results store; flaky; determinism of model version.",
+      "answer": "**I calculate first, and then I see that the computers are not the problem. The limits are the requests to the model and the money. So the most important part of the design is: not running all 6,000 each time.**\n\n*Example: an agent for the customer service of an energy supplier. 1,200 tasks × 5 tries.*\n\n**The calculation.** One run takes 3 minutes on average, some take 12.\n- 6,000 × 3 = 18,000 minutes. In 18 minutes, this means **1,000 at the same time**.\n- One run needs 150,000 tokens. Together 900 million, that is 50 million *per minute*. This is far above what a normal contract allows.\n- At 30 cents per run: 1,800 euros. With 40 changes a day: 72,000 euros. *A day.*\n\nThe third number ends the discussion. So in stages:\n\n| Stage | When | What | Runs |\n|---|---|---|---|\n| 1 | Each change | Fixed script instead of a model | 0 |\n| 2 | Each change | 60 important tasks × 1 | 60 |\n| 3 | Before merging | Those that concern the change, × 3 | about 400 |\n| 4 | Every night | Everything × 5 | 6,000 |\n\n**How it works inside:**\n\n- **Queue, longest first.** I know from yesterday how long each task takes. If a 12-minute one starts last, everybody waits for it.\n- **Own world per run.** A container from a prepared image, with its own database. It starts in 2 seconds. Nothing is shared.\n- **A brake for all.** One place counts the tokens per minute and hands out permissions. Otherwise, 1,000 runs get \"too many requests\" at the same time, and count as failures.\n- **Two kinds of failure.** Network, overload: repeat, at most twice, and count it. Wrong result: do not repeat.\n- **Stop early.** If 20 of the first 40 are red that were always green, the change is broken. Then stop, and save 5,900 runs.\n\n**What is stored?** For each run: version of the code, of the prompt, *of the model* and of the task, plus the complete record. Without this, I cannot compare in three weeks.\n\n**What do I show?** Not \"5,412 of 6,000\". But: \"4 tasks have become worse since yesterday: 5/5 → 1/5\", with a link to the runs.\n\n**Cheaper without less certainty:** the tasks that have been 5 of 5 for a month run once per night, and the saved runs go to the shaky ones. A study from December 2026 saved about 20% like this, for nearly the same error.",
+      "followUps": [
+        "The model provider is down at 2 at night. What happens?",
+        "How do you find out which tasks concern a change?",
+        "A team wants to skip stage 3, as it takes too long. What do you say?"
+      ],
+      "mistakes": [
+        "Drawing servers without calculating the tokens.",
+        "All runs in one shared database.",
+        "Repeating failed runs until they are green."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-ci-system-that-runs-one-million-tests-in-ten-minutes",
+        "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents",
+        "https://arxiv.org/abs/2612.40453",
+        "https://aiconceptory.vercel.app/learn/llms/agent-reliability/agent-evals"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-ci-system-that-runs-one-million-tests-in-ten-minutes"
+        }
+      ]
+    },
+    {
+      "id": "sometimes-red",
+      "tier": "often",
+      "question": "One test of your agent is red in some nights and green in others. How do you find the reason, and what do you do with the test?",
+      "tests": "Classify source: agent variance, env, grader, order/shared state, time; experiment: rerun same input many; isolate; replay fixed trajectory with grader; quarantine w/ owner+deadline; rate-based alarm; stats.",
+      "answer": "**I first want to know what varies: the agent, the world around it, or the grader. For this, I hold two of them fixed and repeat the third one. Only then do I decide whether I repair the agent or the test.**\n\n*Example: an agent of a car hire company. The test \"extend a contract by two days\" has been red in 6 of the last 20 nights.*\n\n**Three experiments, one hour:**\n\n| Fixed | Repeated 20 times | If the result varies |\n|---|---|---|\n| One finished run | Only the **grader** | The grader is unsteady (a model as a judge?) |\n| Fixed script instead of a model | The **world** | Database, clock, network, order |\n| Grader and world | The **agent** | It is really the agent |\n\n**What I have found in such cases:**\n- *The clock.* \"In two days\" was a Sunday every seventh time, and the office is closed then. So the test was right. The *agent* did not know the opening hours.\n- *Neighbours.* Alone always green, with others sometimes red: they share a contract number.\n- *The grader.* It expected \"2 days\", and the agent wrote \"48 hours\".\n- *The agent.* In 14 of 20 cases, it asks for the current mileage, and in 6 it guesses. This is a real weakness.\n\n**What do I do with it?**\n\n1. **Do not just repeat it until it is green.** Then I hide a mistake that hits 30% of the customers.\n2. **Do not delete it.** It is telling me something.\n3. **Make it honest.** Instead of \"one run must be green\", it says: \"at least 9 of 10\". Then \"7 of 10\" is a *measurement* and not a mood.\n4. **If the test is guilty:** out of the group that blocks others, with a name and a date. \"Eva repairs it by Friday.\" Without a date, it stays there for ever.\n\n**And the general rule:** if I have 50 such tests with 98% each, then in nearly two of three nights at least one is red (0.98⁵⁰ = 36% all green). So the alarm must not hang on a single red one, but on a *change*: \"5 of 5 for weeks, today 1 of 5.\"\n\n**How do I prevent the next one?** Fixed clock, own world per run, and a new test has to run 20 times in a row before it may block others.",
+      "followUps": [
+        "After ten repetitions, it is green 8 times. Yesterday 10 times. Is something broken?",
+        "How many tests may be out of service at the same time?",
+        "How do you explain to the team why you do not simply delete it?"
+      ],
+      "mistakes": [
+        "Repeating until it is green.",
+        "Immediately blaming the model.",
+        "Letting unsteady tests block everybody."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/testing-a-new-feature-planning-test-cases-and-handling-flaky-tests",
+        "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents",
+        "https://aiconceptory.vercel.app/learn/llms/agent-reliability/agent-evals"
+      ],
+      "reported": [
+        {
+          "company": "Cisco",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/testing-a-new-feature-planning-test-cases-and-handling-flaky-tests"
+        }
+      ]
+    },
+    {
+      "id": "complaint-to-test",
+      "tier": "often",
+      "question": "Your agent works for thousands of users. How does a failure from daily use become a test, and how do you make sure that offline and online results fit together?",
+      "tests": "Signals, sampling, privacy; reconstruct state snapshot; minimal task; desired outcome by owner; verify fails first; dedupe clusters; replay writes; online metrics; correlation check; drift; held-out.",
+      "answer": "**I build a conveyor belt: notice, reconstruct, shrink, write down the right result, and check that the test is red today. Then I compare once a month whether the test collection says the same as the customers. If not, the collection is wrong, and not the customers.**\n\n*Example: an agent that changes drawings in a design program. \"Make the logo larger.\"*\n\n**From a complaint to a test:**\n\n| Step | What happens | Trap |\n|---|---|---|\n| 1. Notice | Complaint, \"undo\" within 10 seconds, the same request again | Only 1% complain. \"Undo\" is more honest |\n| 2. Reconstruct | Request **and** the drawing *before* the change | Without the state of that time, the test is worthless |\n| 3. Remove names | Customer names, logos | Before storing, not after |\n| 4. Shrink | 400 layers → 6, and the failure still appears | Too small, and it disappears |\n| 5. Right result | \"Logo 1.2 to 2 times as large, nothing else moved\" | Not *one* right number |\n| 6. Is it red today? | Run it 5 times | If it is 5 of 5 green, it does not show the failure |\n\nThe sixth step is the one that people leave out. Then the collection fills with tests that never find anything.\n\n**Not every failure gets its own test.** In one week, there are 900 signals. I group them: \"Moves other objects\" (310), \"Wrong logo\" (120), … From each group, I take 3 to 5 tests.\n\n**Replaying real requests** with a new version: only in a *copy* of the drawing. The new version answers differently in step 3, so I cannot simply play back the old answers of the tools. For this, I need a real, small design program in the test.\n\n**Do offline and online fit together?** Each month, one table:\n\n| Version | Test collection | \"Undo\" by customers |\n|---|---|---|\n| 14 | 71% | 9.0% |\n| 15 | 78% | 8.1% |\n| 16 | **84%** | **8.9%** |\n\nVersion 16 is better in the test and *worse* for the customers. So something is missing in the collection. In such a case, I read 50 undone changes. Perhaps: since the new version, many people use it for *text*, and we have hardly any tests for this.\n\n**And a third part stays closed.** 20% of the tests, nobody looks at while working. If the open part rises and the closed one does not, we have learnt by heart.",
+      "followUps": [
+        "How do you notice failures that nobody complains about?",
+        "The customer does not agree to the storage. What do you do?",
+        "The collection has 3,000 tests. How do you tidy it up?"
+      ],
+      "mistakes": [
+        "Copying the complaint as a test, without the state of that time.",
+        "Never checking whether the new test is red at all.",
+        "Trusting the offline number although customers say something else."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-an-evaluation-platform-for-an-ai-design-agent-with-online-and-offline-evals",
+        "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents",
+        "https://aiconceptory.vercel.app/learn/llms/agent-reliability/agent-evals"
+      ],
+      "reported": [
+        {
+          "company": "Figma",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-evaluation-platform-for-an-ai-design-agent-with-online-and-offline-evals"
+        }
+      ]
+    },
+    {
+      "id": "explain-to-management",
+      "tier": "often",
+      "question": "Explain to somebody without a technical background how you know that your agent is good enough, and what your number does not say.",
+      "tests": "Analogy driving test; test set, grading, threshold by harm; limits: representativeness, drift, gaming; decision; examples; honest uncertainty; monitoring.",
+      "answer": "**\"We give it 60 tasks from your daily work, five times each, and check what it has done. It gets 91% of them right. In 52 of the 60 tasks, it was right every single time. The other eight we know, and there a person takes over.\" Then I say what this number cannot promise.**\n\n*Example: I speak to the head of a housing association. The agent accepts repair requests and gives them to craftsmen.*\n\n**How I explain the test:** \"Like a driving test. We do not ask whether it *knows* how to park. It has to park. And not once, but five times, as anybody can be lucky once.\"\n\n**Then I show three real cases.** One that went well, one that went wrong, and one on the border. This says more than any chart. \"Here, somebody wrote: 'Water is coming from upstairs.' It has registered this as 'normal'. This is not allowed to happen. Since then, there is a fixed rule.\"\n\n**What is good enough? This is your decision, and I help with it:**\n\n| Mistake | How bad? | What we demand |\n|---|---|---|\n| Emergency not recognised | Very | None in 200 tests, and in case of doubt a person |\n| Wrong craftsman | Annoying, 60 euros | At most 5 of 100 |\n| Letter sounds stiff | Hardly | We look at it once a month |\n\nOne single percentage for everything would hide the first row.\n\n**What the number does not say. I bring this up myself:**\n- *It applies to requests such as those in the test.* In the first winter, heating requests will come that we do not have yet.\n- *\"None in 200\" does not mean \"never\".* It means: probably fewer than 1 or 2 in 100. That is why the person stays for emergencies.\n- *It applies today.* If the provider changes the model, we test again.\n- *Better than what?* People make mistakes, too. In your office, 7 of 100 went to the wrong craftsman. We should compare with this, and not with zero.\n\n**And how do we notice if it gets worse?** \"Every week, two of your employees look at 30 cases. If more than three are wrong, we call each other.\"\n\n**My last sentence:** \"I would start with it, with two houses, for four weeks. Not because of the 91%, but because we know where the other 9% are.\"",
+      "followUps": [
+        "The head asks: \"So can you guarantee it?\" What do you say?",
+        "How do you react if they only want to hear the 91%?",
+        "Which of the three cases would you leave out if you only had two minutes?"
+      ],
+      "mistakes": [
+        "Explaining technical terms.",
+        "A single percentage without examples.",
+        "Only mentioning the limits when somebody asks."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/explain-how-evals-measure-the-quality-of-llm-powered-product-features",
+        "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents",
+        "https://aiconceptory.vercel.app/learn/llms/agent-reliability/agent-evals"
+      ],
+      "reported": [
+        {
+          "company": "Intuit",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-how-evals-measure-the-quality-of-llm-powered-product-features"
+        }
+      ]
+    },
+    {
+      "id": "stop-early",
+      "tier": "senior",
+      "question": "Each test run of your agent costs 4 euros. You want to stop as soon as it is clear whether the new version is good enough. Why must you not simply look at the number after each run? Write a correct method.",
+      "tests": "Peeking inflates false positives; SPRT; thresholds; expected sample; simulation; indifference region; clusters/task order; max n; prereg; alternatives group sequential.",
+      "answer": "**If I look after each run and stop as soon as it looks good, I will stop at a lucky moment sooner or later. The error grows with each look. But there is a method that is made for this: I collect evidence for \"good\" and \"bad\", and stop when one side is strong enough.**\n\n*Example: an agent that sorts insurance letters. It is good at 90%, and not acceptable at 75%.*\n\n```python\nimport random\nfrom math import log\ndef sprt(run, good=0.90, bad=0.75, wrong=0.05, limit=400):\n    up, evidence = log((1 - wrong) / wrong), 0.0                        # both kinds of mistake: 5%\n    for n in range(1, limit + 1):\n        ok = run()\n        evidence += log(good / bad) if ok else log((1 - good) / (1 - bad))\n        if evidence >= up: return \"good\", n\n        if evidence <= -up: return \"bad\", n\n    return \"open\", limit\n\ndef naive(run, line=0.85, start=10, limit=400):                         # \"let us stop as soon as it is above the line\"\n    ok = 0\n    for n in range(1, limit + 1):\n        ok += run()\n        if n >= start and ok / n >= line: return \"good\", n\n    return \"bad\", limit\n\ndef often(method, true_rate, times=4000, seed=1):\n    rng = random.Random(seed); res = [method(lambda: rng.random() < true_rate) for _ in range(times)]\n    return round(sum(r == \"good\" for r, _ in res) / times, 2), round(sum(n for _, n in res) / times)\n\nprint(\"bad agent (75%), looking at it all the time:\", often(naive, .75))  # bad agent (75%), looking at it all the time: (0.4, 245)\nprint(\"bad agent (75%), SPRT:\", often(sprt, .75))  # bad agent (75%), SPRT: (0.04, 32)\nprint(\"good agent (90%), SPRT:\", often(sprt, .90))  # good agent (90%), SPRT: (0.96, 40)\n```\n\n**What comes out:** if I look all the time, a *bad* agent passes in 40 of 100 cases. With the correct method, it is 4, and on average I only need 32 runs for the bad one and 40 for the good one. That is 160 euros.\n\n**How does it work?** Each success is a small argument for \"good\" (`log(0.90/0.75)` = 0.18). Each failure is a large argument for \"bad\" (`log(0.10/0.25)` = −0.92). So one failure weighs as much as five successes. If the sum reaches +2.9 or −2.9, the matter is decided.\n\n**What do I have to fix beforehand?**\n- *What is good, what is bad?* Between 75% and 90%, there is a zone in which I do not mind. If I make it narrow (88 against 90), it takes thousands of runs. This is not a weakness of the method, but the truth.\n- *How often may I be wrong?*\n- *A limit.* After 400 runs, it is \"open\". This is a result as well: it is in between.\n\n**The trap with agents:** the method assumes that the runs are independent and mixed. If I first run all easy tasks, it stops too early with \"good\". So I **shuffle** the order. And five tries at one task are less than five tasks. With few tasks, I count per task and not per try.\n\n**When do I not use it?** If I want to *know the number*. After an early stop, the measured rate is a bit too extreme. It is a method for deciding, and not for measuring.",
+      "followUps": [
+        "The first 12 runs are all right. May you stop?",
+        "You want to compare two versions instead of one with a fixed line. What changes?",
+        "How do you explain to the team that they may look, but not stop?"
+      ],
+      "mistakes": [
+        "Looking after each run and stopping when it looks good.",
+        "Defining good and bad only after the first results.",
+        "Easy tasks first."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/apply-sequential-testing-without-p-hacking",
+        "https://arxiv.org/abs/2612.40453",
+        "https://en.wikipedia.org/wiki/Sequential_probability_ratio_test",
+        "https://aiconceptory.vercel.app/learn/llms/agent-reliability/agent-evals"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/apply-sequential-testing-without-p-hacking"
+        }
+      ]
+    },
+    {
+      "id": "not-enough-compute",
+      "tier": "senior",
+      "question": "You have 20,000 situations in which your agent should be tested, and can afford 600 runs per night. Which ones do you run, and what may you claim afterwards?",
+      "tests": "Stratify by risk×frequency; importance; reweight; coverage of rare critical; recent failures; adaptive allocation; cheap simulator first; unbiased estimate from random sample; claims & intervals; rule of three; rotate.",
+      "answer": "**I divide the 600 into three pots with different purposes: a random part that tells me honestly how good it is, a fixed part for what must never go wrong, and a searching part that looks for new mistakes. And I never mix the three numbers.**\n\n*Example: an agent that controls the loading of parcel robots in a warehouse.*\n\n| Pot | Runs | Which ones? | What may I say? |\n|---|---|---|---|\n| **Honest** | 200 | Drawn by chance, as in daily work | \"Success in 93 ± 4%\" |\n| **Never** | 250 | Person in the way, battery empty, wrong weight | \"0 mistakes in 250\" |\n| **Searching** | 150 | Where it was shaky lately, and what is new | \"We have found 6 new weaknesses\" |\n\n**Why not simply all by chance?** A person stands in the way in 1 of 5,000 trips. In 600 random ones, this probably does not happen at all. I would test the most important case *never*.\n\n**Why not only the difficult ones?** Then I get \"61%\", and nobody knows what this means for a normal day. Everybody is frightened for no reason. Or, even worse: they get used to it.\n\n**If I do want one number from all of them,** I have to calculate back: each case counts as much as it occurs in reality. A dangerous case that I test 500 times more often than it occurs gets a weight of 1/500.\n\n**What does \"0 mistakes in 250\" mean?** Not \"never\". The rule of thumb: divide 3 by the number of runs. So with 95% certainty *below 1.2%*. For a person in the way, this is not enough! Therefore:\n\n**First cheap, then expensive.** The complete simulation takes 4 minutes. For many questions, a simple one with boxes instead of pictures is enough, in 2 seconds. So I run all 20,000 there *every night*, and let it choose what goes into the expensive one: the narrow cases. The danger: what the simple one cannot see, it does not choose. So the random pot stays.\n\n**And for \"person in the way\", I do not rely on tests.** There is a sensor that switches off the motor, without the agent. A test should show that *this* works.\n\n**Moving on every night:** the random pot is new each time. After a month, I have 6,000 honest runs, as long as the version stays the same. The \"never\" pot is fixed. In the searching pot, a case leaves after ten clean runs.\n\n**How do I notice that my 20,000 are not enough?** From accidents in daily work. For each one, I ask: \"Did we have this situation?\" If the answer is \"no\" too often, I do not need more runs, but better situations.",
+      "followUps": [
+        "The simple simulation says \"good\", the expensive one \"bad\". Which one do you believe?",
+        "Management wants one single number. Which one do you give?",
+        "A new type of robot arrives. What changes in the pots?"
+      ],
+      "mistakes": [
+        "All 600 by chance.",
+        "Only difficult cases, and then a success rate from them.",
+        "\"No mistake in 250 runs, so it is safe.\""
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-simulation-system-to-evaluate-a-self-driving-model-on-limited-compute",
+        "https://arxiv.org/abs/2612.40453",
+        "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents",
+        "https://aiconceptory.vercel.app/learn/llms/agent-reliability/agent-evals"
+      ],
+      "reported": [
+        {
+          "company": "Waymo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-simulation-system-to-evaluate-a-self-driving-model-on-limited-compute"
+        }
+      ]
+    },
+    {
+      "id": "is-the-customer-real",
+      "tier": "senior",
+      "question": "In your tests, a model plays the customer. How do you find out whether it behaves like real people, and what do you do if it does not?",
+      "tests": "Compare distributions features real vs sim; discriminator; slices; outcome correlation; error attribution of simulator; persona from data; adversarial/impatient; validity bounds; fix knobs; human check; predictive validity.",
+      "answer": "**I do not ask whether it looks real, but whether it leads to the same conclusions. If the tests with the played customer say \"version B is better\", and the real ones say the same, it is good enough. To find out why it does not fit, I compare measurable things: length, patience, typing mistakes, how much they reveal by themselves.**\n\n*Example: an agent of a furniture shop for missing screws and wrong deliveries.*\n\n**1. Compare what can be counted.** 500 real conversations and 500 played ones, sorted by the same kinds of requests:\n\n| | Real | Played |\n|---|---|---|\n| Words in the first message | 9 | **41** |\n| Order number given at once | 22% | **95%** |\n| Gives up before the end | 18% | **0%** |\n| Changes the request in the middle | 12% | 1% |\n| Says thank you | 35% | 98% |\n\nThe played customer is *too good*: complete, patient, friendly. So the agent never learns to ask for the order number. In the test 88%, in reality 64%.\n\n**2. Can somebody tell them apart?** I mix 50 of each and let two employees guess. If they are right in 95% of the cases, I ask: \"What did you notice?\" The answers are the best list of repairs.\n\n**3. The most important one: does it predict something?** I have five old versions of the agent, and know how good each one was with real customers. Then I let all five play. Is the order the same? If yes, I may use it for *comparisons*, even if the level is wrong. If no, it is a toy.\n\n**What do I repair?**\n- **Roles from real cases,** not from my imagination: \"Wrote 6 words. The number is missing. Annoyed, as it is the second time.\"\n- **Hold back information.** The role says: \"Only name the number if you are asked.\"\n- **Patience as a number.** After 4 questions, it leaves. I throw a die for this, with the real frequency.\n- **Mix.** 18% give up, because in reality 18% give up.\n\n**The mistakes of the player.** It forgets its role, gives the wrong number, or solves the agent's task itself. I have 40 conversations read. If the *customer* is to blame for the failure in more than 5% of them, I repair it before I judge the agent. Such runs do not count.\n\n**What it will never be able to do:** surprise me with something that is in none of the old conversations. So it replaces the nightly test, and not the trial with 2% of the real customers.\n\n**What I would write under each result:** \"Played customers. Good for comparing versions. Not for: 'So many customers will be satisfied.'\"",
+      "followUps": [
+        "The same model plays the customer and is the agent. Is this a problem?",
+        "How do you play an angry customer without teaching the agent to grovel?",
+        "How often do you have to repeat this comparison?"
+      ],
+      "mistakes": [
+        "\"It sounds real\" as proof.",
+        "Only friendly and complete customers.",
+        "Taking the success rate with played customers for the real one."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/how-validate-a-driving-simulation-is-realistic",
+        "https://arxiv.org/abs/2406.12045",
+        "https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents",
+        "https://aiconceptory.vercel.app/learn/llms/agent-reliability/agent-evals"
+      ],
+      "reported": [
+        {
+          "company": "Waymo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-validate-a-driving-simulation-is-realistic"
+        }
+      ]
+    }
+  ]
+}

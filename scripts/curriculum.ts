@@ -294,8 +294,8 @@ export const curriculum: Tab[] = [
         ['comparing-assistant-stacks', 'Comparing assistant stacks', 'a', 'Compare Claude, ChatGPT/Codex and Gemini agent stacks at a concept level.', ['Shared building blocks', 'Where stacks differ', 'Portability between them', 'How to choose'], 22],
       ]),
       mod(19, 'agent-reliability', 'Agent reliability: evals, security & operations', true, 'advanced', [
-        ['agent-evals', 'Agent evals', 'hi', 'Evaluate agents on outcomes and trajectories, with repeated trials.', ['Outcome vs trajectory evaluation', 'pass@k vs pass^k', 'Repeated trials', 'Regression task sets']],
-        ['agent-benchmarks', 'Agent benchmarks', 'i', 'Know what SWE-bench, tau-bench, GAIA and others measure.', ['SWE-bench and coding benchmarks', 'tau-bench and BFCL', 'GAIA, WebArena and OSWorld', 'Limits of benchmarks']],
+        ['agent-evals', 'Agent evals', 'hi', 'Evaluate agents on outcomes and trajectories, with repeated trials.', ['Outcome vs trajectory evaluation', 'pass@k vs pass^k', 'Repeated trials', 'Regression task sets'], 25],
+        ['agent-benchmarks', 'Agent benchmarks', 'i', 'Know what SWE-bench, tau-bench, GAIA and others measure.', ['SWE-bench and coding benchmarks', 'tau-bench and BFCL', 'GAIA, WebArena and OSWorld', 'Limits of benchmarks'], 23],
         ['agent-security', 'Agent security', 'h', 'Defend agents against prompt injection and data exfiltration.', ['Direct and indirect prompt injection', 'Tool poisoning', 'Data exfiltration paths', 'The OWASP Top 10 for Agentic Applications']],
         ['agent-observability', 'Observability and tracing', 'i', 'Trace agent steps and replay sessions.', ['What to trace', 'OpenTelemetry GenAI conventions', 'Replaying sessions', 'Finding bad runs']],
         ['agent-cost-latency', 'Cost and latency control', 'i', 'Keep agent cost and latency under control.', ['Caching', 'Model routing', 'Step limits', 'Budgets and alerts']],
