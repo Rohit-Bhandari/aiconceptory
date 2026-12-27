@@ -3,10 +3,254 @@ title: "Distributed training"
 description: "Explain how large models train across many GPUs."
 id: "21-distributed-training"
 number: "21.5"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 11
+minutes: 27
 difficulty: advanced
 topics: ["DDP and FSDP","DeepSpeed ZeRO","Data, tensor and pipeline parallelism","Checkpointing and spot instances"]
 ---
+
+When Meta trained the largest Llama 3 model, up to **16,000 graphics cards** worked on one single model at the same time. Meta kept a record of 54 days of this. During this time, the training was interrupted unexpectedly **419 times**. About once every three hours.
+
+All the same, the cards spent more than 90% of the time on useful work. And in the 54 days, people had to step in properly only *three* times. The rest repaired itself.
+
+You will probably never have 16,000 cards. But the same questions already begin with two: who holds what? Who has to talk to whom? And what happens if one of them drops out?
+
+Interviewers ask about this a lot. OpenAI lets you split a matrix over several cards, on paper. Mistral wants to hear the difference between two ways of splitting. Amazon asks for the names of the messages. By the end of this lesson you will be able to:
+
+- explain what DDP and FSDP do, and choose between them,
+- calculate what lies on each card, and whether it fits,
+- tell apart three ways of splitting a model, and combine them,
+- save a training in such a way that a cheap, unreliable computer is good enough.
+
+*The sound archive in the examples is invented. Versions and studies are as of December 2026.*
+
+## DDP and FSDP
+
+A sound archive has 90,000 hours of old recordings in dialect. A language model with 7 billion weights is to learn to write them down. On one card, this would take more than a month, if it fitted there at all. Yusuf, who does the training, may rent eight.
+
+There are two reasons for using several cards, and they need different answers:
+
+| Problem | Answer |
+|---|---|
+| It *fits*, but takes too long | Everybody gets the whole model and different data: **DDP** |
+| It does *not fit* on one card | Everybody only holds a part: **FSDP** |
+
+### DDP: eight copies
+
+DDP stands for *Distributed Data Parallel*. Each card has a complete copy of the model. Each one works on different examples. Then they compare what they have learned:
+
+<VideoEmbed id="Cvdhwx-OBBo" title="One training step with four cards" credit="PyTorch Foundation" start={42} end={181} />
+
+The core is the comparing. After working, each card has its own opinion on how each weight should change (the *gradients*). They calculate the average, and *everybody* applies the same average. So the copies stay identical.
+
+This message is called **all-reduce**: *everybody has something, everybody gets the sum.* If the cards do this in a ring, each one sends about twice the size of the gradients. Whether there are 8 or 800 of them hardly makes a difference. That is the reason why this works so well.
+
+In code, there are few changes. You start the same program once per card:
+
+```python
+# torchrun --nproc-per-node=8 train.py
+dist.init_process_group()
+card = int(os.environ["LOCAL_RANK"])
+
+model = DDP(Model().to(card), device_ids=[card])
+sampler = DistributedSampler(data)                # everybody gets different examples
+loader = DataLoader(data, batch_size=32, sampler=sampler)
+
+for epoch in range(3):
+    sampler.set_epoch(epoch)                      # otherwise the order is the same every time
+    for x, y in loader:
+        loss_fn(model(x.to(card)), y.to(card)).backward()   # the average is calculated in here
+        optimiser.step(); optimiser.zero_grad()
+```
+
+**One trap:** 8 cards with 32 examples each are like *one* step with 256. So there are only an eighth as many steps, each one more precise. Often you may then take larger steps (a higher learning rate), but slowly at the beginning. If you change nothing, the model is finished sooner, but often worse.
+
+### FSDP: borrow and give back
+
+Now the model does not fit any more. With **FSDP** (*Fully Sharded Data Parallel*), each card only *owns* an eighth of the weights. But for calculating, it needs a whole layer. So it borrows the rest, for just this moment:
+
+<VideoEmbed id="By_O0k102PY" title="Gather one part, use it, let it go" credit="Ahmed Taha" start={948} end={1067} />
+
+Like a library with a single encyclopaedia for eight people. Everybody has three volumes at home. If all of them need volume 5, it is copied for everybody, read, and thrown away. Nobody ever has the whole encyclopaedia on their desk.
+
+```python
+from torch.distributed.fsdp import fully_shard
+
+for layer in model.layers: fully_shard(layer)     # each layer is borrowed on its own
+fully_shard(model)                                # and the rest
+optimiser = torch.optim.AdamW(model.parameters()) # only now!
+```
+
+Is the result the same? I tried it out with a tiny network and four processes. Each one held 4,497 of the 17,793 weights. After five steps, the weights of the first layer added up to 0.47099. With DDP as well. And with a single process: 0.47098. The difference in the last digit comes from rounding.
+
+*(In many instructions, you will still find the older `FullyShardedDataParallel(model)`. PyTorch recommends switching to `fully_shard`.)*
+
+## DeepSpeed ZeRO
+
+Why does a model with 7 billion weights not fit on a card with 80 GB? The weights are only 14 GB. The answer surprises many people. For *each* weight, there is this:
+
+| | Bytes | For 7 billion |
+|---|---|---|
+| The weight itself | 2 | 14 GB |
+| Its gradient | 2 | 14 GB |
+| What the optimiser remembers (AdamW) | **12** | **84 GB** |
+| Together | 16 | **112 GB** |
+
+AdamW remembers an exact copy of each weight and two averages from the past. This is three quarters of everything! And with DDP, all of this lies on *each* card, eight times the same.
+
+Researchers at Microsoft had an idea for this in 2019, which became part of their tool **DeepSpeed**. It is called **ZeRO**: whatever is there several times is split up, in three stages. Try out from when it fits:
+
+<WhoHoldsWhat />
+
+What you can see in it:
+
+**1. More cards do not help with DDP.** The memory per card stays the same. They only make it faster.
+
+**2. The first stage brings the most, and costs next to nothing.** The optimiser is the largest part, and nobody needs somebody else's share of it. The amount of messages stays the same.
+
+**3. The third stage makes nearly everything possible, but costs traffic.** The weights have to be fetched twice, once for calculating forwards and once backwards. That is half as much again.
+
+FSDP and "ZeRO 3" are the same idea from two teams. Which one do you take?
+
+| | Take it if |
+|---|---|
+| **FSDP** (in PyTorch) | You are starting afresh. Nothing extra to install |
+| **DeepSpeed** (0.20) | You need its extras, such as moving parts into the ordinary memory or onto the hard disk (*offload*). Or the project already uses it |
+
+With *offload*, you can train something large on a single card. It is much slower, though, as everything has to go through a thin cable.
+
+### Before you rent eight cards
+
+Often you do not need any of this. In this order:
+
+1. **LoRA:** only train a small addition. Then the gradients and the 12 bytes only apply to about 1% of the weights.
+2. **Smaller batches,** and add several of them up before you take a step.
+3. **Calculate intermediate results again** instead of keeping them (*activation checkpointing*). About a third more computing, much less memory.
+4. **One larger card.** One computer with one card is always easier than two.
+
+## Data, tensor and pipeline parallelism
+
+So far, everybody did *the same thing* with different data. That is **data parallelism**. But you can also cut the model itself apart. Imagine a kitchen with four cooks:
+
+| | In the kitchen | On the cards |
+|---|---|---|
+| **Data** | Everybody cooks the whole menu, for different tables | Same model, different examples |
+| **Pipeline** | An assembly line: starter, main course, dessert | Card 1 has layers 1 to 8, card 2 has 9 to 16 … |
+| **Tensor** | All four chop *the same* onion together | Each *single* layer is split |
+
+### Pipeline: the assembly line
+
+The problem with an assembly line: at the start, only the first one has work. And as long as only one plate is on its way, three are always standing around.
+
+<VideoEmbed id="xkH8shGffRU" title="Why seven of eight cards are waiting" credit="Sourish Kundu" start={309} end={446} />
+
+So the batch is cut into small portions. How much time is still wasted can be calculated: with `p` stations and `m` portions, it is `(p − 1) / (m + p − 1)`. With 4 stations:
+
+| Portions | Time wasted |
+|---|---|
+| 1 | 75% |
+| 4 | 43% |
+| 16 | 16% |
+
+The advantage: only one intermediate result is passed on from station to station. This is little, so a slower cable will do.
+
+### Tensor: together on one layer
+
+Here, one single multiplication is divided up. Each card gets a few columns of the table with the weights:
+
+<VideoEmbed id="xkH8shGffRU" title="Cutting one multiplication in two" credit="Sourish Kundu" start={474} end={590} />
+
+Nobody waits for the previous one. But after *each* layer or two, they have to put their pieces together. That is an enormous number of messages. So this only works between cards that are connected very quickly, which means: **within the same computer.**
+
+### All together
+
+Large trainings use everything at once, like boxes within boxes:
+
+- **Inside a server** (8 cards, fast cable): *tensor*,
+- **Between neighbouring servers:** *pipeline*,
+- **And this whole package many times:** *data*, with FSDP.
+
+Meta did it like this too, and in addition split very long texts over several cards.
+
+And for you? A rough guide:
+
+| Your model | Start with |
+|---|---|
+| Fits on one card with everything | DDP |
+| Up to about 30 billion weights, one or a few servers | FSDP |
+| 70 billion and more, many servers | FSDP plus tensor. Pipeline if that is not enough |
+
+**More cards are not automatically faster.** If 8 cards are only 5 times as fast, you are paying for three that are waiting. Common reasons: the data do not arrive quickly enough, or one card is slower than the others. As everybody waits for the average, *the slowest one sets the pace*. At ByteDance, 42.5% of the trainings examined were at least 10% slower because of this.
+
+## Checkpointing and spot instances
+
+If one of eight cards fails, the whole training stands still. And the more cards, the more often this happens. A study of Meta's clusters measured it: with 8 cards, a failure about every 48 days. With 1,024 cards, every 8 hours.
+
+So the state is saved regularly: a **checkpoint**. Into it goes everything you need to go on as if nothing had happened:
+
+- the weights *and* what the optimiser remembers (so 112 GB instead of 14),
+- the number of the step, and the current learning rate,
+- *where you are in the data.* Otherwise the model sees the beginning twice and the end never.
+
+Each card writes its own part, all at the same time. PyTorch has a tool for this (`torch.distributed.checkpoint`). It can also do two important things: write in the background while training goes on, and load a state from 8 cards onto 4.
+
+### How often?
+
+Saving too often costs time. Too rarely, and you lose a lot. A rule from the 1970s still holds:
+
+**interval ≈ √(2 × duration of saving × time between two failures)**
+
+If saving takes 1 minute and something fails every 6 hours, this gives about 27 minutes.
+
+### Spot: cheap, but only on loan
+
+Cloud providers have computers that are not needed at the moment. They rent them out at a much lower price, as **spot instances**. The catch: if somebody pays the full price, yours is gone. The warning beforehand is short:
+
+| Provider | Warning |
+|---|---|
+| AWS | 2 minutes |
+| Google Cloud | up to 30 seconds |
+| Azure | up to 30 seconds |
+
+Does it pay off? Yusuf needs 100 hours. Regular price: 20 euros an hour, so 2,000. Spot: 8 euros. Let's assume that the computer is taken away every 6 hours. He saves every 30 minutes. So each time, he loses 15 minutes on average, plus 10 for starting again. Of 6 hours, 5 hours and 35 minutes are left. This makes 107 hours instead of 100. **About 860 euros instead of 2,000.**
+
+And without checkpoints? Then the training *never* finishes. It would have to run for 100 hours in one go, and it gets 6.
+
+Four rules, so that it works in practice:
+
+1. **Do not save on the computer itself.** Its hard disk disappears with it.
+2. **Write under a temporary name first, and rename at the end.** Otherwise, you might load half a state after a failure.
+3. **Do not rely on the warning.** 112 GB in 30 seconds is not possible. Save regularly, and use the warning as a bonus.
+4. **Pull the plug yourself.** On the first day, stop the training on purpose, and see whether it really continues in the right place. Whoever only tries this in an emergency finds out then what is missing.
+
+**Worse than a crash is standing still.** If one card hangs, the others wait for its message. No error, everything seems to be running, the bill as well. So a watchman is needed: "No step for 10 minutes? Stop everything, start again from the last checkpoint."
+
+**The sound archive** needed no pipeline and no tensor. Yusuf took FSDP on eight cards in a single computer, on spot. It was taken away eleven times. Twice, he only noticed the next morning, because it had long been running again. In the end, it cost less than half as much. The most valuable hour was the first one: he pulled the plug on purpose, and found out that his program was starting with the first recording again each time.
+
+## Notebook
+
+In the notebook, you play several cards on an ordinary computer. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- average gradients in a ring, and count what each card sends,
+- train with one and with four "cards", and compare the result,
+- split one multiplication in two ways, and find out what has to be exchanged,
+- simulate a spot computer, and find the best interval for saving.
+
+<OpenInColab notebook="notebooks/mlops/distributed-training.ipynb" />
+
+### Common mistakes
+
+- **Adding cards with DDP because the memory is full.**
+- **Forgetting the optimiser** when calculating the memory.
+- **All cards see the same data,** as the sampler or `set_epoch` is missing.
+- **Eight times the batch, with the old learning rate.**
+- **Tensor parallelism over a slow network.**
+- **Only saving the weights.**
+- **Checkpoints on the hard disk of the spot computer.**
+- **Never having tested the restart.**
+
+## Interview questions
+
+<InterviewQA lesson="21-distributed-training" />

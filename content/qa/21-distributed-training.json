@@ -1,0 +1,375 @@
+{
+  "lesson": "21-distributed-training",
+  "researched": "2026-12-27",
+  "questions": [
+    {
+      "id": "full-memory-eight-cards",
+      "tier": "must",
+      "question": "Your training stops with \"out of memory\". You have eight cards. Which way do you take, and why is DDP not the answer?",
+      "tests": "Ledger 16 bytes/param + activations; DDP replicates; find which part; cheap fixes first (batch, accumulation, checkpointing, LoRA, precision); ZeRO1/2/3; largest layer unsharded; comm cost; numbers; peak.",
+      "answer": "**With DDP, each card has a complete copy. Eight cards are then eight times too full. I first work out what fills the memory. If it is the intermediate results, a smaller batch is enough. If it is weights and optimiser, I split them up with ZeRO or FSDP.**\n\n*Example: a model with 13 billion weights for contracts, eight cards with 80 GB each.*\n\n**1. Do the sums before I try anything:**\n\n| | Bytes per weight | 13 billion |\n|---|---|---|\n| Weights | 2 | 26 GB |\n| Gradients | 2 | 26 GB |\n| AdamW (exact copy and two averages) | 12 | 156 GB |\n| **Together** | **16** | **208 GB** |\n\nThe intermediate results come on top. They depend on the length of the text and the batch, not on the number of weights alone.\n\nSo it is clear: no small batch in the world makes 208 fit into 80.\n\n**2. What does each stage bring with 8 cards?**\n\n| | Per card | Fits (with 20 GB to spare)? |\n|---|---|---|\n| DDP | 208 GB | No |\n| ZeRO 1 (split the optimiser) | 52 + 19.5 = 71.5 | No, too tight |\n| ZeRO 2 (and gradients) | 26 + 22.75 = 48.75 | **Yes** |\n| ZeRO 3 / FSDP (everything) | 26 | **Yes,** with a lot of room |\n\n**I would take FSDP.** ZeRO 2 fits as well, and has fewer messages. But with FSDP, I have room for longer contracts, and it is built into PyTorch. Then I measure: if it is noticeably slower because of the messages, I go back to stage 2.\n\n**3. \"But if each card only has an eighth of the weights, how can it calculate?\"** It borrows. Before each layer, the cards fetch the missing pieces from each other, calculate, and throw them away. So what has to fit is: *my eighth of everything, plus one complete layer*. Not the whole model.\n\n**4. If the sum had been small?** With 1 billion weights (16 GB) and still \"out of memory\", it is the intermediate results. Then:\n- halve the batch, and add up two of them before taking a step,\n- calculate intermediate results again instead of keeping them (about a third more computing),\n- shorten the longest texts, or sort by length. *One* very long text is enough for a crash.\n\n**5. And the question before all questions:** do I have to train all 13 billion? With LoRA, the 14 bytes for gradients and optimiser only apply to about 1%. This leaves 26 GB plus a little. *One* card is enough. For contracts, I would try this first.",
+      "followUps": [
+        "It only runs out of memory after 3,000 steps. What do you suspect?",
+        "What changes if you save the weights with 32 bits?",
+        "How much ordinary memory do you need to move the optimiser there?"
+      ],
+      "mistakes": [
+        "\"Eight cards with 80 GB are 640 GB, so it fits.\"",
+        "Forgetting the optimiser.",
+        "Going straight to the most complicated tool."
+      ],
+      "sources": [
+        "https://heynatively.com/interview-questions/distributed-training",
+        "https://arxiv.org/abs/1910.02054",
+        "https://docs.pytorch.org/docs/stable/distributed.fsdp.fully_shard.html",
+        "https://www.deepspeed.ai/tutorials/zero/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/distributed-training"
+      ],
+      "reported": []
+    },
+    {
+      "id": "tensor-or-pipeline",
+      "tier": "must",
+      "question": "Compare tensor and pipeline parallelism. What is split, what is sent, and when do you combine them?",
+      "tests": "Within layer vs between layers; collectives per layer vs p2p activations; bubble formula; topology; memory; micro-batches; latency in inference; combine TP in node, PP across, DP outside; balance.",
+      "answer": "**Pipeline is an assembly line: each card has whole layers. Little is sent, but some are waiting. Tensor means everybody working on the same layer: nobody waits, but they talk after nearly every layer. So tensor belongs inside a computer with fast cables, and pipeline between computers.**\n\n*Example: a model for translating patents, 48 layers, too large for one card.*\n\n| | Tensor | Pipeline |\n|---|---|---|\n| What is split? | Each table of weights, by columns or rows | The list of layers: 1–12, 13–24 … |\n| What is sent? | Partial results, *everybody to everybody* | One intermediate result, *to the next one* |\n| How often? | Several times per layer | Once per station |\n| Weak point | Slow cables | Waiting at the start and end |\n| Difficult to balance? | No, equal pieces | Yes, first and last station have extra work |\n\n**Why is there waiting?** With 4 stations and one single portion, card 1 works while 2, 3 and 4 have nothing. So I cut the batch into small portions. The wasted time is `(p − 1) / (m + p − 1)`:\n\n```python\nwasted = lambda stations, portions: (stations - 1) / (portions + stations - 1)\nprint([f\"{wasted(4, m):.0%}\" for m in (1, 4, 16, 64)])   # ['75%', '43%', '16%', '4%']\n```\n\nWhy not 1,000 portions then? Because each one becomes tiny. The cards are only quick when they have a lot to do at once.\n\n**Why does tensor need fast cables?** A back-of-the-envelope calculation: 48 layers, twice per layer, forwards and backwards: about 200 rounds of messages *per step*. If each one costs 2 thousandths of a second over the network, that is 0.4 seconds. If the step itself takes 0.5, I have nearly halved the speed. Within a server, it is a small fraction of this.\n\n**Together:** 32 cards in 4 servers. Inside each server, tensor over 8. Between two servers, pipeline with 2 stations. That is a package of 16 cards. I have two of them, each with different data: *data parallel*.\n\n8 × 2 × 2 = 32.\n\n**What if it is about answering instead of training?** Then the picture changes. A single question goes through the pipeline *one after the other*. So the first word does not come any sooner. Tensor makes even one single question faster. For quick answers, I therefore prefer tensor, and only add pipeline if the model does not fit into one server.\n\n**And do I need either of them?** Up to about 30 billion weights: usually not, FSDP is enough. It is easier, and nobody has to rebuild the model for it. I only start to split when FSDP spends its time sending.",
+      "followUps": [
+        "One station is 20% slower than the others. What happens?",
+        "Can you cut a layer by rows just as well as by columns?",
+        "You have 6 cards. Which split would you choose?"
+      ],
+      "mistakes": [
+        "\"Tensor is always faster.\"",
+        "Forgetting the cables.",
+        "Mixing up pipeline and simply dividing up the layers without portions."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/compare-tensor-parallelism-and-pipeline-parallelism",
+        "https://arxiv.org/abs/2104.04473",
+        "https://arxiv.org/abs/1909.08053",
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiconceptory.vercel.app/learn/production/mlops/distributed-training"
+      ],
+      "reported": [
+        {
+          "company": "Mistral AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/compare-tensor-parallelism-and-pipeline-parallelism"
+        },
+        {
+          "company": "Google DeepMind",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "four-messages",
+      "tier": "must",
+      "question": "What do all-reduce, all-gather, reduce-scatter and broadcast do? Where is each one used in training?",
+      "tests": "Definitions w/ tiny example; all-reduce = reduce-scatter + all-gather; ring cost 2(N-1)/N; uses: DDP, FSDP, TP col/row, init; column then row no comm; all must call same order; code.",
+      "answer": "**All four are messages in which everybody takes part. Broadcast: one has it, everybody gets it. All-gather: everybody has a piece, everybody gets the whole. All-reduce: everybody has a complete list, everybody gets the sum. Reduce-scatter: the same, but everybody only gets their part of the sum.**\n\n*With 2 cards. A has [1, 2], B has [10, 20]:*\n\n| Message | A then has | B then has | Used for |\n|---|---|---|---|\n| **Broadcast** (from A) | [1, 2] | [1, 2] | Same weights at the start |\n| **All-gather** | [1, 2, 10, 20] | [1, 2, 10, 20] | FSDP: borrowing a layer |\n| **All-reduce** (sum) | [11, 22] | [11, 22] | DDP: average the gradients |\n| **Reduce-scatter** (sum) | [11] | [22] | FSDP: gradients, everybody keeps only their own |\n\n**The connection that interviewers want to hear:** all-reduce = reduce-scatter + all-gather. First everybody calculates the sum for *their* piece, then the finished pieces are handed round. In a ring:\n\n```python\ndef all_reduce(lists):\n    n = len(lists); data = [list(l) for l in lists]; sent = [0] * n            # one number per piece, n pieces\n    for step in range(n - 1):                                                  # reduce-scatter: hand on and add\n        out = [(i, (i - step) % n, data[i][(i - step) % n]) for i in range(n)]\n        for i, piece, value in out: data[(i + 1) % n][piece] += value; sent[i] += 1\n    for step in range(n - 1):                                                  # all-gather: hand on what is finished\n        out = [(i, (i + 1 - step) % n, data[i][(i + 1 - step) % n]) for i in range(n)]\n        for i, piece, value in out: data[(i + 1) % n][piece] = value; sent[i] += 1\n    return data, sent\n\ndata, sent = all_reduce([[1, 2, 3, 4], [10, 20, 30, 40], [100, 200, 300, 400], [0, 0, 0, 1]])\nprint(data[0], all(d == data[0] for d in data))   # [111, 222, 333, 445] True\nprint(\"each card sent\", sent[0], \"pieces of a quarter\")   # each card sent 6 pieces of a quarter\n```\n\n6 quarters = 1.5 times the list. In general `2 × (n − 1) / n`. So with 8 cards 1.75 times, and with 1,000 cards 1.998 times. **Never more than double, no matter how many.** That is why data parallelism scales so well.\n\nWhat does grow is the number of *rounds*. For very small lists, a tree is therefore better than a ring.\n\n**And with tensor parallelism?** If I cut the weights by *columns*, everybody has a few columns of the result → all-gather. If I cut by *rows*, everybody has the full size, but only a part of the sum → all-reduce.\n\n**The trick with alternating:** first layer by columns, second one by rows. After the first one, everybody has *exactly* the piece that they need for the second. So the all-gather in between is not needed at all. One message for two layers instead of two.\n\n**The most important rule in practice:** everybody has to call the same message, in the same order. If card 3 skips one because its batch was empty, all the others wait. Without an error message.",
+      "followUps": [
+        "Why is a ring better than sending everything to one card?",
+        "All-reduce with the maximum instead of the sum: where would you need this?",
+        "How do the messages change if 8 cards are in one server and the servers are connected slowly?"
+      ],
+      "mistakes": [
+        "Mixing up all-gather and all-reduce.",
+        "\"It gets twice as expensive with twice as many cards.\"",
+        "Not knowing which one DDP uses."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/explain-parallelism-and-collectives-in-training",
+        "https://arxiv.org/abs/1909.08053",
+        "https://docs.pytorch.org/docs/stable/distributed.fsdp.fully_shard.html",
+        "https://aiconceptory.vercel.app/learn/production/mlops/distributed-training"
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-parallelism-and-collectives-in-training"
+        }
+      ]
+    },
+    {
+      "id": "train-on-spot",
+      "tier": "must",
+      "question": "You are to train on cheap spot computers that can be taken away at any time. What do you need, and when is it not worth it?",
+      "tests": "What state; where; atomic; interval formula; notice; elastic/resume fewer; deadline; cost calc; correlated loss of multi-node; test; hangs; data position; not worth cases.",
+      "answer": "**A training that can be interrupted at any time and continues in exactly the right place. For this, the complete state goes regularly to a storage that survives the computer. Whether it pays off, I calculate: price saved against time lost. It is not worth it if a fixed deadline is near, or if I need many computers at the same time.**\n\n*Example: a weather service trains a model for hail. 200 hours, 30 euros an hour, spot costs 12.*\n\n**1. What is in the state?** Weights, memory of the optimiser, step, learning rate, state of the dice, and *where we are in the data*. If the last one is missing, everything seems to work. The model just sees the first examples again after every interruption, and hardly ever the last ones.\n\n**2. How often do I save?** Too often costs time, too rarely costs work. Rule of thumb:\n\n```python\nfrom math import sqrt\nsave, gap, restart = 2, 5 * 60, 12              # minutes: saving, time between two interruptions, starting again\ndef hours(every, work=200):\n    useful = (gap - restart - every / 2) * every / (every + save)     # useful minutes per gap; half an interval is lost\n    return work * gap / useful\nbest = sqrt(2 * save * gap)\nprint(\"save every\", round(best), \"minutes\")\nfor every in (5, 35, 120): print(every, \"min:\", round(hours(every)), \"hours,\", round(hours(every) * 12), \"euros\")\n# save every 35 minutes\n# 5 min: 294 hours, 3531 euros\n# 35 min: 234 hours, 2814 euros\n# 120 min: 268 hours, 3211 euros\n```\n\nRegular would be 200 × 30 = 6,000 euros. So a bit more than half is saved, but it takes about a day and a half longer. **If the forecast has to be finished for the season on Friday, this is the wrong choice.**\n\n**3. The details on which it fails:**\n- *Storage outside.* Its own disk disappears together with the computer.\n- *Never half a state.* Write under a different name, check, and only then rename. Keep the last three.\n- *The warning is a bonus.* With AWS 2 minutes, with Google and Azure at most 30 seconds. For a small model, this is enough for a last save. For 100 GB, it is not.\n- *Start again automatically,* also on a different type of computer if the first one is sold out.\n- *Save in the background,* so that the cards do not have to wait.\n\n**4. When is it not worth it?**\n\n| Situation | Why |\n|---|---|\n| 20 servers have to run at the same time | If *one* is taken away, all of them stand still. The chance multiplies |\n| Fixed date | You may get no computer at all for days |\n| Finished in 40 minutes | Setting it up takes longer |\n| Live service | Different rules, there I need at least a fixed core |\n\nA good middle way: many *independent* small trainings (trying out settings) on spot. The one large final training on regular ones.\n\n**5. The proof.** Before I start, I pull the plug twice: once in the middle of training, and once *in the middle of saving*. Then I compare it with an undisturbed run. Same number of steps, same examples, nearly the same result? Then it can start.",
+      "followUps": [
+        "You get 6 instead of 8 cards back. Can you continue?",
+        "How do you notice that interruptions become more frequent, and what do you do?",
+        "Would you use spot computers from several regions?"
+      ],
+      "mistakes": [
+        "Only saving the weights.",
+        "\"We'll save when the warning comes.\"",
+        "Only comparing the price per hour."
+      ],
+      "sources": [
+        "https://lastroundai.com/interview-questions/nvidia",
+        "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html",
+        "https://docs.cloud.google.com/compute/docs/instances/spot",
+        "https://docs.pytorch.org/docs/stable/distributed.checkpoint.html",
+        "https://arxiv.org/abs/2601.06520",
+        "https://aiconceptory.vercel.app/learn/production/mlops/distributed-training"
+      ],
+      "reported": []
+    },
+    {
+      "id": "split-a-multiplication",
+      "tier": "often",
+      "question": "Y = X · W is to be calculated on several cards. W is split by columns, and every card has all of X. Derive forwards and backwards. Which messages are needed?",
+      "tests": "Shapes; Y_p = X W_p; dW_p = X^T dY_p local; dX = sum dY_p W_p^T -> all-reduce; proof; code check; if W split by rows; debugging: tiny vs unsharded; scale errors.",
+      "answer": "**Forwards, every card calculates its own columns of Y, without any message. Backwards, the gradient for its own weights is also local. Only the gradient for X needs one: every card has a part of the sum, so all-reduce.**\n\n*Shapes: X is (B, D), W is (D, H). With P cards, card p has W_p with (D, H/P).*\n\n**Forwards.** One column of Y only depends on one column of W. So:\n\n`Y_p = X · W_p`, shape (B, H/P). Finished.\n\nIf somebody needs all of Y: all-gather. But often nobody does. The next layer can go on with the piece.\n\n**Backwards.** Card p gets dY_p, the gradient for its columns. Without splitting, the formulas are `dW = Xᵀ · dY` and `dX = dY · Wᵀ`. Now I put in the pieces:\n\n- `dW_p = Xᵀ · dY_p`. Only uses what is there. **No message.**\n- `dX = dY · Wᵀ = Σ dY_p · W_pᵀ`. Each card can calculate *one summand*, in the full shape (B, D). **So add up over all cards: all-reduce.**\n\nWhy a sum? Because *every* column of W has used X. So every one of them has an opinion on how X should change.\n\n**I check this on a tiny example against the version without splitting:**\n\n```python\nimport numpy as np\nr = np.random.default_rng(0); B, D, H, P = 3, 4, 6, 2\nX, W, dY = r.normal(size=(B, D)), r.normal(size=(D, H)), r.normal(size=(B, H))\nW_p, dY_p = np.split(W, P, axis=1), np.split(dY, P, axis=1)\n\nY_p  = [X @ w for w in W_p]                                  # local\ndW_p = [X.T @ d for d in dY_p]                               # local\ndX   = sum(d @ w.T for d, w in zip(dY_p, W_p))               # the sum over the cards = all-reduce\n\nprint(np.allclose(np.hstack(Y_p), X @ W), np.allclose(np.hstack(dW_p), X.T @ dY), np.allclose(dX, dY @ W.T))   # True True True\nprint(np.allclose(dY_p[0] @ W_p[0].T, dY @ W.T))             # False\n```\n\nThe last line shows the mistake that is made most easily: forgetting the all-reduce. The shape is right, there is no error message, and the model learns badly.\n\n**And if W is split by rows?** Then everything is reversed. Each card needs only its part of X (its columns), but gets the full shape of Y as a partial sum. Now the all-reduce is *forwards*, and backwards `dX_p` is local.\n\n**This is why they are alternated:** by columns, then by rows. The output of the first one is already divided in the way in which the second one needs it. Two layers, one message forwards, one backwards.\n\n**How I look for mistakes:**\n1. Write the shape next to every line. Most mistakes can be seen there.\n2. P = 1 has to be exactly the old code.\n3. Compare with P = 2 and tiny numbers, separately for Y, dW, dX.\n4. *Twice as large?* Then somebody added what was already the same everywhere. *Half?* Then somebody averaged instead of adding.\n5. Different columns, but the right numbers: the pieces were put together in the wrong order.",
+      "followUps": [
+        "How do you combine this with data parallelism?",
+        "At which point could sending and calculating happen at the same time?",
+        "What changes with a bias?"
+      ],
+      "mistakes": [
+        "An all-reduce for dW as well.",
+        "Averaging instead of adding.",
+        "Not checking it against the version without splitting."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/derive-sharded-matrix-multiplication-and-backpropagation",
+        "https://arxiv.org/abs/1909.08053",
+        "https://aiconceptory.vercel.app/learn/production/mlops/distributed-training"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/derive-sharded-matrix-multiplication-and-backpropagation"
+        }
+      ]
+    },
+    {
+      "id": "eight-cards-three-times",
+      "tier": "often",
+      "question": "With eight cards, your training is only three times as fast as with one. How do you find the cause?",
+      "tests": "Define baseline fair (same per-card batch); decompose step: data wait, compute, comm, wait straggler; synthetic data test; no-sync test; 1->2->4->8 curve; topology; bucket; GPU util misleading; fix order; amdahl.",
+      "answer": "**I take one step apart: waiting for data, calculating, sending, waiting for others. Two cheap experiments separate nearly everything: once with invented data directly on the card, and once without exchanging gradients.**\n\n*Example: a model finds cracks in photos of bridges.*\n\n**0. Is the comparison fair?** Same number of pictures *per card*? If I have divided the old batch of 64 by eight, each card only calculates 8 pictures at a time. Then it is bored. I measure \"pictures per second\", not \"seconds per step\".\n\n**1. Two experiments, ten minutes:**\n\n| Experiment | Speed | Conclusion |\n|---|---|---|\n| As it is | 3.0× | |\n| Invented pictures, already on the card | **6.9×** | Loading the data costs a lot |\n| Real pictures, gradients not exchanged | 3.2× | Sending is hardly to blame |\n\nHere, the case is clear: the processors cannot open the photos quickly enough. One card needed 200 photos a second, and that was just about possible. Eight need 1,600.\n\n**2. If it is the data:** more loading processes, smaller pictures prepared beforehand, large packages instead of 2 million single files, unpack on the card.\n\n**3. If it is the sending:**\n- Are the cards in one computer, or is a slow network in between? I look at 2, 4, 8 and 16 cards. If there is a kink between 8 and 16, it is the network.\n- Add up several batches before exchanging.\n- With FSDP: is each layer borrowed on its own? If the whole model is one block, sending and calculating cannot overlap.\n\n**4. If it is one card:** everybody waits for the average, so the slowest one sets the pace. I write down for each card how long it *calculates*, before the message. If seven need 200 ms and one needs 310, I have it. Reasons: too hot, another program, or this card always gets the largest pictures.\n\nThis is not rare. In a study at ByteDance, 42.5% of the trainings were at least 10% slower because of stragglers, and more often because of *calculating* than because of the network.\n\n**5. A trap when measuring:** the display \"GPU 98% busy\". It only says that *something* was running, and waiting for a message sometimes counts as well. What counts is pictures per second.\n\n**What is realistic?** Within one server, 7 to 7.5 times with 8 cards is good. 8.0 is nearly always a mistake in measuring.\n\n**And the question about money:** 3× speed for 8× the price is a bad deal, unless it is urgent. Until it is repaired, I would use 2 cards.",
+      "followUps": [
+        "Pictures per second are at 7.5×, but the model still needs the same number of hours. Why?",
+        "It is fast at the beginning and slow after an hour. What do you suspect?",
+        "How do you find out whether a faster network would be worth it?"
+      ],
+      "mistakes": [
+        "Buying a faster network straight away.",
+        "Trusting the display of the load.",
+        "Comparing different batch sizes."
+      ],
+      "sources": [
+        "https://heynatively.com/interview-questions/distributed-training",
+        "https://arxiv.org/abs/2505.05713",
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiconceptory.vercel.app/learn/production/mlops/distributed-training"
+      ],
+      "reported": []
+    },
+    {
+      "id": "matrix-on-eight-cards",
+      "tier": "often",
+      "question": "Two large matrices are multiplied on eight cards. Estimate memory, computing time and sending time. What is the bottleneck?",
+      "tests": "n^2 bytes; 2n^3 flops; local mem bw; shard rows: need B all-gather or ring; times; crossover ratio n; roofline; overlap; memory peak; sanity.",
+      "answer": "**Memory grows with n², the work with n³. So for large matrices, calculating dominates, and splitting pays off. For small ones, sending dominates. I estimate all three numbers with round values, and compare them.**\n\n*n = 100,000, 2 bytes per number, eight cards. My round assumptions: a card manages 5 × 10¹⁴ operations a second in practice, and sends 200 GB a second to its neighbours.*\n\n**1. Memory:** one matrix has 10¹⁰ numbers = **20 GB**. A, B and the result C: 60 GB. This would only just fit onto a card with 80 GB.\n\n**2. Work:** `2 × n³` = 2 × 10¹⁵ operations. One card: **4 seconds**. Eight: 0.5 seconds, if nobody waits.\n\n**3. How do I split?** A by rows: each card gets an eighth of A (2.5 GB) and calculates an eighth of C. But for this, it needs *all* of B.\n\n| Way | Memory per card | Sent per card |\n|---|---|---|\n| B complete on each card | 2.5 + 20 + 2.5 = 25 GB | 17.5 GB, all at once |\n| B travels round in a ring | 2.5 + 2.5 + 2.5 (+ 2.5 as a buffer) = 10 GB | 17.5 GB, in 7 portions |\n\n**4. Sending:** 17.5 GB ÷ 200 GB/s ≈ **0.09 seconds**. Compared with 0.5 seconds of calculating. So calculating is the bottleneck. Good, that is what the cards are for.\n\n```python\ndef seconds(n, cards=8, speed=5e14, cable=200e9):\n    return 2 * n**3 / cards / speed, 2 * n**2 * (cards - 1) / cards / cable\nfor n in (5_000, 20_000, 100_000):\n    work, send = seconds(n); print(f\"{n:7,d}: work {work * 1000:7.2f} ms, send {send * 1000:6.2f} ms, together {(work + send) * 1000:7.2f} ms, one card {work * 8 * 1000:7.2f} ms\")\n# 5,000: work    0.06 ms, send   0.22 ms, together    0.28 ms, one card    0.50 ms\n#  20,000: work    4.00 ms, send   3.50 ms, together    7.50 ms, one card   32.00 ms\n# 100,000: work  500.00 ms, send  87.50 ms, together  587.50 ms, one card 4000.00 ms\n```\n\nWith n = 5,000, eight cards together are *not even twice as fast as one*. This is the most important result: **splitting is only worthwhile from a certain size.**\n\n**5. I prefer the ring.** It sends the same amount, but needs less than half the memory. And while the card is calculating with one piece of B, the next one is already arriving. Then sending costs hardly any extra time at all, as long as it is quicker than calculating.\n\n**6. What I left out, and would say:**\n- The first card has to read the numbers from its own memory as well. With large blocks, this does not matter. With narrow, long matrices, it may become the bottleneck.\n- \"5 × 10¹⁴\" is a guess for real operation. The data sheet promises more. I would *measure* it with one matrix.\n- Numbers with 2 bytes lose accuracy when added up. So add up with 4 bytes.\n- If one card is slower, all of them wait in the ring.\n\n**Quick check:** does it fit together? 8 cards: 0.5 + 0.09 = 0.59 instead of 4 seconds. That is 6.8 times as fast. Plausible.",
+      "followUps": [
+        "What changes if the matrices are ten times as wide as they are high?",
+        "The cards are in two servers with a slow cable. How do you split then?",
+        "A does not fit into the memory of all the cards together. What now?"
+      ],
+      "mistakes": [
+        "Not writing down any numbers.",
+        "Forgetting that B is needed completely.",
+        "\"Eight cards, so eight times as fast.\""
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/performance-model-a-sharded-matrix-multiply-flops-memory-network-and-roofline",
+        "https://prachub.com/interview-questions/estimate-vram-and-compare-model-parallelism",
+        "https://prachub.com/interview-questions/design-multi-gpu-matrix-multiplication",
+        "https://aiconceptory.vercel.app/learn/production/mlops/distributed-training"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/performance-model-a-sharded-matrix-multiply-flops-memory-network-and-roofline"
+        },
+        {
+          "company": "Anthropic",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/estimate-vram-and-compare-model-parallelism"
+        },
+        {
+          "company": "Google",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-multi-gpu-matrix-multiplication"
+        }
+      ]
+    },
+    {
+      "id": "find-the-broken-ones",
+      "tier": "often",
+      "question": "Some of your servers are faulty. You only have one test: it runs on a group of at least two servers, and fails if any of them is faulty. Tests running at the same time must not share a server. Find all the faulty ones in few rounds.",
+      "tests": "Clarify: deterministic? at least one good known? rounds vs tests; pass clears all; find a good reference; then test others with reference — only one at a time per reference; use cleared as partners in parallel; pairs first; halving; unidentifiable if ≤1 good; flaky.",
+      "answer": "**If a test passes, everybody in the group is healthy. If it fails, I only know that at least one is faulty. To judge a single one, I need a healthy partner. So: first find healthy ones quickly, and then use every healthy one as a partner, all at the same time.**\n\n**What I ask first:** is the test reliable, or does it sometimes fail by chance? What counts, the number of rounds or of tests? How many faulty ones do we expect? *I assume: reliable, few faulty ones, and rounds count, as one takes 10 minutes.*\n\n**Can it always be solved?** No. If fewer than two are healthy, *every* test fails, and nobody can say which one it is. I mention this straight away.\n\n**The plan:**\n1. **Round 1:** everybody in pairs. Pairs that pass are healthy. With few faulty ones, that is nearly all of them.\n2. **Round 2:** everybody from failed pairs gets a healthy partner. Now the result is clear for each single one.\n\n```python\ndef mixes(s):                                       # like a tournament: in the end, everybody has met everybody\n    s = list(s) + [None] * (len(s) % 2)\n    for _ in range(len(s) - 1):\n        yield [p for p in zip(s[:len(s) // 2], s[::-1]) if None not in p]\n        s = s[:1] + s[-1:] + s[1:-1]\n\ndef find(servers, healthy_group):                   # healthy_group(pair) -> True if nobody in it is faulty\n    good, bad, rounds = [], [], 0\n    for pairs in mixes(servers):                    # until the first pair passes\n        rounds += 1\n        good = [x for p in pairs if healthy_group(p) for x in p]\n        if good: break\n    if not good: return None, rounds                # fewer than two are healthy: cannot be decided\n    open_ = [x for x in servers if x not in good]\n    while open_:                                    # now everybody gets a partner that is certainly healthy\n        rounds += 1; now, open_ = open_[:len(good)], open_[len(good):]\n        for x, partner in zip(now, list(good)): (good if healthy_group((x, partner)) else bad).append(x)\n    return sorted(bad), rounds\n\ndef lab(faulty): return lambda group: not set(group) & set(faulty)\nprint(find(range(1000), lab({17, 400, 401, 999})))\nprint(find(range(8), lab({0, 2, 4, 6})))\nprint(find(range(6), lab({0, 1, 2, 3, 4})))\n# ([17, 400, 401, 999], 2)\n# ([0, 2, 4, 6], 5)\n# (None, 5)\n```\n\n**With 1,000 servers and 4 faulty ones: two rounds.** 500 tests, and then 8.\n\n**The second case is nasty:** every second one is faulty, so *no* pair passes in round 1. That is why I mix differently in each round, as in a tournament. As soon as two healthy ones meet, I have my first partners.\n\n**Could I use fewer tests?** Yes: large groups first, and halve the ones that fail. With 4 faulty ones among 1,000, about 4 × 10 = 40 tests instead of 500. But this takes around 10 rounds. As the tests run at the same time anyway, I prefer 2 rounds. *If each test cost money, I would do it the other way round.*\n\n**In reality,** I would add:\n- Every \"faulty\" is tested a second time with a *different* partner. Some faults only appear when hot.\n- Sometimes it is not the server but the *cable between two*. Then both pass with other partners. I would record pairs and not only servers.\n- Those that fail come out of operation. They only return after a repair and a longer test.",
+      "followUps": [
+        "The test wrongly fails in 5% of the cases. What do you change?",
+        "How many rounds do you need at least?",
+        "A server is only slow, and not faulty. Would you find it?"
+      ],
+      "mistakes": [
+        "Testing one after the other.",
+        "Not mentioning that it cannot always be decided.",
+        "Concluding from a failed pair that both are faulty."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/find-all-faulty-gpu-nodes-with-parallel-group-tests-that-cannot-share-nodes",
+        "https://arxiv.org/abs/2503.11901",
+        "https://aiconceptory.vercel.app/learn/production/mlops/distributed-training"
+      ],
+      "reported": [
+        {
+          "company": "xAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/find-all-faulty-gpu-nodes-with-parallel-group-tests-that-cannot-share-nodes"
+        }
+      ]
+    },
+    {
+      "id": "silence",
+      "tier": "often",
+      "question": "Your training on 64 cards has stopped moving. No error, all processes are running, the cards show 100% load. What do you do?",
+      "tests": "Hang; collective mismatch; one rank behind; stack dumps all ranks, flight recorder; first differing; causes: uneven batches, exception swallowed, rank-only code (eval/ckpt/log), network/hardware, data loader; timeout; save evidence; restart; prevention.",
+      "answer": "**This is typical for a message in which not everybody takes part. 63 are waiting for one. \"100% load\" is misleading, as waiting also counts as work. So I am not looking for an error message, but for the one that is somewhere else.**\n\n*Example: a model that summarises court decisions, 8 servers.*\n\n**1. Preserve evidence before restarting (5 minutes).** Restarting is tempting, but then everything is gone. From each process, I fetch: where in the code is it right now? For this, there are tools which look into a running program from outside (such as `py-spy`), and PyTorch can keep a list of the last messages of each process.\n\n**2. Compare:**\n\n| What I see | What it means |\n|---|---|\n| 63 in all-reduce no. 88,120, one in \"loading data\" | Its data do not arrive. Storage or a broken file |\n| 63 in all-reduce, one in \"saving\" | A piece of code that only *one* runs |\n| All in all-reduce, but one at no. 88,**119** | It did not get a message. Network or card |\n| 32 in one message, 32 in another | Different paths in the code |\n| One is missing completely | It crashed, and nobody noticed |\n\n**3. The most frequent causes in the code,** all with the same pattern, *not everybody does the same*:\n- `if rank == 0: check_the_model()`. While card 0 checks, the others are waiting. And if a message is sent during the check, forever.\n- At the end of the data, one has 412 batches and the others have 411.\n- `try: … except: continue`. One card skips a broken example, *and with it the exchange*.\n- \"If the loss is infinite, skip the step.\" This has to be decided by all of them *together*.\n\n**4. If the code is innocent:** is it always the same server? Then take it out, and test it on its own.\n\n**5. Continue:** from the last checkpoint. The damage is the time since then, plus the time in which nobody noticed. The second is usually larger. If it stops at 2 at night and somebody looks at 9, seven hours × 64 cards are gone.\n\n**So the most important repair is a watchman:**\n- Time limit for each message, for example 10 minutes. Then everybody stops *with* an error, and the evidence is saved automatically.\n- Outside, somebody watches the number of the step. If it does not change for 10 minutes: stop, start again.\n- After three stops at the *same* step: do not start again, but call a person. Then it is the data or the code.\n\n**And the watchman itself?** It may fail too. \"No report\" must not count as \"everything is fine\". I would like to know that it is looking.\n\n**How do I prevent it next time?** A small test with 2 processes, in which one gets fewer data. This takes a minute and finds most of these mistakes before they cost 64 cards.",
+      "followUps": [
+        "It only hangs about once a day, each time somewhere else. How do you go about it?",
+        "Why does the display show 100% load?",
+        "Time limit of 10 minutes: what could go wrong with it?"
+      ],
+      "mistakes": [
+        "Restarting straight away, without evidence.",
+        "Waiting, \"perhaps it will continue\".",
+        "Only looking at the log of card 0."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://arxiv.org/abs/2612.27823",
+        "https://arxiv.org/abs/2407.21783",
+        "https://arxiv.org/abs/2505.05713",
+        "https://aiconceptory.vercel.app/learn/production/mlops/distributed-training"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "eight-to-thousands",
+      "tier": "senior",
+      "question": "What breaks when you go from 8 cards to thousands? And how do you make sure that they still spend most of their time on useful work?",
+      "tests": "MTTF ∝1/N; goodput def; numbers; detection+restart+lost work; async tiered ckpt; spares; stragglers; topology/DP batch limits; silent corruption; data; automation; what-if table; Llama numbers.",
+      "answer": "**Three things that are rare with 8 cards become everyday life: something breaks, somebody is slow, and somebody calculates wrongly without saying so. I measure the share of useful time, and fight for minutes: noticing quickly, losing little, starting again quickly.**\n\n**1. Why everything breaks.** The time until the next failure shrinks with the number. Meta measured it in its clusters: 8 cards about 48 days, 1,024 cards 7.9 hours, and for 16,000 about 1.8 hours was projected.\n\nWith Llama 3, it was a failure about every 3 hours. Still, over 90% useful time. *How is that possible?*\n\n**2. Do the sums. What does one failure cost?**\n\n```python\ndef useful(gap, notice, restart, every, save):          # all in minutes; save: how long the cards have to wait for it\n    lost = notice + restart + every / 2\n    return (gap - lost) / gap * every / (every + save)\nprint(f\"by hand:             {useful(180, 60, 40, 60, 5):.0%}\")\nprint(f\"notice it in 2 min:  {useful(180, 2, 40, 60, 5):.0%}\")\nprint(f\"start again in 8:    {useful(180, 2, 8, 60, 5):.0%}\")\nprint(f\"save in background:  {useful(180, 2, 8, 10, .1):.0%}\")\n# by hand:             26%\n# notice it in 2 min:  55%\n# start again in 8:    72%\n# save in background:  91%\n```\n\n*(Invented, but realistic numbers.)* The order is interesting. The largest gain is not in better saving, but in somebody **noticing at once**.\n\n**3. Measures for this:**\n\n| Lost through | What I do |\n|---|---|\n| Nobody notices | Time limit for messages, watchman on the outside |\n| Looking for the culprit | Automatically: whoever was behind is taken out |\n| Waiting for a replacement | 2 to 5% spare servers, already switched on |\n| Slow start | Keep the program and data ready on the servers |\n| Lost work | Save often: first in the memory of a *neighbour*, and only now and then far away |\n\n**4. The slow ones.** One card at 80% speed slows down 16,000. So I measure the calculating time per card, and take out those that are regularly slow. This is unpopular, as they are \"not broken\".\n\n**5. The liars.** A card calculates wrongly, without an error. The loss jumps, or, worse, only gets a little worse. Therefore: from time to time, everybody calculates the same small task, and the results are compared. And the copies of the weights have to have the same fingerprint.\n\n**6. The method breaks as well:**\n- More data parallelism = a larger batch. At some point, this no longer brings anything. Then the additional cards have to go into tensor or pipeline.\n- Messages across the whole hall. So arrange it in such a way that those who talk a lot are neighbours.\n- Loading the data: 2,000 servers start at the same time and ask the same storage.\n\n**7. What I look at every day:** one number, *useful time*, and below it a list of what the rest went on. Not \"load of the cards\". It is also at 100% if everybody is waiting.\n\n**Where would I start?** With 500 cards tomorrow: watchman and automatic restart, before the first large run. Then the interval for saving. Then spare servers. The cleverer things only when the list shows that they are worth it.\n\nAnd I would test the failures: once a week, switch off a server on purpose. With Llama 3, people only had to step in three times in 54 days. This comes from practice, not from luck.",
+      "followUps": [
+        "A card calculates wrongly in one out of a million cases. How do you find it?",
+        "When is it better to continue with fewer cards than to wait for a replacement?",
+        "Your useful time is 92%. How do you justify working on it further?"
+      ],
+      "mistakes": [
+        "Only talking about checkpoints.",
+        "\"Good hardware doesn't break.\"",
+        "Load of the cards as the measure of success."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://arxiv.org/abs/2407.21783",
+        "https://arxiv.org/abs/2410.21680",
+        "https://arxiv.org/abs/2505.05713",
+        "https://arxiv.org/abs/2412.12636",
+        "https://aiconceptory.vercel.app/learn/production/mlops/distributed-training"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        },
+        {
+          "company": "xAI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    },
+    {
+      "id": "two-thousand-cards",
+      "tier": "senior",
+      "question": "Plan the training of a model with 200 billion weights on 2,000 cards. How do you divide it up, and what do you do before you press start?",
+      "tests": "Memory calc; state 3.2TB; layout TP8 x PP x DP; check memory per card & activation; batch; time estimate flops 6ND; comm; ckpt size/time; failures; staged ramp; success criteria; platform vs run; cost; unknowns.",
+      "answer": "**First I calculate whether it fits and how long it takes. Then I choose the simplest split that works: tensor in the server, pipeline over a few servers, data over the rest. And I do not press start until a small run has gone through all the failures that I expect.**\n\n*My assumptions: cards with 80 GB, 8 per server, 250 servers. 10¹³ words (tokens) of training text.*\n\n**1. Memory.** 200 billion × 16 bytes = 3,200 GB for weights, gradients and optimiser. 2,000 cards × 80 GB = 160,000. So there is room fifty times over. *The memory is not the problem.* That is an important finding: I can choose the split according to **speed**.\n\n**2. Time.** Rule of thumb: 6 operations per weight and token.\n\n```python\nwork = 6 * 200e9 * 1e13                              # operations\nfor share in (0.25, 0.40):                           # how much of the data sheet is reached in practice\n    days = work / (2000 * 1e15 * share) / 86400      # 1e15 per second and card on the data sheet, rounded\n    print(f\"{share:.0%} of the data sheet: {days:.0f} days, with 90% useful time {days / .9:.0f}\")\n# 25% of the data sheet: 278 days, with 90% useful time 309\n# 40% of the data sheet: 174 days, with 90% useful time 193\n```\n\nSo six to ten months, and nobody can say it more precisely at this point. **I would take this number to whoever is paying, before anything else.** Perhaps 100 billion weights are enough, or a model with experts in which only a part calculates each time.\n\n**3. The split:**\n\n| Level | Number | Why |\n|---|---|---|\n| Tensor | 8 (one server) | Fast cable, so the many messages do not matter |\n| Pipeline | 5 (five neighbouring servers) | Small messages, over the network |\n| Data (with FSDP) | 50 packages | 8 × 5 × 50 = 2,000 |\n\nCheck: a package of 40 cards holds one copy. 3,200 ÷ 40 = 80 GB per card. **That does not fit!** So FSDP on top: the optimiser and the weights are also split over the 50 packages. Then it is a few GB, plus the layers that are borrowed at the moment, plus intermediate results.\n\nI like showing this step. A split can look good and still fail because of the memory.\n\n**Alternative without pipeline:** tensor 8, data 250. Simpler, and nobody waits. But then the batch has to be five times as large. I would *measure* both on 80 cards, for one day.\n\n**4. Failures.** With 2,000 cards, I expect one about every 4 hours (measured by Meta: 1,024 cards every 7.9). 3.2 TB of state, 2,000 cards write at the same time: with 100 GB per second to the storage, 32 seconds. In the background, so every 15 minutes is no problem. Plus 8 spare servers.\n\n**5. Before pressing start,** in this order:\n1. **1 server, 1 billion weights:** does it learn? Is the result the same as with a well-known program?\n2. **5 servers, the real layers but fewer of them:** the split, the memory, the speed.\n3. **50 servers, two days:** pull plugs on purpose. Does it start again by itself?\n4. **Small models of three sizes:** do they follow a line? This lets me predict the loss of the large one. If it later deviates, I notice it on day 2 and not on day 100.\n5. **All of them, one day.** Then a decision with all the numbers on the table.\n\n**6. When do I stop?** Written down beforehand: the loss is above the prediction for three days, or useful time under 80% for a week. Without this, nobody has the courage later on to stop something that has already cost millions.\n\n**7. What I do not know,** and would ask: how quick is the network between the servers? Are the 2,000 really available for that long? Does somebody else share the storage? Each of these answers can change the plan.",
+      "followUps": [
+        "After 20 days, you get 1,000 more cards. How do you add them?",
+        "The loss suddenly jumps on day 40. What do you do?",
+        "How does the plan change for a model with experts?"
+      ],
+      "mistakes": [
+        "Starting with the split instead of with the sums.",
+        "Forgetting the failures.",
+        "Going straight to 2,000 cards."
+      ],
+      "sources": [
+        "https://www.aiofferly.com/career-guide/openai-ml-interview-questions",
+        "https://crackmlinterview.com/company/openai",
+        "https://arxiv.org/abs/2407.21783",
+        "https://arxiv.org/abs/2104.04473",
+        "https://arxiv.org/abs/2410.21680",
+        "https://arxiv.org/abs/1910.02054",
+        "https://aiconceptory.vercel.app/learn/production/mlops/distributed-training"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://www.aiofferly.com/career-guide/openai-ml-interview-questions"
+        }
+      ]
+    },
+    {
+      "id": "share-the-cards",
+      "tier": "senior",
+      "question": "Several teams share a limited number of graphics cards of different kinds. Design a platform for training jobs that is fair and still uses the cards well.",
+      "tests": "Contract: resources, all-or-nothing gang, checkpoints; quota+borrow; preempt newest/borrowed w/ notice; starvation aging; fragmentation/bin pack; topology; backfill w/ reservation; failures retry budget; types; metrics; API; incentives.",
+      "answer": "**Every team gets a guaranteed share. What it does not use, others may borrow, but they have to give it back. For this to work, every job has to be interruptible. And a job with 32 cards gets either all of them at once or none: 31 are worth nothing.**\n\n*Example: a university hospital. 4 teams, 128 new cards (16 servers of 8) and 64 old ones.*\n\n**1. What does a job tell us?**\n```yaml\nteam: heart\ncards: 32            # all or none\nkind: [new]          # or: [new, old], if it does not matter\ntogether: true       # in as few servers as possible\nlongest: 20h\ncan_be_interrupted: true   # then there has to be a checkpoint at least every 30 minutes\n```\n\n`longest` is important: I need it for planning. Whoever exceeds it is stopped. Whoever always states ten times too much waits longer.\n\n**2. Fair means:** a guaranteed share, *not* \"whoever comes first\". Each team has 32 of the new cards. If \"heart\" is asleep, \"lung\" may have 64. If \"heart\" wakes up, the borrowed ones are taken back, the youngest job first, with 5 minutes of warning.\n\n**3. Who is next?** In this order:\n1. Teams below their guaranteed share.\n2. After that, whoever has used the least in the last two weeks.\n3. Waiting time raises the priority. Otherwise, the large job never gets its turn, as there is always a small one that fits in quickly.\n\n**4. The large job.** 64 cards are wanted, 40 are free. If I keep them free, they stand idle for hours. If I give them away, the large one waits forever. Solution: I *reserve* a starting time (from the `longest` of those running: 16:00). Until then, only jobs that are finished by 16:00 may slip in.\n\n**5. Gaps.** 16 servers with one free card each are 16 cards on which no job for 8 fits. So: small jobs go together into servers that are already in use. Keep empty servers empty. For trying things out, there are two fixed servers of the old kind.\n\n**6. If something breaks:**\n- Server dead → the job goes back to the *front* of the queue, and continues from its checkpoint.\n- The same job crashes three times in the first minutes → it is stopped, message to the team. It is probably the code.\n- A server on which *different* jobs crash → take out the server.\n\n**7. The structure:** interface → queue (database, so that nothing is lost in a restart) → planner, decides every 30 seconds → an agent on every server, starts and reports. There is only *one* planner that decides. A second one stands ready. Everything that happens goes into a list: who got what, and *why*. This saves many arguments.\n\n**8. What I measure:**\n\n| | Target |\n|---|---|\n| Waiting time, per team and size | Small ones under 10 minutes, large ones under a day |\n| Cards given out | Over 85% |\n| *Given out, but doing nothing* | Under 10%. This is often the largest hole |\n| Got the guaranteed share within 15 minutes | 99% |\n\nAbout the third row: somebody keeps 8 cards for a notebook over the weekend. After 60 minutes without work, there is a message, and after 120, they are gone.\n\n**9. Do I build this myself?** Hardly. Slurm or Kubernetes with an add-on for queues can do most of this. I would invest my time in the *rules* and in the checkpoints. Without working checkpoints, nobody can be interrupted, and then there is no borrowing, and no fairness either.\n\n**To start with:** fixed shares, all or none, a queue per team. For two weeks, I only watch. Borrowing comes next, reserving after that. And the rules are decided by the four teams, not by me.",
+      "followUps": [
+        "One team submits 500 small jobs to jump the queue. What do you do?",
+        "A professor calls: their job is urgent. Is there a button for this?",
+        "A job cannot be interrupted. May it still borrow?"
+      ],
+      "mistakes": [
+        "First come, first served.",
+        "Starting a job with 31 of 32 cards.",
+        "Only measuring how many cards are given out."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-fair-gpu-training-job-platform",
+        "https://arxiv.org/abs/2410.21680",
+        "https://aiconceptory.vercel.app/learn/production/mlops/distributed-training"
+      ],
+      "reported": [
+        {
+          "company": "Fluidstack",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-fair-gpu-training-job-platform"
+        }
+      ]
+    }
+  ]
+}
