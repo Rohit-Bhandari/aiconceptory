@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { qaSchema } from '@/lib/qa-schema';
 import { curriculum } from '@/scripts/curriculum';
@@ -26,6 +26,9 @@ describe('interview question files', () => {
     }
     for (const q of data.questions) {
       expect(q.sources.length, `${q.id} cites a source`).toBeGreaterThan(0);
+      for (const [, page] of JSON.stringify(q).matchAll(/aiconceptory\.vercel\.app\/learn\/([a-z0-9/-]+)/g)) {
+        expect(existsSync(path.join(__dirname, '..', 'content/learn', `${page}.mdx`)), `${q.id} links to ${page}`).toBe(true);
+      }
       expect(q.followUps.length, `${q.id} has follow-ups`).toBeGreaterThanOrEqual(2);
       // The answer format shows these as raw characters.
       expect(q.question, `${q.id} has no asterisks in the title`).not.toContain('*');
