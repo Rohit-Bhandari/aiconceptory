@@ -130,6 +130,8 @@ import { FillTheTray } from '@/components/lesson/FillTheTray';
 import { SmallShare } from '@/components/lesson/SmallShare';
 import { WhichAlarm } from '@/components/lesson/WhichAlarm';
 import { OwnSuccess } from '@/components/lesson/OwnSuccess';
+import { TamperLog } from '@/components/lesson/TamperLog';
+import { ServingBill } from '@/components/lesson/ServingBill';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -293,6 +295,8 @@ export function getMDXComponents(components?: MDXComponents) {
     SmallShare,
     WhichAlarm,
     OwnSuccess,
+    TamperLog,
+    ServingBill,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,

@@ -330,8 +330,8 @@ export const curriculum: Tab[] = [
         ['safe-deployment', 'Safe deployment', 'h', 'Roll out a model safely with shadow, canary and rollback.', ['Shadow mode', 'Canary and blue-green', 'A/B rollouts', 'Rollback plans'], 25],
         ['monitoring-drift', 'Monitoring and drift', 'ha', 'Monitor a live model for drift and decay.', ['Data, concept and prediction drift', 'Delayed labels', 'Alerting and SLOs', 'What to do when drift hits'], 25],
         ['continuous-training', 'Continuous training', '', 'Set up retraining triggers and champion-challenger models.', ['Retraining triggers', 'Feedback loops', 'Champion-challenger', 'Avoiding silent degradation'], 25],
-        ['governance', 'Governance', '', 'Keep an audit trail with a registry, lineage and model cards.', ['Model registry', 'Lineage and audit trails', 'Model cards', 'Regulated settings']],
-        ['cloud-ml-platforms', 'Cloud ML platforms', '', 'Know what SageMaker, Vertex AI and Azure ML offer.', ['Core services of each', 'Common building blocks', 'Lock-in considerations', 'When to use a platform']],
+        ['governance', 'Governance', '', 'Keep an audit trail with a registry, lineage and model cards.', ['Model registry', 'Lineage and audit trails', 'Model cards', 'Regulated settings'], 25],
+        ['cloud-ml-platforms', 'Cloud ML platforms', '', 'Know what SageMaker, Vertex AI and Azure ML offer.', ['Core services of each', 'Common building blocks', 'Lock-in considerations', 'When to use a platform'], 25],
         ['notebook-to-production-lab', 'Lab: notebook to production', 'la', 'Take a trained model to a tested, Dockerised and monitored service with CI.', ['Refactor notebook into code', 'Tests and Docker image', 'CI pipeline', 'Monitoring']],
       ]),
       mod(22, 'llmops', 'LLMOps', true, 'advanced', [

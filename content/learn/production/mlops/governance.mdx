@@ -3,10 +3,204 @@ title: "Governance"
 description: "Keep an audit trail with a registry, lineage and model cards."
 id: "21-governance"
 number: "21.12"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 10
+minutes: 25
 difficulty: intermediate
 topics: ["Model registry","Lineage and audit trails","Model cards","Regulated settings"]
 ---
+
+In November 2019, a programmer was furious on Twitter. The new Apple Card had given him a credit limit 20 times as high as his wife's, although they filed their taxes together. Customer service could not explain why. Many people joined in, even one of the founders of Apple: the same had happened to him and his wife. Shortly afterwards, the financial regulator of New York was investigating.
+
+What would have happened to your model on that day?
+
+The regulator looked at the applications of nearly **400,000** people. And for the people who had complained to it, it asked about every single case: *why did they get this decision?* The bank, Goldman Sachs, could name the reasons **in each case**. In March 2021, the result came: no unlawful discrimination found. The report did criticise the bank, but for something else: it could explain its decisions to the *regulator*, but had not explained them to its *customers*.
+
+Perhaps the model was good. But that is not what saved the bank. What saved it was that it could **prove** what the model had done, long after the decision.
+
+This is what **governance** is about. The word sounds like meetings. In practice, it means: for every decision, somebody can say which model made it, what that model learned from, who allowed it, and why. By the end of this lesson you will be able to:
+
+- fill a model registry so that it is of use in an emergency,
+- build a log that nobody can secretly change,
+- have a model card written that does not go out of date,
+- explain what is required in the EU and at American banks, and what follows for you.
+
+*The credit co-operative in the examples is invented. Laws, studies and versions are as of December 2026. This lesson is not legal advice.*
+
+## Model registry
+
+Harbour is a small credit co-operative. It lends up to 5,000 euros, and a model suggests yes or no. In October, a letter arrives: "You turned me down in March. Why?"
+
+In March, version 7 was running. Now it is version 9. Where is version 7? "On Leila's old laptop, I think."
+
+A **model registry** is the list of all the models that somebody has seriously considered using. You already know the basic idea from [reproducibility](/learn/production/mlops/reproducibility-tracking): versions 1, 2, 3, and a movable label such as `champion` that points to one of them. Here, it is about what has to be written next to each version, so that the letter can be answered:
+
+| Field | Harbour, version 7 | Without it |
+|---|---|---|
+| **The model itself,** unchangeable | File and its fingerprint | "On Leila's laptop" |
+| **Where from** | Run 412, code `a3f9`, data of 3 January | Nobody can repeat it |
+| **How good** | Test report, also by group | "It was good, I think" |
+| **What for** | Loans up to 5,000 euros, private customers | Somebody uses it for companies |
+| **Who allowed it** | Tomasz, 14 January, with conditions | Nobody was responsible |
+| **What belongs to it** | Limit 50 points, program version 2.3 | Right model, wrong decision |
+| **From when to when** | 20 January to 2 June | Which one was running in March? |
+
+The last but one line is forgotten the most often. A model gives 48 points. Whether this means "no" is decided by the *limit*, and it is often in a completely different file. So keep versions of **the whole bundle**: model, limit, inputs, program.
+
+### The label is not an answer
+
+The label is practical: the program loads `champion`, and to change the model you only move the label. But then the log must not say "champion". Why not?
+
+<VideoEmbed id="rkA8T8Qfna0" title="Why 'the production model' is not enough" credit="Learn with Q" start={175} end={236} />
+
+So: **load by label, record by number.**
+
+By the way, older guides for the well-known tool MLflow speak of "stages" such as *Staging* and *Production*. They have been considered out of date since version 2.9. Today you use labels (aliases) and tags.
+
+### Registered is not allowed
+
+Anybody on the team may *register* a version. But moving the label to `champion` is a decision, and somebody else should make it. A field called "approved: yes" that everybody can edit is not an approval. What counts is: who, when, on the basis of which report, and with which conditions.
+
+## Lineage and audit trails
+
+There are two different questions, and you need a different record for each one:
+
+| | Lineage | Audit trail |
+|---|---|---|
+| Question | *What was it made from?* | *What happened, and who did it?* |
+| Example | Version 7 ← table of 3 January ← file from the credit agency | "14 January, 10:12, Tomasz has allowed version 7" |
+| Looks like | A family tree | A diary |
+
+**Lineage** answers in both directions. Backwards: "This decision looks strange. Where does the income come from?" And forwards, which is even more valuable: "The credit agency has sent us wrong incomes for February. *Which models have learned from them, and which customers did they decide about?*" Without lineage, the answer is "perhaps all of them". How to record it for data is in the [lesson on data quality](/learn/production/mlops/data-quality). For models, you add two arrows: data → version, and version → decision.
+
+The **audit trail** is best explained by a comparison:
+
+<VideoEmbed id="tiDTHaytcRQ" title="A flight recorder for models" credit="Lab ICT Heron" start={147} end={197} />
+
+What belongs in each line? Enough to answer the letter from October:
+
+```python
+import json
+def line(when, case, model, limit, inputs, score):
+    return json.dumps({"when": when, "case": case,            # an internal number, no name
+        "model": model, "limit": limit,                       # the exact version, not "champion"
+        "inputs": inputs,                                     # what the model really saw
+        "score": score, "decision": "yes" if score >= limit else "no"})
+
+print(line("2026-03-09T09:15", 812, "loan:7", 50, {"income": 1900, "open_loans": 3}, 38))
+# {"when": "2026-03-09T09:15", "case": 812, "model": "loan:7", "limit": 50, "inputs": {"income": 1900, "open_loans": 3}, "score": 38, "decision": "no"}
+```
+
+**The inputs are the important part.** Today, the customer may have an income of 2,400. If you only look it up in October, you are explaining a decision that was never made.
+
+### Can somebody change it?
+
+Imagine a colleague who made a mistake in line 2. They have access to the database. One small correction, nobody notices…
+
+For this, there is a simple trick: each line gets a **fingerprint** (hash), a number that is calculated from the line *and from the fingerprint of the line before*. If you change one line, it no longer fits. This is called a **hash chain**. Try to cheat:
+
+<TamperLog />
+
+The third and fourth tricks surprise many people, even experts. **A chain from which the end is missing is a perfectly good chain, only shorter.** In November 2026, a researcher measured this. A log for AI agents was set up so that it saved "in a moment" instead of at once. Then the server crashed. Decisions that had already been answered were missing in five out of five attempts, and every check said: all in order.
+
+Two rules follow from this:
+
+1. **Hand the last fingerprint and the number of lines to somebody else:** another department, another cloud account, a storage that does not allow anything to be deleted (this is called *WORM*, write once, read many).
+2. **First write, then answer.** If the line cannot be saved, there is no decision. With loans, this is right. With film suggestions, it would be nonsense.
+
+### And data protection?
+
+"Keep everything for ever" is not a solution either. The log contains incomes. So: an internal number instead of the name, the names in a separate table, few people with access, and a date after which it is deleted. And the *access* to the log is logged as well.
+
+## Model cards
+
+You know the model card from [responsible AI](/learn/production/llm-evaluation-responsible-ai/responsible-ai): one page saying what the model is for, how good it is, and for whom it is worse. A quick reminder with an example:
+
+<VideoEmbed id="XqjGjWuy3Wo" title="The heart of a model card" credit="Majid Memari" start={11} end={71} />
+
+Here, it is about another question: *how do you make sure that it exists, and that it is right?* Because this is where it usually fails. On Hugging Face, the largest collection of models, only 40% had any description at all in a study from 2023. Another one read 32,000 cards. The part about training was filled in most often. The least often filled in were environmental impact, **limitations** and **test results**: precisely what you would need.
+
+People do not like writing cards, and like updating them even less. So let the machine do what it can:
+
+| Part | Who writes it? |
+|---|---|
+| Version, date, data, code, numbers by group | **The program,** from the registry. Never typed by hand |
+| What for, what *not* for, known weaknesses | **A person.** Three sentences are enough |
+| Who allowed it, until when | **The approval step** |
+
+And tie it to the release: without a complete card, the label does not move.
+
+```python
+NEEDED = ["for_what", "not_for", "weak_spots", "owner", "review_by"]
+def may_go_live(card, today):
+    missing = [f for f in NEEDED if not card.get(f)]
+    if missing: return "NO, missing: " + ", ".join(missing)
+    if card["review_by"] < today: return "NO, review was due on " + card["review_by"]
+    return "YES"
+
+card = {"for_what": "loans up to 5,000 euros", "not_for": "companies", "owner": "Leila", "review_by": "2027-01-14"}
+print(may_go_live(card, "2026-06-02"))                                                      # NO, missing: weak_spots
+print(may_go_live(card | {"weak_spots": "self-employed: 9 points worse"}, "2026-06-02"))    # YES
+print(may_go_live(card | {"weak_spots": "self-employed: 9 points worse"}, "2027-02-01"))    # NO, review was due on 2027-01-14
+```
+
+"Weak spots: none" passes this check, of course. A program sees whether something is written there. Whether it is *true* is seen only by a person, and best by one who did not build the model.
+
+## Regulated settings
+
+In some fields, all this is not a nice habit but a duty. Three examples:
+
+| Where | What is required |
+|---|---|
+| **EU, high risk** (loans, jobs, school…) | From 2 December 2027: risk analysis, logs that are written automatically and kept for **at least 6 months**, documents for **10 years**, human oversight |
+| **US banks:** guidance *SR 26-2* | Since April 2026, replaces the famous *SR 11-7* from 2011. Expects a list of all models, independent checks, monitoring |
+| **US lenders** | Whoever refuses credit must name the **specific reasons** |
+
+If you read articles about banks, you will still find SR 11-7 everywhere. The new text is shorter and looser. It says expressly that it is not an enforceable standard, is aimed at banks with over 30 billion dollars in assets, and leaves out generative AI. But its three ideas are useful for everybody, even without a bank:
+
+**1. Not all models are equally important.** How much depends on the result, and what is it used for? A model for loans needs a thorough check. A model that sorts internal e-mails needs a line in the list. Whoever treats all of them equally strictly does everything badly.
+
+**2. Effective challenge.** Somebody checks who understands enough, is independent enough, and has *enough influence to stop it*. All three. A trainee who may write a comment is not a check.
+
+**3. A complete list.** Including the bought ones! "It's from a supplier" does not free you from anything. You then have to test from outside: with your own cases, by group, over time.
+
+### Is that a new model?
+
+The most frequent dispute: "I've only trained it again with fresh data. The code hasn't changed!" But the *decisions* have. So agree **beforehand** what goes through by itself:
+
+| Change | What happens |
+|---|---|
+| Same recipe, fresh data, all checks passed | Automatic, with a line in the log |
+| New input, new limit, other kind of model | Independent check first |
+| New use ("also for companies") | Like a completely new model |
+
+This is the answer to the fear that governance makes everything slow. Whoever has clear rules for the small things has time for the big ones.
+
+**What became of the letter?** Harbour could not answer it in October. Version 7 was gone, and the limit from March was not written down anywhere. The co-operative apologised, and decided about the application again by hand. Since then, each decision has written its line before the customer sees the answer. In February, the next letter came. Leila looked up the number, and after four minutes she had it: version 9, 47 points, three open loans, one of which had been paid off long ago. The credit agency had made a mistake. *That* is what the log was good for: not to be proved right, but to find out that the customer was.
+
+## Notebook
+
+In the notebook, you build a small registry with a log. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- see why a label in the log is not enough,
+- find out which customers were hit by a wrong file,
+- forge a log, once badly and once well,
+- have a card written automatically and block a release.
+
+<OpenInColab notebook="notebooks/mlops/governance.ipynb" />
+
+### Common mistakes
+
+- **Writing "champion" in the log** instead of the version.
+- **Keeping the model, but not the limit** and the program around it.
+- **Looking up the inputs later** instead of recording them.
+- **Believing that a hash chain proves that nothing is missing.**
+- **An approval by the person who built the model.**
+- **A card without weaknesses,** or from two years ago.
+- **Forgetting bought models.**
+- **Treating every model equally strictly.**
+
+## Interview questions
+
+<InterviewQA lesson="21-governance" />
