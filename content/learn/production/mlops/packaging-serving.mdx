@@ -3,10 +3,215 @@ title: "Packaging and serving"
 description: "Package a model and serve it in batch, online or streaming mode."
 id: "21-packaging-serving"
 number: "21.8"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 25
 difficulty: intermediate
 topics: ["ONNX and TorchScript","Docker and Kubernetes basics","Triton, BentoML, Ray Serve","Autoscaling"]
 ---
+
+In 2026, researchers measured how long a model needs to judge a short text: friendly or not? With the convenient library that it had been built with, one answer took **2,177 milliseconds**. More than two seconds.
+
+Then they packed the *same* model differently. Same weights, same graphics card. Now it took **1.95 milliseconds**. Over a thousand times faster, and the quality in their test was the same.
+
+Most of the gain came from throwing out the convenient library. The rest came from a leaner format and smaller numbers. Nobody had trained anything.
+
+That is what this lesson is about. A finished model is a file. How does it become a service that thousands of people can use at the same time, without waiting?
+
+Interviewers love this part, because many people only know the notebook. Uber has you write the code that collects requests. Apple asks what you do when a container does not start. Waymo wants to know how you serve 100 million people. By the end of this lesson you will be able to:
+
+- pack a model so that it runs without your training code,
+- explain what Docker and Kubernetes do, in plain words,
+- collect requests cleverly, and know what this costs,
+- say when a service should grow, and why that is often too late.
+
+*The app that recognises plants is invented. Versions and studies are as of December 2026.*
+
+An app names a plant from a photo. The model is finished, in Yara's notebook. Before anything is packed, there is one question: **does anybody have to wait for the answer?**
+
+| | When does it calculate? | Example |
+|---|---|---|
+| **Batch** | At night, for everything at once | "Plants of the week" for each user |
+| **Online** | When somebody asks | Photo in, name out |
+| **Streaming** | Whenever something new arrives | A sensor in a greenhouse reports every 10 seconds |
+
+If batch is enough, take batch. It is cheaper, simpler, and nobody gets up at night because of it. Yara's app needs an answer at once, so *online*.
+
+## ONNX and TorchScript
+
+Yara's model is a PyTorch file. To open it, you need PyTorch, in the right version, and *her Python code* that describes how the layers are connected. The service would have to take all of this along.
+
+**ONNX** is a common file format for models. The file contains the weights *and* the whole calculation. A small program, the ONNX Runtime, can run it: without PyTorch, without her code, even from Java or on a phone.
+
+```python
+import torch, onnxruntime as ort
+
+model.eval()                                   # first of all: switch off training mode!
+torch.onnx.export(model, (photos,), "leaf.onnx",
+                  input_names=["photos"],
+                  dynamic_shapes=({0: "how_many"},))      # any number of photos at once
+
+leaf = ort.InferenceSession("leaf.onnx")       # from here on, no PyTorch is needed
+names = leaf.run(None, {"photos": new_photos})[0]
+```
+
+Two lines are easily forgotten. Without `eval()`, the model is still in training mode, and gives different answers each time. Without `dynamic_shapes`, it can only do exactly as many photos as in the example.
+
+And after that: *compare*. Send 1,000 real photos through both. Are the *decisions* the same? The [lesson on testing](/learn/production/mlops/testing-ml-systems) shows what happens if you skip this.
+
+**TorchScript** was PyTorch's own way of doing the same thing. You will still find it in many projects, and in many interview questions. But it is officially *deprecated*: do not start anything new with it. Its successor is called `torch.export`, and the code above already uses it inside.
+
+A word about `pickle`, the usual way of saving in Python: such a file can contain *any program at all*, and it runs when you open it. Never load one from strangers. An ONNX file only contains a calculation.
+
+## Docker and Kubernetes basics
+
+"It runs on my computer." With Yara, it does. On the server, there is a different Python version, and a system library is missing.
+
+**Docker** packs everything into one parcel: the program, the model, Python, all libraries in exactly the right version. This parcel is called an *image*. When it runs, it is a *container*. It runs the same everywhere.
+
+<VideoEmbed id="oGPjzCBZGzg" title="The container, and the port that manages thousands of them" credit="The Coding Gopher" start={0} end={64} />
+
+You write down how to pack in a short file:
+
+```dockerfile
+FROM python:3.13-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt    # slow, but rarely changes: so first
+COPY leaf.onnx service.py ./                          # changes often: so last
+USER 1000                                             # not as administrator
+CMD ["bentoml", "serve", "service:Leaf", "--port", "3000"]
+```
+
+The order saves a lot of time. Docker remembers each line. If only `service.py` has changed, it starts from there and does not install everything again.
+
+**Kubernetes** looks after many containers. You do not tell it *what to do*, but *how it should be*: "Four copies of it are always to be running." If one breaks, it starts a new one. If a server fails, it moves them.
+
+Four words are enough to begin with:
+
+| Word | Meaning |
+|---|---|
+| **Pod** | One running copy, usually one container |
+| **Deployment** | "Four copies, of version 7" |
+| **Service** | One fixed address in front of all the copies |
+| **Readiness probe** | "Are you ready?" Requests only come after a yes |
+
+The last one is especially important for models. The container is there after two seconds, but the model needs 40 more to load. Without this question, the first users get an error.
+
+**Do you need Kubernetes?** For one model with a few requests: no. A service that runs containers for you is enough, and every cloud has one. Kubernetes is worth it when you have many services, and people who look after it.
+
+## Triton, BentoML, Ray Serve
+
+Yara could write a small web service of her own, for example with FastAPI. For ten requests a minute, that is quite all right. But a graphics card has a peculiarity:
+
+<VideoEmbed id="s-eVxzHMgI0" title="Why a card likes to do 32 at once" credit="System Overflow" start={156} end={212} />
+
+One photo takes 5 ms, 32 photos only take 20. So it is worth *collecting* requests, like cups on a tray. This is called **dynamic batching**. Two settings decide: how many at most, and how long do you wait for more?
+
+Try it out. The goal: 99 of 100 answers within 50 ms.
+
+<FillTheTray />
+
+Have you noticed?
+
+- **One by one, the rush is hopeless.** 600 arrive, but the card can only do 200. The queue grows without end. With 8 at once, everything is fine, on the *same* card.
+- **You hardly need to wait.** Even with 0 ms, trays fill up during the rush: while the card is calculating, the next ones are arriving. If it is quiet, nobody waits for nothing.
+- **Then why wait at all?** Because of the cost. The card is less busy, so it could do something else as well.
+
+This logic is fiddly, so nobody writes it themselves. That is what serving tools are for:
+
+| Tool | Good for |
+|---|---|
+| **BentoML** (1.4) | Your own Python code around the model. Quick to learn, builds the image too |
+| **Ray Serve** (2.61) | Several models that call each other, each with its own number of copies |
+| **Triton** (2.76), from NVIDIA | The last bit of speed, many models on one card. A lot to configure |
+
+With BentoML, Yara's service looks like this:
+
+```python
+@bentoml.service
+class Leaf:
+    def __init__(self):
+        self.model = load("leaf.onnx")                    # once at the start, not for each request!
+
+    @bentoml.api(batchable=True, max_batch_size=32, max_latency_ms=50)
+    def name(self, photos: np.ndarray) -> np.ndarray:     # gets several, although each user only sends one
+        return self.model(photos)
+```
+
+You will still find **TorchServe** in many instructions. The project is no longer maintained, so do not start with it any more. And for large language models, there are tools of their own, such as vLLM: see [serving stacks](/learn/llms/inference-serving/serving-stacks).
+
+### Where does the time really go?
+
+Before you change anything, measure the parts:
+
+| Part | Yara's app |
+|---|---|
+| Transfer the photo from the phone | 180 ms |
+| Unpack and shrink the photo | 45 ms |
+| **Model** | **6 ms** |
+| Look up the name, answer | 9 ms |
+
+A model that is twice as fast saves 3 ms here. Shrinking the photo *on the phone* saves more than 150. This surprises people again and again: often, the model is not the slow part.
+
+## Autoscaling
+
+On a Sunday in May, everybody is photographing flowers. At 3 in the morning, nobody is. With **autoscaling**, the number of copies follows.
+
+Kubernetes looks every 15 seconds and calculates quite simply:
+
+```python
+import math
+copies = 4
+queue_per_copy, wanted = 15, 5
+print(math.ceil(copies * queue_per_copy / wanted))   # 12
+```
+
+The difficult question is: *what* do you measure? The usual choice is how busy the processor is. With models, this misleads you:
+
+- With a graphics card, the processor may be bored while the card is drowning.
+- "Card 100% busy" says nothing. As you have seen, it can be at 99% and still be on time.
+
+What helps is the **queue**: how many are waiting per copy? It grows *before* the answers get slow.
+
+### The cold start
+
+A new copy is not there immediately. Server, image, model, warming up: this can take minutes. In 2026, somebody measured the extreme case, a language model of 140 GB. Fetched over the network from the usual storage, it took **40.7 minutes** until the first answer. If it was already on the server: **11.7 seconds**.
+
+So the new copy for the rush often arrives when the rush is over. Four things help:
+
+1. **Keep a reserve.** So many copies that one more can fail.
+2. **Look ahead.** Sundays from 10 am, more. You know that already today.
+3. **Keep the model close:** on the server, not at the other end of the network.
+4. **Scale up quickly, down slowly.** Kubernetes waits for five minutes by default before it takes anything away.
+
+And if it is still too much? Then say *no* early on. "Please try again in a moment", after 50 ms, is better than an answer after 40 seconds that nobody is waiting for any more. In addition, people tap again, and the queue gets even longer.
+
+**Yara's app** now shrinks the photos on the phone. The service has two copies, and four on Sundays. A whole day costs about as much as one hour on the big card that she had asked for at first.
+
+## Notebook
+
+In the notebook, you build a small service that collects requests. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- write the collecting logic yourself, and test it,
+- find out how many requests a second it can take before the queue explodes,
+- let the number of copies grow, once by load and once by queue,
+- see what a slow start does to the Sunday rush.
+
+<OpenInColab notebook="notebooks/mlops/packaging-serving.ipynb" />
+
+### Common mistakes
+
+- **Online, although nobody is waiting.**
+- **Loading the model with each request.**
+- **Forgetting `eval()`** before exporting.
+- **Only measuring the average.** The slowest 1% are your most loyal users: they ask most often.
+- **Making the model faster** without having measured where the time goes.
+- **Scaling by the load of the processor.**
+- **No readiness probe.**
+- **Kubernetes for one small service.**
+
+## Interview questions
+
+<InterviewQA lesson="21-packaging-serving" />

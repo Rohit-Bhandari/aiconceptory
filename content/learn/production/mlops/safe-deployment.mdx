@@ -3,10 +3,201 @@ title: "Safe deployment"
 description: "Roll out a model safely with shadow, canary and rollback."
 id: "21-safe-deployment"
 number: "21.9"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 13
+minutes: 25
 difficulty: intermediate
 topics: ["Shadow mode","Canary and blue-green","A/B rollouts","Rollback plans"]
 ---
+
+On 18 November 2025, a large part of the internet was down for hours. X, ChatGPT and many others could not be reached. The reason was a file for a small ML model.
+
+**Cloudflare** stands in front of a large share of all websites. One of its models recognises whether a visitor is a person or a program. Every five minutes, it gets a fresh file with the numbers it is supposed to look at, usually about 60. That day, an unrelated change to a database doubled the entries. The file had more than 200. The program could only take 200, and crashed. And the file went to *every* server, all over the world.
+
+The real mistake was not the file. Things like that happen. It was that it went *everywhere at once*.
+
+Cloudflare released new *software* step by step, first to a few servers, and watched. For this *file*, it did not. Less than three weeks later, something similar happened with a setting: it was everywhere within seconds. Only after that was everything changed, so that settings are released step by step too.
+
+So this lesson is not about preventing mistakes. That was the subject of [testing ML systems](/learn/production/mlops/testing-ml-systems). It is about making them **small**, and going back quickly.
+
+In interviews, this is nearly always part of it. "How would you release it?" comes at the end of almost every design question. OpenAI asks how you would introduce a new model in ChatGPT. The Trade Desk wants to know when you stop. By the end of this lesson you will be able to:
+
+- test a new model on real requests without anybody noticing,
+- choose the steps of a release, and give reasons for them,
+- say whether the new one is really better, or just lucky,
+- plan the way back *before* you need it.
+
+*The delivery service for groceries is invented. Versions and studies are as of December 2026.*
+
+## Shadow mode
+
+A delivery service tells its customers: "Your shopping will be there in 34 minutes." Behind this is a model. Ines has trained a new one. On old data, it is off by 4.1 minutes on average, the old one by 5.0.
+
+Is that enough? No. Old data do not show whether it is quick enough, whether all inputs are really there in live use, or whether it falls over on Friday evening.
+
+So it runs in the **shadow** first. It gets every real request too. But its answer is only *written down*, and the customer sees the old one:
+
+<VideoEmbed id="gCnp8QWtCMc" title="The new model gets the same requests, but nobody sees its answer" credit="Genpakt" start={13} end={62} />
+
+After three days, Ines looks at this:
+
+| Question | What she finds |
+|---|---|
+| Does it answer in time? | Yes, 99 of 100 in 40 ms |
+| Are its inputs complete? | "Weather" is missing in 12%! |
+| Where do the two disagree strongly? | On 300 orders by more than 15 minutes |
+| Who was right? | She knows an hour later, when it has been delivered |
+
+The third row is worth gold. She reads through 30 of these orders. In 25 of them, the new one was right. The other 5 all lie on an island with a ferry. She would never have found that in an average.
+
+**What shadow mode cannot do:** it does not show how people *react*. If the app says "50 minutes", some do not order at all. In the shadow, nobody has seen the 50.
+
+Two more traps. The shadow costs double the computing. And it must not *do* anything: no email, no booking, no entry in the database. Otherwise the customer gets everything twice.
+
+## Canary and blue-green
+
+Now real customers get to see it. But not all of them. Miners used to take a **canary** down with them. The bird noticed gas before the people did. Here, it is a small group that notices first:
+
+<VideoEmbed id="AWVTKBUnoIg" title="First a few, then more, and stop at any time" credit="ByteByteGo" start={338} end={412} />
+
+How large should the group be? "As small as possible", most people say. Try out whether this is right:
+
+<SmallShare />
+
+Look at the two extremes:
+
+- **Broken model:** a small group protects *enormously*. 5 wrong answers instead of 158. And it is noticed after minutes anyway.
+- **Slightly worse model:** the small group hardly protects at all. You need so many people to notice it that nearly as many are affected. But you wait for *a week* instead of a few hours.
+
+From this follow the usual steps, such as **1% → 10% → 50% → 100%**. The first one looks for *crashes* and is short. The later ones look for *subtle things* and need more people. A canary with 1% that ran for an hour has proved exactly one thing: it does not burn.
+
+**Blue-green** is something else. Two complete copies of the whole system stand next to each other, blue and green. All customers are on blue. Green gets the new version and is tested. Then a switch moves *everybody*:
+
+| | Canary | Blue-green |
+|---|---|---|
+| Who gets the new one | A few, then more | Everybody at once |
+| Finds subtle mistakes | Yes | No |
+| Way back | Quick | Very quick: flip the switch |
+| Costs | A little more | Double, for a while |
+| Fits when | You can compare | Two versions must not run at the same time |
+
+You can combine them: two copies, and the switch is a slider.
+
+### Compare with the right thing
+
+Ines looks at the canary on Friday evening: 6.1 minutes off. Yesterday, the old one had 5.0. Bad?
+
+No. On Friday evenings, *everything* is late. The old one is at 6.8 tonight. So always compare new and old **at the same time**, and never with yesterday.
+
+And with groups of the same size. A brand new copy is always slower at the beginning. That is why some teams put a *fresh* copy of the old one next to the canary, and compare these two.
+
+## A/B rollouts
+
+The canary asks: "Is anything breaking?" An **A/B test** asks: "Is it *better*?" For this, you need chance: a random half gets the new one, the other half the old one, long enough.
+
+One thing must be right in both: **the same person always gets the same version.** Otherwise, the app says 34 minutes, then 41, then 34 again. The trick needs no memory at all:
+
+```python
+import hashlib
+
+def gets_new(customer, share, test="arrival-7"):
+    h = hashlib.sha256(f"{test}:{customer}".encode()).hexdigest()
+    return int(h[:8], 16) / 16**8 < share
+
+print([c for c in range(40) if gets_new(c, 0.10)])   # [1, 9, 23, 27]
+print([c for c in range(40) if gets_new(c, 0.20)])   # [1, 3, 9, 23, 27, 38]
+```
+
+From the name, you calculate a number between 0 and 1. It is always the same one. And whoever was in it at 10% is still in it at 20%. The name of the test is part of it, so that it is not always the *same* people who have to try out everything.
+
+With models, there is a special trap. **They learn from each other.** If model B is trained every night with the data of *all* customers, it also learns from what A has caused. After two weeks, you are comparing two models that resemble each other more and more. A researcher at the social network ShareChat has described this. What helps: during the test, neither is trained, or each one only with its own data.
+
+### When do you say "yes"?
+
+Write it down *before* you start. Three kinds of numbers are enough:
+
+| Kind | Example | Rule |
+|---|---|---|
+| **Goal** | Minutes off | Has to get better |
+| **Guardrail** | Cancelled orders, complaints, speed | Must not get worse |
+| **Alarm** | Errors, crashes | Back at once, without a meeting |
+
+And do not stop as soon as it looks good. If you look every hour and stop at the first green light, you will find "improvements" that do not exist.
+
+## Rollback plans
+
+*Rollback* means: back to the old version. Everybody has a plan for it. Few have ever tried it out. Four questions decide whether it works at 3 in the morning:
+
+**1. Is the old one still there?** Not only the model, but also its inputs, its settings and its limit. If somebody deleted the old weather column yesterday, the old model has no way back.
+
+**2. How long does it take?** Changing a setting: seconds. Building everything again: 40 minutes. That is why the old copy keeps running for a while, even though it costs something.
+
+**3. Who may do it?** Whoever is awake. Without asking anybody. Going back is never a disgrace.
+
+**4. What can *not* be undone?** This is the most important one, and it is often forgotten:
+
+| Has happened | Way back |
+|---|---|
+| Wrong time displayed | Gone with the old version |
+| 4,000 emails sent | None. Only an apology |
+| Column changed in the database | Only if the old one still exists |
+| New data learned from wrong answers | Take them out of the next training |
+
+For everything in the lower rows, the rule is: *before* the release, make it possible to undo it, or release it even more slowly.
+
+### Let the machine go back
+
+At night, nobody is watching. So write down the alarm as a rule:
+
+```yaml
+back_to_old_if:
+  errors:        "new > 2 x old, for 5 minutes"
+  slowest_1_percent: "over 200 ms, for 5 minutes"
+  empty_answers: "over 1%"
+  no_data:       "for 5 minutes"        # silence is an alarm too!
+```
+
+The last line is missing nearly everywhere. If the new version is so broken that it does not even report errors, everything looks calm.
+
+There are ready-made tools for this. On Kubernetes, for example, **Argo Rollouts**: it raises the share step by step, asks your monitoring in between, and goes back by itself.
+
+### Everything that changes behaviour is a release
+
+This is the lesson from Cloudflare. Not only new code can break something:
+
+- a new model file,
+- a new limit ("from 0.7 on, block"),
+- a new prompt,
+- a file with settings, a rule, a list,
+- fresh data that are loaded automatically.
+
+*All of these* belong on the same slow road. A model that is trained again automatically every night and goes live without any steps is a release every night, and nobody is watching.
+
+**Ines's model** went live after nine days. In the 10% step, it was better everywhere, except for customers over 70. They cancelled more often. The reason: the new app no longer said "about 35 minutes" but "34 minutes". For many of them, that was a promise. The model was fine. The word "about" came back.
+
+## Notebook
+
+In the notebook, you release models, good ones and bad ones. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- divide customers so that everybody always gets the same version,
+- let a robot go through the steps, and go back by itself,
+- see how looking too often makes a useless model a "winner",
+- compare with yesterday, and fall for it.
+
+<OpenInColab notebook="notebooks/mlops/safe-deployment.ipynb" />
+
+### Common mistakes
+
+- **From 0 to 100 in one go,** "because the tests were green".
+- **Comparing the canary with yesterday.**
+- **1% for one hour,** and then being certain that it is *better*.
+- **Stopping as soon as it looks good.**
+- **A shadow that sends real emails.**
+- **A way back that nobody has ever tried.**
+- **Deleting the old inputs** on the day of the switch.
+- **Releasing settings and data without any steps.**
+
+## Interview questions
+
+<InterviewQA lesson="21-safe-deployment" />

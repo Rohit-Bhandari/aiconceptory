@@ -1,0 +1,347 @@
+{
+  "lesson": "21-packaging-serving",
+  "researched": "2026-12-27",
+  "questions": [
+    {
+      "id": "notebook-to-address",
+      "tier": "must",
+      "question": "You have a trained model in a notebook. An app is supposed to ask it for predictions. What are the steps until then?",
+      "tests": "Contract first; batch vs online; package model+preproc; input validation; container; health; 2+ replicas; LB; auth; logs; versioning; load test; cost; order; not k8s by default.",
+      "answer": "**First I agree with the app on what goes in and what comes out. Then I pack the model together with its preparation, put a small service around it, pack this into a container, and run at least two copies behind one address. The model itself is the smallest part of the work.**\n\n*Example: an online shop wants to know during the visit how likely a purchase is.*\n\n**1. The agreement.** An example of a question and an answer, as text. Which fields may be missing? How quickly does it have to be there? What does the app do if *nothing* comes? This last question is the most important one. My suggestion: after 100 ms, the app carries on without an answer.\n\n**2. Pack it.** Not only the model! The steps before it belong in there too: fill in gaps, scale, order of the columns. If the app does this itself, it will sooner or later do it differently from the training.\n\n**3. The service.** Load the model *once* at the start. Then for each question: check (is the age a number between 0 and 120?), calculate, answer together with the version of the model.\n\n**4. The container,** with fixed versions of all libraries.\n\n**5. Run it:**\n\n| What | Why |\n|---|---|\n| Two copies | One can fail, and I can update without a break |\n| One address in front | The app does not need to know anything about it |\n| \"Are you ready?\" | Requests only when the model is loaded |\n| Access key | Not everybody may ask |\n| Limit per caller | A mistake in the app must not bring down everything |\n\n**6. Before the first real customer:** send 100 known cases, and compare them with the notebook. Then a load test with three times what I expect.\n\n**7. Write down** each question with answer, time and version. Without this, I cannot say next week whether it is any good.\n\n**On AWS or elsewhere?** For *one* model of this size, I would take whatever runs containers without me having to look after servers. No Kubernetes. If more is needed later, I take the same container along.\n\n**What I would ask at the very beginning:** does it have to be live at all? If it is only about an email tomorrow, one job at night does all of this without a service.",
+      "followUps": [
+        "The app sends a field that did not exist in training. What happens?",
+        "How do you exchange the model without a break?",
+        "How would you do this if the app has to work offline?"
+      ],
+      "mistakes": [
+        "Only packing the model, not the preparation.",
+        "Kubernetes straight away.",
+        "No plan for when no answer comes."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/model-api-deployment",
+        "https://www.datainterview.com/blog/mlops-and-deployment-interview-questions",
+        "https://github.com/bentoml/BentoML/blob/main/docs/source/get-started/adaptive-batching.rst",
+        "https://aiconceptory.vercel.app/learn/production/mlops/packaging-serving"
+      ],
+      "reported": []
+    },
+    {
+      "id": "at-night-or-now",
+      "tier": "must",
+      "question": "When do you calculate predictions in advance, and when only at the moment of the question?",
+      "tests": "Decision axes: freshness of inputs, space of inputs enumerable, cost/usage, latency, failure; numbers; hybrid; stream; example mix; waste; monitoring.",
+      "answer": "**I ask three things: do I know the questions beforehand? Do the inputs change until the question comes? And how many of the results are ever used? If I know them and hardly anything changes, I calculate at night. If the answer depends on what somebody is doing right now, only live works.**\n\n*Example: a music app with 30 million users.*\n\n| Feature | When | Why |\n|---|---|---|\n| \"Mix of the week\" | At night | All users are known, taste changes slowly |\n| Next song after this one | Live | Depends on what was skipped 10 seconds ago |\n| Is this account sharing its password? | When something new arrives (*streaming*) | Nobody asks, but something happens |\n| Search | Live | Nobody knows what will be typed |\n\n**Do the sums:** at night means 30 million calculations. If only 4 million people open the app, 87% of it is for the bin. That sounds like a waste. But at night, computers are cheap, there is no hurry, and you can calculate 1,000 at once. Often it is *still* cheaper than a live service that is always running.\n\n**What speaks for \"in advance\" and is often forgotten:**\n- If the model fails, yesterday's results are still there. Nobody notices anything.\n- I can look at the results *before* anybody sees them.\n- Reading takes 2 ms, no matter how large the model is.\n\n**What speaks against it:**\n- New users have nothing. For them, I need something general.\n- \"Price for this route with this date\" cannot be calculated in advance, as there are too many combinations.\n- Somebody has just bought the tent, and is still being shown tents.\n\n**Usually, the best thing is a mixture.** At night, a large model chooses 500 songs for everybody. Live, a small one only sorts these, using the last 10 minutes. The expensive part has no hurry, and the quick part is small.\n\n**When would I start with live after all?** Never as the first step, if I can avoid it. I would do it at night first, look at whether it is of any use, and then ask: how much better does it get if it is fresher? If the answer is \"1%\", I leave it.",
+      "followUps": [
+        "The nightly job has failed. What does the user see in the morning?",
+        "How do you find out how much freshness is worth?",
+        "A new user arrives. What do you show?"
+      ],
+      "mistakes": [
+        "\"Live, because it is more modern.\"",
+        "Not asking how many results are used.",
+        "Not mentioning a mixture."
+      ],
+      "sources": [
+        "https://www.datainterview.com/blog/mlops-and-deployment-interview-questions",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://www.opsware.co/blog/mlops-interview-questions/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/packaging-serving"
+      ],
+      "reported": []
+    },
+    {
+      "id": "collect-and-send",
+      "tier": "must",
+      "question": "Write a class that collects items and sends them off together: when enough are there, or when the first one has been waiting for too long.",
+      "tests": "State: buffer + time of first item; boundary >=; flush; empty; timer start by first item not last; tests w/ simulated clock; extension to threads, errors, backpressure.",
+      "answer": "**I only need to remember two things: the list, and when the first one arrived. It is sent when the list is full or when the first one has waited long enough. The most common mistake is to restart the clock with each new item. Then with steady traffic, nothing is ever sent because of time.**\n\n*I would ask first: does \"exactly at the limit\" count? Assumption: yes. And I use a clock that I set myself, otherwise the tests become slow and shaky.*\n\n```python\nclass Collector:\n    def __init__(self, size, wait):\n        if size < 1 or wait < 0: raise ValueError(\"size at least 1, wait not negative\")\n        self.size, self.wait = size, wait\n        self.now, self.first, self.items, self.sent = 0, None, [], []\n\n    def add(self, item):\n        if not self.items: self.first = self.now          # the clock starts with the FIRST one\n        self.items.append(item)\n        if len(self.items) >= self.size: self.flush()\n\n    def tick(self, ms):\n        self.now += ms\n        if self.items and self.now - self.first >= self.wait: self.flush()\n\n    def flush(self):\n        if self.items: self.sent.append(self.items)       # an empty batch is never sent\n        self.items, self.first = [], None\n\nc = Collector(size=3, wait=10)\nc.add(\"a\"); c.add(\"b\"); c.add(\"c\")            # full\nc.add(\"d\"); c.tick(6); c.add(\"e\"); c.tick(4)  # d has waited 10, e only 4\nc.tick(50); c.flush()                         # nothing there, so nothing happens\nc.add(\"f\"); c.flush()\nprint(c.sent)\n# [['a', 'b', 'c'], ['d', 'e'], ['f']]\n```\n\n**Tests that I would name:** exactly at the limit, one before it. Full and out of time at once: sent only *once*. Nothing there. Size 1. And the trap from above: every 6 ms a new one arrives, and it still has to be sent after 12 at the latest.\n\n**A weakness that I would point out:** if the clock makes a big jump (`tick(100)`), the batch is only sent at the end of it. In reality, a timer would have woken up at 10.\n\n**And with real requests at the same time?** Then this is added:\n- A lock around the list. The *sending* happens outside the lock, otherwise everybody waits for the calculation.\n- Each request gets its own promise (\"your answer will be here\"). Without this, nobody knows which answer belongs to whom.\n- One broken photo must not spoil the other 31. If a batch fails, I try them one by one.\n- An upper limit for the queue. Whatever is above it is turned away immediately.\n\n**Which numbers for size and waiting?** Measure. How long does the card take for 1, 8, 32? As long as 32 take hardly any longer than 8, collecting is worth it. The waiting should be at most a tenth of what the user will put up with.",
+      "followUps": [
+        "The card is still calculating. Do you still send the next batch?",
+        "Texts have very different lengths. What do you change?",
+        "How do you give paying customers priority?"
+      ],
+      "mistakes": [
+        "Restarting the clock with each item.",
+        "Sending empty batches.",
+        "Holding the lock while calculating."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/implement-a-batching-utility-that-dispatches-on-batch-size-or-timeout",
+        "https://github.com/bentoml/BentoML/blob/main/docs/source/get-started/adaptive-batching.rst",
+        "https://github.com/triton-inference-server/server",
+        "https://aiconceptory.vercel.app/learn/production/mlops/packaging-serving"
+      ],
+      "reported": [
+        {
+          "company": "Uber",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-a-batching-utility-that-dispatches-on-batch-size-or-timeout"
+        }
+      ]
+    },
+    {
+      "id": "within-200-ms",
+      "tier": "must",
+      "question": "You are given a trained model. One prediction must be there within 200 milliseconds. What do you do?",
+      "tests": "Clarify: whose clock, which percentile, load, cold; baseline breakdown; cheapest first: preprocessing, library, format, precision, batch; smaller model; hardware; validate accuracy per slice; load test; budget; monitor; stop when enough.",
+      "answer": "**First I ask where is measured and for how many: at the user's or at the server, on average or for 99 of 100, for one request or for 500 at once? Then I measure the parts. Only then do I change anything, the cheapest first, and I stop as soon as the goal has been reached.**\n\n*Example: a workshop uploads a drawing of a part, and a model estimates the price.*\n\n**1. Clarify.** \"Under 200 ms for 99 of 100, measured at the server, with 50 requests at the same time.\" This sentence is a goal. \"Quick\" is not.\n\n**2. Measure, broken down:**\n\n| Part | Usually | Slowest 1% |\n|---|---|---|\n| Queue | 2 ms | **180 ms** |\n| Read the drawing | 60 ms | 210 ms |\n| Model | 90 ms | 95 ms |\n| Database | 15 ms | 40 ms |\n\nThe model is the most obvious thing, and not the main problem! It is always equally quick. What is bad is the queue and large drawings.\n\n**3. Change, the cheapest first:**\n\n| Step | Effort | Typically |\n|---|---|---|\n| Read the drawing smaller | Hours | A lot |\n| Loaded once instead of each time, no training mode | Hours | Sometimes everything |\n| Leaner library, ONNX | 1–2 days | 2 times and more |\n| Half as many digits (16 bits) | 1 day | Up to 2 times on a card |\n| A second copy | Minutes, costs money | Helps the queue, not the single request |\n| A smaller model that learns from the large one | Weeks | 3–10 times |\n\nIn a study from 2026, a leaner library, ONNX and 16 bits turned 2,177 ms into 2 ms. The model had not been trained any further.\n\n**4. What does it cost in quality?** After each step, the same 2,000 cases, also by group. If the half precision estimates large parts 8% too cheap, an average does not show me that.\n\n**5. Load test** with the real mixture of drawings, not a hundred times the same small one. And with a freshly started copy: the first request often takes ten times as long. So I send a few test requests before real ones may come in.\n\n**6. And if a drawing is simply huge?** Then I say so: \"This will take a moment, we will send it to you.\" Making 1 in 1,000 cases fit into 200 ms can cost more than all the others together.\n\n**In operation,** I look at the slowest 1%, broken down by the same four parts. If it gets slower, I see at once *where*.",
+      "followUps": [
+        "It is only too slow when 50 come at once. What do you suspect?",
+        "Half the precision makes one group worse. What do you do?",
+        "How do you decide between a second copy and a graphics card?"
+      ],
+      "mistakes": [
+        "Starting with the model without measuring.",
+        "Only naming the average.",
+        "Ignoring what it costs in quality."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/optimize-model-serving-under-200ms",
+        "https://arxiv.org/abs/2604.20420",
+        "https://www.datainterview.com/blog/mlops-and-deployment-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/mlops/packaging-serving"
+      ],
+      "reported": [
+        {
+          "company": "Xometry",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/optimize-model-serving-under-200ms"
+        }
+      ]
+    },
+    {
+      "id": "nine-gigabyte-image",
+      "tier": "often",
+      "question": "What happens between a change in the code and a running container? Your image is 9 GB and takes 12 minutes to build. What do you do?",
+      "tests": "Build context, layers, cache order; multi-stage; slim; CPU vs CUDA wheels; tag vs digest; registry; pull caching; scan/sign; model in or out; secrets in layers; numbers.",
+      "answer": "**The image is built layer by layer, uploaded to a store, and downloaded by each server. Layers that have not changed are skipped. That is why the order is nearly everything: what rarely changes goes first. And with ML, most of the 9 GB is usually something that nobody needs.**\n\n*Example: a service that listens to birds and names them.*\n\n**The path:**\n1. **Build:** each line in the Dockerfile makes one layer. If one changes, *it and everything after it* are built again.\n2. **Name it:** not only \"latest\". That can be something else tomorrow. For going live, I use the fingerprint of the contents. It never changes.\n3. **Upload** to the store. Only new layers.\n4. **Check:** known security holes, forgotten passwords.\n5. **Download:** the server fetches what it does not have yet, and starts.\n\n**Where do the 9 GB come from?** I look at the layers one by one. A typical find:\n\n| Contents | Size | Needed? |\n|---|---|---|\n| PyTorch with everything for graphics cards | 5.5 GB | No, the service calculates on the processor |\n| Training data, copied by accident (`COPY . .`) | 1.6 GB | No! |\n| Compilers for installing | 0.7 GB | Only while building |\n| Model | 0.4 GB | Yes |\n| The rest | 0.8 GB | Partly |\n\n**What I do:**\n- Run the model with ONNX Runtime: PyTorch is gone completely.\n- A list of what must *not* be copied (`.dockerignore`).\n- Two stages: build in the first one, and only take the result into the second.\n- Order: system, libraries, model, code.\n\nResult: about 0.9 GB. A change in the code now takes 20 seconds, as only the last layer is new.\n\n**Should the model be in the image?** Up to about 1 GB, yes. Then code and model always fit together, and going back is simple. With 100 GB, no: then it lies next to it, with its fingerprint written down in the configuration, and is stored on the server beforehand.\n\n**Two things that often go wrong:**\n- A password in an early layer, deleted in a later one. It is *still in there*. Anybody with the image can get it out.\n- The image was built on a Mac, and the server has a different kind of processor. It does not start, and the error message is hard to understand.\n\n**Why is small so important?** Not because of the storage. When there is a rush and a new copy has to come, everybody is waiting for this download.",
+      "followUps": [
+        "The build takes 12 minutes again, although only one line of code has changed. Why?",
+        "How do you notice that a library in your image has a security hole?",
+        "How do you make sure that exactly what was tested goes live?"
+      ],
+      "mistakes": [
+        "\"latest\" for live use.",
+        "Copying everything and installing afterwards.",
+        "Passwords in the image."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/explain-container-image-flow-in-ci-cd",
+        "https://docs.docker.com/build/cache/",
+        "https://arxiv.org/abs/2607.16596",
+        "https://aiconceptory.vercel.app/learn/production/mlops/packaging-serving"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-container-image-flow-in-ci-cd"
+        }
+      ]
+    },
+    {
+      "id": "pod-does-not-start",
+      "tier": "often",
+      "question": "Your model runs on Kubernetes. One of the containers does not work. No more is known. Where do you look first?",
+      "tests": "Status→branch: Pending, ImagePull, CrashLoop, OOMKilled, Running not Ready; describe events, logs --previous; ML specifics: memory at load, GPU, probe too short, wrong arch; mitigate first (rollback) ; scope.",
+      "answer": "**First: does anybody feel it? If the other copies are answering, I have time. If not, and something was changed today, back to the version before. Then I look at what Kubernetes itself says. Its status already tells me which quarter of the possible causes I need.**\n\n```bash\nkubectl get pods                      # status, and how often restarted?\nkubectl describe pod leaf-7f9         # at the very bottom: what has happened?\nkubectl logs leaf-7f9 --previous      # what did it say BEFORE it crashed?\n```\n\n| Status | Meaning | With models, usually |\n|---|---|---|\n| `Pending` | No server has room | No graphics card free, or too much memory requested |\n| `ImagePullBackOff` | Image cannot be fetched | Wrong name, access denied |\n| `CrashLoopBackOff` | Starts and dies, again and again | Model file missing, wrong version |\n| `OOMKilled` | Used too much memory | **The classic:** when loading, it briefly needs *twice* as much |\n| `Running`, but not ready | Is running, but does not answer the question \"ready?\" | Model is still loading |\n\n**The two special cases with models:**\n\n*Memory:* a model with 4 GB is allowed 5 GB. This is enough in operation. But while loading, it is there twice for a moment. Killed. Restarted. Killed. Solution: allow 9, or load it in a way that does not hold it twice.\n\n*Impatience:* Kubernetes asks \"Are you still alive?\" after 30 seconds. The model needs 50 to load. So Kubernetes thinks it is dead and starts it again, *for ever*. In the log, there is not a single error! There is a separate question for starting (`startupProbe`), which may take longer.\n\n**If it is running, but wrong answers or none come:** then I go inwards from the outside. Does the address in front point to it? Does it answer when I ask it directly? Does it reach its database? Is only *this* copy broken, or all those on the same server? If the latter, it is the server.\n\n**Only one copy is affected, and the others are fine:** I take it out of operation but do not delete it. Otherwise, the traces are gone.\n\n**Afterwards,** two questions: why did our tests not notice this? And why did a person notice it and not an alarm? With \"loading takes longer than the patience\", for example, a test that really starts the container would have been enough.",
+      "followUps": [
+        "It has restarted 40 times since this morning, but is running right now. What do you do?",
+        "The log is empty. How do you go on?",
+        "It only happens on one of ten servers. What do you suspect?"
+      ],
+      "mistakes": [
+        "Deleting it straight away.",
+        "Guessing instead of looking at the status.",
+        "Forgetting whether customers are affected."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/troubleshoot-a-failing-kubernetes-pod-where-to-start-and-what-to-check",
+        "https://kubernetes.io/docs/tasks/debug/debug-application/debug-pods/",
+        "https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/packaging-serving"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/troubleshoot-a-failing-kubernetes-pod-where-to-start-and-what-to-check"
+        }
+      ]
+    },
+    {
+      "id": "always-too-late",
+      "tier": "often",
+      "question": "How does automatic scaling work, and why is it often too late for models? Which number do you use to control it?",
+      "tests": "HPA formula, pods vs nodes; signal choice: CPU misleading, GPU util misleading, queue/concurrency; cold start chain; min replicas, schedule, warm pool, preload; scale-down stabilisation; load shed; calc example; scale to zero.",
+      "answer": "**Every few seconds, it compares a number with a goal, and adds or removes copies accordingly. It is too late because a new copy with a model needs minutes, while a rush needs seconds. The best number is the queue per copy, as it grows before the answers get slow.**\n\n*Example: a service that subtitles live football matches.*\n\n**The calculation** is simple. Goal: 5 waiting per copy. There are 4 copies, with 15 waiting each: 4 × 15 ÷ 5 = **12 copies**.\n\nThere are two levels. First, more *copies*. If the servers are full, more *servers* have to come first, and that takes the longest.\n\n**What do I measure?**\n\n| Number | Problem |\n|---|---|\n| Processor busy | With a graphics card, it means nothing |\n| Card busy | Is at 100% early on, even if everything is still on time |\n| Response time | Only rises when it is already too late |\n| **Waiting per copy** | Rises first, and is proportional to what is missing |\n\n**Why too late?** Add up the time:\n\n| Step | Seconds |\n|---|---|\n| Noticed | 15 |\n| New server with a card | 120 |\n| Fetch the image | 60 |\n| Load the model, warm up | 45 |\n| **Total** | **4 minutes** |\n\nAfter a goal, everybody switches on within 20 seconds. So reacting is not enough.\n\n**What I do instead, in this order:**\n1. **Use what I know.** The kick-off is at 8 pm. At 7.45 pm, 20 copies are standing there.\n2. **Keep a reserve:** always 30% more than needed right now. This covers the first few minutes.\n3. **Shorten the chain:** model already on the server, smaller image. In a study, this turned 40 minutes into 12 seconds for a very large model.\n4. **Bridge it:** a smaller, quicker model takes over what is too much. Subtitles with a few more mistakes are better than none.\n5. **Say no early** before the queue takes everything down with it.\n\n**And downwards?** Slowly. Kubernetes waits for 5 minutes by default. During half-time, it is quiet, and then everybody comes back. Whoever scales down quickly saves 10 minutes and pays for it with the start of the second half.\n\n**Down to zero?** For something that is asked three times a day: yes. But the first one then waits for the whole chain. For a live service: never under two.",
+      "followUps": [
+        "Your service is swinging between 3 and 15 copies all the time. Why?",
+        "There are no more graphics cards to be had. What now?",
+        "How do you calculate how large the reserve should be?"
+      ],
+      "mistakes": [
+        "\"By CPU.\"",
+        "Not mentioning the cold start.",
+        "Scaling down as quickly as up."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/explain-kubernetes-autoscaling-and-traffic-routing",
+        "https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/",
+        "https://arxiv.org/abs/2607.16596",
+        "https://aiconceptory.vercel.app/learn/production/mlops/packaging-serving"
+      ],
+      "reported": [
+        {
+          "company": "Mercor",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-kubernetes-autoscaling-and-traffic-routing"
+        }
+      ]
+    },
+    {
+      "id": "phone-or-server",
+      "tier": "often",
+      "question": "An app for millions of users contains a model. Does it run on the phone or on your server?",
+      "tests": "Drivers: latency/offline, privacy, size, cost at scale, update speed, device spread, battery, model theft, monitoring; hybrid; decision by feature; numbers; fallback.",
+      "answer": "**It does not depend on the number of users, but on what happens while they wait. If it has to work live in the camera image, without a network, or with very private data: on the phone. If the model is large or changes every week: on the server. Often both: small on the phone, and only the difficult cases to the server.**\n\n*Example: an app for blind people says what is in front of the camera.*\n\n| Question | Phone | Server |\n|---|---|---|\n| Answer | In 30 ms, always the same | 150 ms and more, depending on the network |\n| Without a network | Works | Does not work |\n| Private pictures | Never leave the phone | I have to protect them |\n| Size of the model | Up to about 100 MB, better 20 | Nearly any |\n| Costs per request | None for me, battery for them | Rise with each user |\n| New version | Weeks until most people have it | At once |\n| Old phones | Much slower, or not at all | Make no difference |\n| Do I see mistakes? | Hardly | Yes |\n\n**How do I decide for this app?** \"Watch out, a step!\" has to be there in a fraction of a second, also in the underground. So on the phone. \"Read me this letter\" may take two seconds, needs a better model, and rarely happens. So on the server, after a question: \"May I send the picture?\"\n\n**Is it cheaper on the phone?** With millions of users, usually yes. Let's say 5 million people, 100 pictures a day: 500 million requests a day. At 1 cent per 1,000, that is 5,000 euros a day. On the phone: 0. But I pay with work: two systems, dozens of kinds of phones, tests on old devices.\n\n**What is underestimated:**\n- *I cannot take it back.* If the model on the phone makes a bad mistake, it stays there until people update. So I need a switch with which I can turn it off from a distance, and models that can be loaded without a new version of the app.\n- *I am blind.* I only find out how good it is from people who agree to send examples.\n- *Everybody can copy the model.*\n- *Several versions at once.* A year later, five different ones are still running.\n\n**How would I start?** On the server, if the waiting allows it. There I learn quickly what people really photograph. Once the model hardly changes any more, I make it smaller and move it to the phone.\n\nFor \"Watch out, a step!\", this does not work: it *has* to be on the phone from the first day. So I would build that first, and only that.",
+      "followUps": [
+        "How do you get a model of 400 MB down to 20?",
+        "How do you measure quality if no pictures leave the phone?",
+        "The model runs on 80% of the phones. What about the rest?"
+      ],
+      "mistakes": [
+        "\"On the server, because there are millions.\"",
+        "Forgetting old phones.",
+        "No plan for updating."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/on-device-vs-server-inference-choosing-where-an-apps-ml-model-runs-at-scale",
+        "https://docs.pytorch.org/docs/stable/onnx.html",
+        "https://aiconceptory.vercel.app/learn/production/mlops/packaging-serving"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/on-device-vs-server-inference-choosing-where-an-apps-ml-model-runs-at-scale"
+        }
+      ]
+    },
+    {
+      "id": "card-is-bored",
+      "tier": "often",
+      "question": "Your expensive graphics card is only 30% busy, but the answers are still too slow. How can that be, and what do you do?",
+      "tests": "Bottleneck elsewhere: CPU preprocessing, one-at-a-time calls, sync, wait window, transfer, small batches, Python lock, sequential; diagnose by timeline; fixes; throughput calc; utilisation definition; cost option smaller GPU.",
+      "answer": "**The card is waiting for something. Usually for work that the processor has not finished yet, or because the requests are given to it one after the other. So I do not look at the card, but at what happens before it. More cards would only mean more cards that are bored.**\n\n*Example: a service checks photos of parcels for damage.*\n\n**The timeline of one request:**\n\n| Step | Where | ms |\n|---|---|---|\n| Unpack the JPEG, shrink it | Processor, one after the other | **28** |\n| Move to the card | | 2 |\n| Calculate | Card | 13 |\n| Turn it into text | Processor | 2 |\n\nThe card works for 13 of 45 ms. That is 29%. The mystery has been solved, without a single special tool.\n\n**What I do, in this order:**\n\n1. **Several processors prepare at the same time,** while the card is calculating the previous one. With three of them, the card gets a new photo about every 9 ms. Now *it* is the bottleneck, and that is what I want.\n2. **Collect.** 8 photos do not take 8 × 13, but perhaps 25 ms. From about 22 photos per second, this goes up to several hundred, provided that enough is prepared.\n3. **Less to prepare:** have the phone send the small photo. Or unpack it on the card itself.\n\n**The opposite is also possible:** the *waiting* is to blame. Somebody has set \"wait for 32, at most 100 ms\", and there are only 20 requests per second. Then the card sleeps, and everybody waits for nothing. Solution: a shorter wait.\n\n**How do I tell the two apart?** I measure for each request separately: how long did it wait *before* it was its turn, and how long did the calculation take?\n\n| Waiting | Processor | So |\n|---|---|---|\n| Long | Full | Preparation is too slow |\n| Long | Empty | The collecting waits for too long, or one after the other |\n| Short | – | The model itself is slow |\n\n**A warning about the number:** \"30% busy\" only says that *something* was calculated in 30% of the time. 100% can also mean that a single small photo is keeping the card busy. So I would rather look at *photos per second*, compared with what the card can do in a test.\n\n**And if there simply are not that many requests?** Then 30% is not a mistake at all. Then the card is too big. A smaller one, or two models on the same card, saves more money than any tuning.",
+      "followUps": [
+        "After the change, the card is at 95%, but the slowest 1% have got worse. Why?",
+        "How many processors do you need per card?",
+        "Would you put two models on one card?"
+      ],
+      "mistakes": [
+        "Buying a second card.",
+        "Only looking at \"busy\".",
+        "Making the model faster."
+      ],
+      "sources": [
+        "https://www.datainterview.com/blog/mlops-and-deployment-interview-questions",
+        "https://arxiv.org/abs/2604.20420",
+        "https://github.com/triton-inference-server/server",
+        "https://aiconceptory.vercel.app/learn/production/mlops/packaging-serving"
+      ],
+      "reported": []
+    },
+    {
+      "id": "to-five-thousand-servers",
+      "tier": "senior",
+      "question": "A new model file of 50 GB is to be on 5,000 servers within 30 minutes, and in several data centres. Design this, including the way back.",
+      "tests": "Do sums: 250 TB, origin bandwidth; fan-out tree/P2P; per-region mirror; chunks + hashes; resume; disk for 2 versions; staged; switch separate from distribution; atomic pointer; manifest signed; dedupe/delta; throttling; observability; failure; hot vs cold.",
+      "answer": "**5,000 × 50 GB are 250 terabytes. No single source can do that in half an hour. So the servers pass it on to each other, in small pieces, and each piece is checked. And I separate two things: distributing may be quick and everywhere. Switching on is slow and step by step.**\n\n**1. The sums decide the design:**\n- From one source with 100 gigabits per second: 250 TB ÷ 12.5 GB/s = 20,000 s = **5.5 hours**. Too slow.\n- One server at 10 gigabits: 50 GB in 40 seconds. So the single server is not the problem.\n- If everybody who has it passes it on: 1 → 2 → 4 → … after 13 rounds, 8,192 have it.\n\n**2. The path:**\n\n| Step | How |\n|---|---|\n| Publish | File is cut into pieces of 64 MB, each with a fingerprint. A list with all fingerprints is signed |\n| Between data centres | *Once* per data centre, not once per server. These lines are expensive |\n| Within one | The servers fetch pieces from each other, preferably from the same rack |\n| Check | Each piece, and at the end the whole list |\n\nPieces have three advantages: whoever breaks off continues where they were. Everybody can already pass on what they have. And with a new version, unchanged pieces do not need to be sent again.\n\n**3. Do not disturb live operation.** The servers are answering customers at the same time! So: at most a third of the network, and low priority when reading. 40 seconds become a few minutes. That is fine with 30 minutes.\n\n**4. Switching on is something separate.** The file lies ready, but is not used yet. Then:\n1. Load it into memory, send test questions, compare the answers with those expected.\n2. One server → 1% → one data centre → everybody. With breaks for looking.\n3. The switch is a pointer: \"live = version 42\". One line, all or nothing.\n\n**5. The way back:** version 41 stays on the disk until 42 has been running for a week. So going back does not mean fetching 50 GB again, but moving the pointer. If it is still in memory: seconds, otherwise about a minute. That is why each server needs room for *three* versions: old, current, new.\n\n**6. What goes wrong:**\n\n| Case | What happens |\n|---|---|\n| Server is off | Asks when it starts: \"What should I have?\" |\n| Piece broken | Fingerprint does not fit → fetch it from somebody else |\n| Disk full | Is noticed *before* it starts. The server reports it, and does not switch |\n| 2% never finish | Do not wait. They stay on the old one, or get no requests |\n\nThe list says \"what should be there\", and each server works towards it. Nobody has to send commands to 5,000 servers and keep track of the answers.\n\n**7. What do I watch?** How many have it completely (as a curve), how many use it, whether two versions are live at the same time for longer than planned.\n\n**Would I build this myself?** The distribution, no. There are finished tools for passing on image layers from server to server. If the model is packed as an image, I get pieces, fingerprints and storage on the server for free.",
+      "followUps": [
+        "The file is 2 TB and does not fit on one server. What changes?",
+        "Somebody has put a manipulated file into the store. How is this noticed?",
+        "20 models are updated every day. What becomes the bottleneck?"
+      ],
+      "mistakes": [
+        "Everybody fetches it from one source.",
+        "Distributing and switching on in one step.",
+        "Deleting the old version straight away."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-system-to-distribute-large-ml-model-files-across-a-serving-fleet",
+        "https://arxiv.org/abs/2607.16596",
+        "https://blog.cloudflare.com/code-orange-fail-small-complete/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/packaging-serving"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-system-to-distribute-large-ml-model-files-across-a-serving-fleet"
+        }
+      ]
+    },
+    {
+      "id": "platform-for-other-teams",
+      "tier": "senior",
+      "question": "Design a platform on which other teams can release their models themselves, without needing you.",
+      "tests": "Users & contract; control vs data plane; model package spec; isolation; runtimes; routing; rollout built-in; resource quotas; compatibility checks; observability per version; quality rollback; cost attribution; escape hatch; MVP; success metrics.",
+      "answer": "**A team should only have to do two things: hand over a package and say what \"good\" means. The platform does everything else: check, start, divide the requests, watch, go back. I keep the part that decides separate from the part that answers. If the first one fails, all the models still have to go on running.**\n\n*Example: a company for office software. 30 teams, 80 models, from tiny to a graphics card.*\n\n**1. What the team hands over:**\n```yaml\nname: priority-of-tickets\nmodel: tickets@sha256:9f3c…            # fingerprint, not \"latest\"\nruntime: onnx-cpu                      # or: pytorch-gpu, own-container\ninput: {text: string, customer: int}\nexample_cases: cases.json              # 50 questions with the expected answers\nneeds: {memory: 2GB}\ngoal: {slowest_1_percent: 100ms}\nalarm: {errors: 1%, share_urgent: [5%, 25%]}\nowner: team-support\n```\nThe last lines are the trick. \"Usually, between 5 and 25% are urgent\" can be watched, even if nobody knows what is right.\n\n**2. Two halves:**\n\n| Decides (may be down for an hour) | Answers (must never be down) |\n|---|---|\n| Accept the package, check it | Address in front of everything |\n| Plan: which model, where, how many copies | Containers with models |\n| Raise the share step by step | Collect requests |\n| Directory, rights, costs | Write down questions and answers |\n\nThe right half always works with the last plan that it has got.\n\n**3. The path of a new version, for all of them the same:** check the package (do the 50 examples come out right?) → start it → shadow for a few hours → 5% → 50% → 100%. If an alarm goes off, back automatically. A team *can* make it slower, but not skip it.\n\n**4. Nobody may disturb the others.** Each model in its own container, with an upper limit for memory and processors. Large customers of the platform get their own servers. Rights: a team can only see its own questions. They may contain customer data.\n\n**5. \"Infrastructure is healthy, but the predictions are bad.\"** This is the most difficult case. The platform cannot know what is right. But it can see: the distribution of answers has changed. Inputs are missing more often. New and old disagree strongly. It then *stops* and asks the team. It only goes back by itself for things that are clear.\n\n**6. For special cases, a side door:** your own container, as long as it answers \"Are you ready?\" and has the same address. Otherwise the most important teams will build something of their own.\n\n**7. What do I build first?** Not for 30 teams. Two teams, one runtime (ONNX on the processor, which perhaps covers 60 of the 80), package → check → live → back. In 8 weeks. Graphics cards come after that.\n\n**8. How do I know that it is good?** Time from \"model finished\" to \"live\": today 5 weeks, goal 1 day. Number of times we were asked for help. And: how many teams come *voluntarily*?",
+      "followUps": [
+        "A model needs a library that contradicts all the others. What do you do?",
+        "Who pays for the graphics card that is only used on Mondays?",
+        "Your platform has a mistake that affects all 80 models. How do you limit this?"
+      ],
+      "mistakes": [
+        "Starting with the technology and not with the teams.",
+        "If the control fails, everything fails.",
+        "Only looking at speed and errors."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-model-deployment-and-inference-platform",
+        "https://github.com/bentoml/BentoML/blob/main/docs/source/get-started/adaptive-batching.rst",
+        "https://github.com/argoproj/argo-rollouts",
+        "https://aiconceptory.vercel.app/learn/production/mlops/packaging-serving"
+      ],
+      "reported": [
+        {
+          "company": "Atlassian",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-model-deployment-and-inference-platform"
+        }
+      ]
+    },
+    {
+      "id": "hundred-million-a-day",
+      "tier": "senior",
+      "question": "A model is used by 100 million people a day. How many servers do you need? Do the sums, and say how you deal with peaks and too little memory.",
+      "tests": "QPS avg/peak; per-GPU throughput; replicas w/ headroom & zone loss; memory: weights+activations*batch; bandwidth; CPU vs GPU cost; tail: hedging, timeouts; OOM prevention; cache; degrade; sensitivity; validation by load test.",
+      "answer": "**I estimate how many requests there are per second at the busiest time, divide this by what one card can do on time, and add a reserve for failures. Each number is an assumption that I say out loud. In the end, I name the one that changes the result the most.**\n\n*Assumptions: a keyboard app suggests an emoji. 20 requests per person per day, 2 KB in, 1 KB out. Goal: 99 of 100 within 100 ms.*\n\n**1. Requests:**\n- 100 million × 20 = 2 billion a day ÷ 86,400 s ≈ **23,000 per second** on average.\n- In the evening, three times as many: **70,000**.\n\n**2. What can one card do?** Not what is in the brochure, but measured: with 32 at once, 20 ms → 1,600 per second. I do not load it above 60%, otherwise the queues become long → **about 1,000**.\n\n**3. So:** 70,000 ÷ 1,000 = 70 cards. Spread over three places. If one fails, the other two have to manage: × 1.5 = **105 cards**.\n\n**4. Memory per card:**\n\n| What | GB |\n|---|---|\n| Model (500 million numbers × 2 bytes) | 1 |\n| Intermediate results: 32 × 60 MB | 2 |\n| The next batch is already loading | 2 |\n| Basic load | 1 |\n| **Total** | **6** |\n\nSo a small card with 16 GB is enough. A big one for five times the price would be wasted here.\n\n**5. Network:** 70,000 × 3 KB = 210 MB per second. Not a problem. With photos instead of text, it would be *the* problem.\n\n**6. Do I need cards at all?** A processor server might manage 60 per second. That would be about 1,200 at peak, before the reserve. Then I compare the prices. With small models, processors often win, as they are available everywhere and can do something else at night.\n\n**7. Which number is decisive?** The \"20 per person\". If it is 60, I need three times as much. So this is the first one I would check with real data. And: does it have to be asked at each letter? If the app waits until somebody pauses for 300 ms, perhaps a third remains. That saves 70 cards, with one line of code.\n\n**8. Memory full:** this usually comes from *one* unusual request, such as a text a thousand times as long. So: cut off lengths, limit the size of the batch by *total length* and not by number. If it happens anyway: throw away this batch, try the requests one by one, and turn away the culprit. One request must never take the other 31 down with it, or even the whole copy.\n\n**9. The slowest 1%:** if a copy has not answered after 50 ms, ask a second one, and take whichever is quicker. Only for at most 5% of the requests, otherwise I double the load just when it is high.\n\n**10. And if everything is too much?** Then the app shows the five most frequent emojis. Hardly anybody will notice.\n\n**Before I order anything:** one card, real requests played back, and turn up the load until it is no longer on time. My 1,000 may well be 600 or 2,000.",
+      "followUps": [
+        "The model gets four times as large. What changes?",
+        "Users live all over the world. How does this change the peak?",
+        "How would you halve the costs?"
+      ],
+      "mistakes": [
+        "Calculating with the average instead of the peak.",
+        "No reserve for a failure.",
+        "Numbers without saying that they are assumptions."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-large-scale-inference-serving",
+        "https://arxiv.org/abs/2604.20420",
+        "https://github.com/triton-inference-server/server",
+        "https://aiconceptory.vercel.app/learn/production/mlops/packaging-serving"
+      ],
+      "reported": [
+        {
+          "company": "Waymo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-large-scale-inference-serving"
+        }
+      ]
+    }
+  ]
+}
