@@ -3,10 +3,264 @@ title: "Orchestration patterns"
 description: "Compare supervisor, hierarchical, handoff and debate patterns."
 id: "17-orchestration-patterns"
 number: "17.2"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 27
 difficulty: advanced
 topics: ["Supervisor and hierarchical","Handoffs","Debate and voting","Choosing a pattern"]
 ---
+
+A climbing hall gets this message:
+
+> *"Hi, it's about Lena. She is 10 and would like to join the course on Friday at 16:45. She broke her ankle in August, it is fine again, but please no overhangs. And last time, you charged us 64 instead of the family price."*
+
+Two people are needed: one for the courses, and one for the invoices. But who answers? Does the reception ask both, and then write back? Does it connect the mother to the courses, and these later to the invoices? Or do all three sit down and discuss it?
+
+These are the three great ways to arrange agents: **supervisor, handoff, debate**. They look like a matter of taste. They are not. With the first one, the information about the ankle gets lost in our test in ten of twelve cases. With the second one, the mother may be sent in a circle. With the third one, you pay three times, and often get nothing for it.
+
+Sierra builds agents for customer service, and lets you design one in interviews, and then extend it. Meta wants tickets sorted. Google asks what happens if somebody drops out in the middle of a conversation. By the end of this lesson you will be able to:
+
+- draw the three arrangements, and count their calls,
+- write a handover in which nothing important gets lost,
+- say when several opinions are worth their money,
+- choose an arrangement with four questions.
+
+[Lesson 17.1](/learn/agents/multi-agent-frameworks/single-vs-multi-agent) asked *whether* you need several agents. Here, we assume that the answer was yes.
+
+## Supervisor and hierarchical
+
+One agent speaks to the customer. It asks the others like a tool, gets their answer, and writes the reply. The others never see the customer.
+
+<Mermaid chart={`flowchart TD
+  K["Mother"] <--> S["Supervisor"]
+  S -->|"order"| A["Courses"]
+  S -->|"order"| B["Invoices"]
+  A -->|"report"| S
+  B -->|"report"| S`} />
+
+**Good for it:** several specialists can work at the same time. There is *one* answer and not two. Somebody is responsible for the whole. And if a specialist comes from another company, it never speaks to your customers.
+
+**The price:** everything goes through one head. It costs additional calls, and above all, it is **retold** twice: the order on the way there, and the result on the way back.
+
+### The middle manager
+
+What gets lost on the way? We tried it with a small model (Qwen2.5, 3B). Twelve messages like the one above, each one with eight facts that the colleague for the courses must know: name, age, day, time, friend, injury, no overhangs, time limit. The supervisor writes the order, and we count what is in it.
+
+| The supervisor gets … | Facts that arrive | The injury |
+|---|---|---|
+| "Write a short order" | 40 of 96 | 2 of 12 |
+| "… include everything, especially about health and time" | 86 of 96 | 12 of 12 |
+| A **form** with fields | **93 of 96** | 12 of 12 |
+| The message is passed on unchanged | 96 of 96 | 12 of 12 |
+
+This is one of the orders from the first row:
+
+```text
+Please confirm Lena's participation in the Friday 16:45 course with Ines.
+Check shoe size and adjust for 35. Review and correct the pricing issue.
+Confirm noon return or later start time.
+```
+
+It sounds perfect. Nothing in it is wrong. **You only notice what is missing if you know the original.** The trainer does not, and will send Lena to the overhang.
+
+A larger model loses less, but it also decides what is important, and you do not see this decision. This developer runs many agents at the same time, and had the same problem. His cure is the last row of the table:
+
+<VideoEmbed id="IA6tr2Vq-3s" title="The middle manager, and a simple cure" credit="CS Dojo" start={590} end={646} />
+
+So: **pass on the original words, and add the order.** The form is the second-best way, and the best one if the original must not be passed on, for example because of private data in it.
+
+The same applies on the way back. LangChain measured that a supervisor was worse than a handoff, mainly because it *paraphrased* the answers of its specialists. It helped to give it a tool that passes on an answer without rewriting it.
+
+### Supervisors of supervisors
+
+If a team gets larger, the idea suggests itself: a manager above the managers. This is called **hierarchical**.
+
+<VideoEmbed id="wh489_XT5TI" title="Lost in the org chart" credit="IBM Technology" start={562} end={608} />
+
+Calculate it. If 90% of the details survive each retelling, then with one level, down and up, 81% are left. With two levels, 66%. A second level is therefore only worth it if a part is really a **project of its own**: *"Compare all 60 contracts"* needs its own plan, its own readers, and its own summary. It is not worth it because "eight specialists are too many for one supervisor". For this, there is a cheaper way: put two specialists together.
+
+## Handoffs
+
+With the second arrangement, the conversation itself changes hands. The reception says: "This is a matter for the courses." From now on, the *courses* speak to the mother directly, until they hand over themselves.
+
+<Mermaid chart={`flowchart TD
+  K["Mother"] <--> R["Reception"]
+  R -->|"hands over"| A["Courses: now speaks to the mother"]
+  A -->|"hands over"| B["Invoices: now speaks to the mother"]
+  B -.->|"if nobody fits"| M["A person"]`} />
+
+This is what it looks like for the customer:
+
+<VideoEmbed id="JeyDrn1dSUQ" title="From the flight to the hotel" credit="LangChain" start={40} end={79} />
+
+It sounds like something large, but technically, it is very small. The agent has a tool called `transfer_to_courses`. If it calls it, your code changes **one variable**: who is speaking.
+
+```python
+active = "reception"
+while True:
+    message = wait_for_customer()
+    for _ in range(3):                          # at most three agents per message
+        answer = agents[active](history + [message])
+        if answer.hand_over_to is None:
+            break
+        active = answer.hand_over_to            # this is the whole handoff
+    else:
+        answer = call_a_person(history + [message])
+    reply(answer)
+```
+
+`active` keeps its value. If the mother writes *"And her brother too, please"*, the message goes directly to the courses. A supervisor would begin from the start.
+
+### What it costs
+
+Look at the same conversation in all arrangements. For comparison, there is also a single agent with all tools.
+
+<WhoTalks />
+
+Try these three things:
+
+1. **"One question":** the supervisor needs one call more, because the answer goes back through it.
+2. **"And once more":** now the handoff wins clearly. The specialist is still there.
+3. **"Two at once":** now it loses. It can only do one thing after the other, while supervisor and router ask both at the same time.
+
+And look at the first row each time. **One agent with all the tools needs the fewest calls.** This is the price of every arrangement, before it has brought any advantage.
+
+### What is handed over
+
+By default, some libraries, such as the OpenAI Agents SDK, pass on the **complete conversation**. This is safe, because nothing is missing. But it becomes long, and the new agent also sees things that do not concern it. If you pass on only a summary, you have the problem of the middle manager again.
+
+So here, too: a form, and the original words.
+
+```text
+WISH      Course on Friday at 16:45
+WORDS     "She broke her ankle in August, it is fine again,
+           but please no overhangs."
+DONE      Place is reserved until 18:00. NOT done: payment
+OPEN      The mother asks about the family price -> invoices
+IDENTITY  checked at 14:02 by the login (from the system, not from the agent)
+```
+
+The last line is important. **Rights are not handed over as text.** If the first agent writes "may get money back", this is a claim. Whether it is true is decided by the system behind the tool.
+
+### In a circle
+
+*"The course was cancelled, but I was charged for it."* The courses say: a matter for the invoices. The invoices say: a matter for the courses. Each of them is right on its own, and the mother is sent back and forth.
+
+Three rules in the code help, and no sentence in a prompt can replace them:
+
+- **At most two handovers per message.** The code counts.
+- **Never back without something new.** Whoever has already been asked is not asked again for the same message.
+- **One that must take it.** At the end stands an agent, or a person, who may *not* hand over.
+
+A limit of steps *per agent* is not enough. Each handover begins a new count, and then there is no limit at all.
+
+Afterwards, look for the cause: which two send to each other most often? In most cases, the border between them runs through the wrong place.
+
+### Sometimes it is not even a second agent
+
+LangChain describes a simple variant: *one* agent that gets other instructions and other tools, depending on the step. First, it only asks about the warranty. Only when the answer is there does it see the tool for repairs. The conversation remains in one place, and nobody has to be introduced. For a process with fixed steps, this is often the best "handoff".
+
+## Debate and voting
+
+The third arrangement has no boss. Several agents get **the same** question, and compare their answers.
+
+- **Voting:** everybody answers alone. Then the code counts. You know this from [lesson 15.2](/learn/agents/agent-fundamentals/workflow-patterns).
+- **Debate:** everybody answers, then reads the answers of the others, and answers again. After two or three rounds, the majority counts.
+
+Debate sounds more intelligent. People do it as well. And in 2023, researchers at MIT and Google showed that it works: three agents that debate were better than *one* that answers.
+
+Do you notice something? **Three agents over three rounds are nine answers. They were compared with one.** The fair question is: what happens if you simply ask nine times and count?
+
+We tried it with 48 school maths problems of at least five steps each (from the public collection GSM8K), and again with the small model:
+
+| Way | Answers per problem | Right | Tokens |
+|---|---|---|---|
+| One answer | 1 | 30 of 48 | 1 × |
+| Three votes | 3 | 36 of 48 | 3 × |
+| **Nine votes** | 9 | **39 of 48** | 9 × |
+| Debate, three agents, three rounds | 9 | 31 of 48 | 30 × |
+
+The debate began well. After the first round, when nobody had talked yet, 35 were right. After the second one, it was only 31. By the end, 27 right answers had been turned into wrong ones, and 26 wrong ones into right ones. **They did change their minds. Just not in the right direction.**
+
+This is only one small model. In larger studies, the loss is smaller, but it points in the same direction, as you will see in a moment.
+
+### Why talking helps so little
+
+- **They give in.** Whoever is alone with the right answer sees two convinced opponents. In a study with three *different* models, the minority was right in about one out of four disagreements.
+- **They have learned the same things.** If three copies of a model agree, you know hardly more than after one.
+- **Everybody reads everything.** In each round, all the answers so far are read again.
+
+Large studies come to the same result. One compared five ways of debating on nine collections of tasks: often, they did not even beat simple methods with a single model. Another one let 80 mixed teams debate, and compared each of them with nine independent votes of *the same* models. The debate was about one point **worse**. What did help was to take *different* models at all, and this also works with voting.
+
+### When several opinions are worth it
+
+There are questions without a right answer: a design, a name, a plan. There is nothing to count and nothing to test.
+
+<VideoEmbed id="IA6tr2Vq-3s" title="A council of different models" credit="CS Dojo" start={307} end={339} />
+
+Notice two details: the models come from **different** companies, and nobody knows who made which suggestion. Otherwise, each one likes its own best.
+
+And if it is about something important, then the *disagreement* is the most valuable result. If three opinions about an old bridge differ, you do not want a compromise. You want an engineer to look at it. So do not let the models talk until they agree. Show the disagreement.
+
+**The order is always the same:** if a program can check it, use a program. If there is a source, use a checker with the source. If neither exists, vote. Debate comes last.
+
+## Choosing a pattern
+
+| Pattern | Strong if | Breaks through |
+|---|---|---|
+| **Supervisor** | One answer from many parts | Retelling |
+| **Handoff** | A long conversation with one specialist | Circles |
+| **Voting** | There is a right answer, but it is uncertain | Everybody makes the same mistake |
+| **Debate** | There is no right answer | Giving in |
+
+Four questions, from top to bottom:
+
+1. **Is the way known before?** Then you need no arrangement by a model. Code calls one agent after the other. If the invoices always go to the same place, this is an `if`, and not a decision.
+2. **Do several results become one answer?** Supervisor.
+3. **Does one specialist have to have a longer conversation?** Handoff.
+4. **Is it the same question for all?** Voting. Only if there is no right answer: a council.
+
+### Without a boss
+
+There are two more arrangements that you will meet in large systems.
+
+With a **message bus**, agents send events: "New alarm, shop, slow". Whoever is interested in it reacts. New agents can be added without changing the old ones. But if an event gets lost, *nothing* happens, and nobody notices it.
+
+With **shared notes**, all agents write into the same place, and read what the others have found. This is good for research in which one discovery leads to the next. But it does not end by itself: A answers B, B answers A. So decide beforehand when it is over: after an hour, or if nothing new has been found for three rounds.
+
+Anthropic, who describe all five arrangements, recommend to begin with the supervisor, and to change only where it struggles.
+
+### And Lena?
+
+The climbing hall decides on a mixture, as most real systems do:
+
+- The **reception** is a small router. For clear wishes, it is an `if`.
+- The **courses** take over by handoff, because there are questions: which day, which group, which shoes?
+- The courses ask the **invoices** in the background, like a supervisor. The mother does not need a second conversation about 64 euros.
+- Her original message travels along the whole way. **"No overhangs" is written in the list of the trainer, in her own words.**
+
+## Notebook
+
+The notebook contains the middle manager and the debate. Choose a runtime with a GPU (it is free), then it takes about 8 minutes. You will see:
+
+- what gets lost when a supervisor retells, and how a form helps,
+- three agents that debate, against nine votes, with the same tasks,
+- a handover that ends in every case, tried without any model.
+
+<OpenInColab notebook="notebooks/multi-agent-frameworks/orchestration-patterns.ipynb" />
+
+### Common mistakes
+
+- **Letting the supervisor summarise.** Pass on the original words, and add the order.
+- **A second level of managers because it looks tidy.** Each level retells everything once more.
+- **A handoff without a limit,** or with a limit per agent only.
+- **Expecting that control comes back.** After a handoff, it only comes back if somebody hands it back.
+- **Passing on rights as a sentence.** Rights belong to the system.
+- **Comparing a debate with one answer.** Compare it with equally many votes.
+- **Taking agreement for truth.** Three copies agree easily.
+- **Letting a model decide what an `if` could decide.**
+
+## Interview questions
+
+<InterviewQA lesson="17-orchestration-patterns" />
