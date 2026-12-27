@@ -287,9 +287,9 @@ export const curriculum: Tab[] = [
       mod(18, 'protocols-claude-ecosystem', 'Agent protocols & the Claude ecosystem', true, 'intermediate', [
         ['mcp', 'Model Context Protocol (MCP)', 'h', 'Explain MCP hosts, clients, servers and what they expose.', ['Hosts, clients and servers', 'Tools, resources and prompts', 'Transports and auth', 'Why MCP exists'], 26],
         ['build-mcp-server', 'Lab: build an MCP server', 'l', 'Build an MCP server and connect it to an assistant.', ['Define a tool', 'Run the server', 'Connect it to a client', 'Test and debug'], 30],
-        ['agent-skills', 'Agent Skills', '', 'Package reusable expertise as Agent Skills.', ['What a skill contains', 'Progressive disclosure', 'Writing a good skill', 'Skills vs tools']],
-        ['agents-md-claude-md', 'AGENTS.md and CLAUDE.md', '', 'Write project instruction files that coding agents follow.', ['What goes in these files', 'Scope and layering', 'What to avoid', 'Keeping them current']],
-        ['open-standards', 'Open standards', '', 'Know which agent standards are open and who hosts them.', ['MCP, Agent Skills, AGENTS.md and A2A', 'Agentic AI Foundation', 'Why open standards matter', 'What may change']],
+        ['agent-skills', 'Agent Skills', '', 'Package reusable expertise as Agent Skills.', ['What a skill contains', 'Progressive disclosure', 'Writing a good skill', 'Skills vs tools'], 24],
+        ['agents-md-claude-md', 'AGENTS.md and CLAUDE.md', '', 'Write project instruction files that coding agents follow.', ['What goes in these files', 'Scope and layering', 'What to avoid', 'Keeping them current'], 23],
+        ['open-standards', 'Open standards', '', 'Know which agent standards are open and who hosts them.', ['MCP, Agent Skills, AGENTS.md and A2A', 'Agentic AI Foundation', 'Why open standards matter', 'What may change'], 20],
         ['case-study-claude-code', 'Case study: Claude Code', 'c', 'Learn agent design by taking Claude Code apart piece by piece.', ['Agent loop and CLAUDE.md', 'Sub-agents, skills and hooks', 'Plugins, MCP and permission modes', 'Lessons for your own agents']],
         ['comparing-assistant-stacks', 'Comparing assistant stacks', 'a', 'Compare Claude, ChatGPT/Codex and Gemini agent stacks at a concept level.', ['Shared building blocks', 'Where stacks differ', 'Portability between them', 'How to choose']],
       ]),

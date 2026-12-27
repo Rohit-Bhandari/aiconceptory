@@ -103,6 +103,9 @@ import { PrintJob } from '@/components/lesson/PrintJob';
 import { WhenItBreaks } from '@/components/lesson/WhenItBreaks';
 import { WhatRunsAgain } from '@/components/lesson/WhatRunsAgain';
 import { WhichCopy } from '@/components/lesson/WhichCopy';
+import { WhichSkill } from '@/components/lesson/WhichSkill';
+import { WhatIsRead } from '@/components/lesson/WhatIsRead';
+import { WhoReadsIt } from '@/components/lesson/WhoReadsIt';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
 import { NineSeconds } from '@/components/lesson/NineSeconds';
 import { AskFirst } from '@/components/lesson/AskFirst';
@@ -237,6 +240,9 @@ export function getMDXComponents(components?: MDXComponents) {
     WhenItBreaks,
     WhatRunsAgain,
     WhichCopy,
+    WhichSkill,
+    WhatIsRead,
+    WhoReadsIt,
     WhatTheModelReads,
     NineSeconds,
     AskFirst,
