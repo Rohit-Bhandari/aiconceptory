@@ -3,10 +3,205 @@ title: "Reproducibility and experiment tracking"
 description: "Make experiments repeatable with versioning and tracking."
 id: "21-reproducibility-tracking"
 number: "21.4"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 12
+minutes: 24
 difficulty: intermediate
 topics: ["Data and model versioning with DVC","MLflow and W&B","Pinned environments","What to log"]
 ---
+
+An avalanche service publishes a danger level for every valley each morning. A model helps with this. In April, a letter arrives: there was an accident on 14 January. **On what basis did the model say "moderate" that day?**
+
+Lena looks in the folder. There is `model_final.pkl`. Next to it `model_final2.pkl`, and `model_final_REALLY.pkl`. The table with the measurements has the same name as in January, but since then 90 days have been added, and somebody has corrected a station. The code has been changed 60 times. Lena starts the training once more, and the model says "considerable".
+
+Is that the better model? The other data? Chance? *Nobody can say.* And that is the actual answer to the letter.
+
+This happens in good teams too. In 2026, researchers ran 12,106 old notebooks from Kaggle again. **Only 26% still gave the same result.**
+
+Interviewers ask about it because it shows whether you have ever had to stand by a result. Capital One lets you design tests for a pipeline that anybody can run again. Netflix wants a whole portal for experiments and models. And the short version comes nearly everywhere: "What do you need to rebuild a model from six months ago?" By the end of this lesson you will be able to:
+
+- keep versions of data and models, without filling up your Git,
+- write down experiments so that you can compare them,
+- fix the environment, and say what "the same result" even means,
+- decide what is recorded, and what had better not be.
+
+*The avalanche service is invented. Versions and studies are as of December 2026.*
+
+## Data and model versioning with DVC
+
+Code belongs in Git, that is clear. But a model consists of code **and** data. Git is made for small text files. With a table of 5 gigabytes, every copy of the project would become huge.
+
+The solution is a trick that is explained most nicely with a thick book:
+
+<VideoEmbed id="UbL7VUpv1Bs" title="The book does not fit into the box" credit="DVCorg" start={93} end={231} />
+
+So Git gets a *note*, and the book stands on a shelf. **DVC** does exactly this. On the note, there is not a place but a **fingerprint** of the file (a *hash*). If you change a single character, the fingerprint is completely different. If the content is the same, the fingerprint is the same, no matter what the file is called.
+
+```bash
+dvc add measurements.csv                      # the big file goes on the shelf
+git add measurements.csv.dvc .gitignore       # the note goes into Git
+git commit -m "Measurements until 14 January"
+git tag january
+dvc push                                      # shelf in the cloud, for the others
+```
+
+And in April, back to January:
+
+```bash
+git checkout january      # old code, old note
+dvc checkout              # fetches the matching file from the shelf
+```
+
+One command for the code, one for the data. If you forget the second one, you have the old code with the *new* data. This is a classic mistake with DVC.
+
+### Only calculate what has changed
+
+If every file has a fingerprint, something else becomes possible. You write down once which step needs which files. Then DVC knows by itself what has to be calculated again:
+
+<StepsAgain />
+
+Take a close look at the last case, "a new version of a library". The tool says "nothing has changed", and is wrong. It only knows what you have told it. This applies to *every* tool in this lesson.
+
+### Does it have to be DVC?
+
+No. The idea is what counts: **old versions never change, and each one has a name.**
+
+| Your data | What fits |
+|---|---|
+| Files, a small team | DVC (free, since 2025 part of lakeFS) |
+| Very many files in the cloud | lakeFS, or versions in the storage itself |
+| Tables in a data warehouse | Delta Lake, Iceberg: "the table as of 14 January" |
+| One small table | A copy with the date in its name. Really! |
+
+With tables, look at how long old states are kept. Often it is only a few days or weeks. For anything you may have to explain later, make a fixed copy.
+
+**One question comes too late in most projects:** somebody demands that their data be deleted. Then it also has to disappear from the old versions, and with that, the old model can no longer be rebuilt exactly. So keep personal data out of versioned files if you can, and store a number instead of the name.
+
+## MLflow and W&B
+
+Now you know *what* went in. But which of the 50 attempts was the good one, and why?
+
+<VideoEmbed id="KEViRDdfWIM" title="A scorebook for experiments" credit="SyntaxPilot" start={42} end={161} />
+
+A **run** is one attempt. An **experiment** is a group of runs for the same question. In code, it is a few lines around your training:
+
+```python
+import mlflow
+
+mlflow.set_experiment("avalanche")
+with mlflow.start_run(run_name="deeper trees"):
+    mlflow.log_params({"depth": 6, "seed": 7})
+    mlflow.set_tags({"data": "a41f09c2", "why": "too many false alarms at 'low'"})
+    ...                                           # train here
+    mlflow.log_metric("missed_days", 3)
+    mlflow.log_artifact("model.bin")
+```
+
+Afterwards, `mlflow ui` shows all runs in the browser as a table. Sort, compare two, look at the curve. Without any setup, everything lands in a small database file next to your code (`mlflow.db`).
+
+The line that nearly everybody leaves out is `why`. The numbers tell you *what* you tried. In three months, you will want to know what you *had in mind*.
+
+| | Strong at | Think of |
+|---|---|---|
+| **MLflow** (3.19) | Free, on your own computers, also keeps the released models | Somebody has to run the server |
+| **Weights & Biases** | The nicest curves, working together, large trainings | Free to start, paid for companies |
+| **Trackio** | Tiny, free, similar commands to W&B | Young, still changes a lot |
+
+Do not be confused by the names: CoreWeave bought Weights & Biases in 2025, and now sells it as part of **CoreWeave Forge**. In the code and in job adverts, it is still `wandb` and W&B.
+
+Which one? Whichever your team already has. A table that everybody fills in beats a perfect tool that two people use.
+
+### From a run to a released model
+
+Fifty runs, one of them goes live. For this, there is the **registry**: a list with version 1, 2, 3. Each one points back to its run. And one *movable label* says which one counts: `champion` is version 7. The program that makes the predictions only ever asks for `champion`. Going back means moving the label.
+
+This closes the chain. *Prediction from 14 January → version 7 → run → code, data, settings.* Lena could have answered the letter in ten minutes, if the first link had been there: **store the version of the model with every prediction.**
+
+## Pinned environments
+
+"It works on my computer" has a reason: your computer has other versions installed. You write `scikit-learn` in the list of what you need, and today you get a different one than in January.
+
+There are three levels. Each one catches what the one before lets through:
+
+| Level | What it fixes | What is still open |
+|---|---|---|
+| **A list with exact versions,** `scikit-learn==1.9.0` | What *you* use | What your libraries use in turn |
+| **A lock file,** such as `uv.lock` | Really all packages | Operating system, graphics driver |
+| **A container image** (Docker) | Nearly everything | The computer itself |
+
+For most projects, the lock file is the best start: one command writes it, it belongs in Git, and `uv sync --locked` installs exactly what is in it. If list and lock file do not match, it stops instead of quietly picking something else.
+
+Do not rely on being able to rebuild the old environment later. The researchers from the beginning tried it: they installed the versions *of that time* for all the notebooks. The result got worse, from 26% down to **12%**. Old packages no longer fit together, and the images from back then had been deleted. So **keep the finished image,** not only the instructions for it.
+
+### The same seed, and still different?
+
+Much in training is chance: how the data are shuffled, what the network starts with. A **seed** makes chance repeatable. Set it, and log it.
+
+But on a graphics card, thousands of small sums are added up in a different order each time. Computers round after each step. So a different order gives a slightly different result. You can force a fixed order. This often makes it slower. And PyTorch itself says: not even then is the same result guaranteed on another computer or with another version.
+
+So ask *how equal* it has to be:
+
+| | Means | Enough for |
+|---|---|---|
+| **Same digits** | Every number is identical | Searching for a mistake, some audits |
+| **Same score** | 91.2% instead of 91.3% | Nearly everything |
+| **Same conclusion** | B is still better than A | Research, decisions |
+
+For the middle row, you have to know how much is normal. In 2021, a researcher trained the same small network with **10,000 different seeds**. The worst got 89.0%, the best 90.8%. Nothing was different except chance! So whoever tries out many seeds and shows the best one is not showing a better model. They are showing luck.
+
+## What to log
+
+Imagine that somebody else has to rebuild your model, and you are on holiday:
+
+| Record | How | Without it |
+|---|---|---|
+| **Code** | Git commit, *and* whether something was not saved | "It was roughly this version" |
+| **Data** | Fingerprint of training and test part | The table has 90 more days |
+| **Settings** | All of them, also those you did not touch | The default value has changed in the new version |
+| **Environment** | Fingerprint of the lock file or image | Different library, different result |
+| **Seed** | One number | Chance |
+| **Result** | Several numbers, *and* the individual predictions | "Why was 14 January wrong?" |
+| **Why** | One sentence | Somebody tries the same again |
+
+**The program should write this down, not you.** What has to be done by hand is forgotten on the third day.
+
+**Record the failures too.** This is not only about honesty. If you tried 200 settings and show the best one, part of its lead is luck. Whoever sees only *one* run in the table cannot know this. If they see 200, they will ask.
+
+**And what does not belong in there?**
+
+- *Passwords and keys.* They sneak in when somebody records "all settings". Look at your own table once.
+- *Real people's data,* for example 20 sample rows as an illustration.
+- *Everything, every second.* A copy of the model every ten minutes fills the storage. Keep the best and the last one.
+
+### The Friday test
+
+You will only find out whether all this works by doing it. Once a month: somebody who did not build the model gets **only its number**, and rebuilds it. An empty computer, no questions allowed. If the score comes out within the normal range: good. If not, you have found the gap on a quiet Friday, and not when a letter arrives.
+
+**The avalanche service** did this test in May. The first time, it took four days. The missing piece was a small table with corrections that was only on Lena's laptop. In June, it took two hours. And every danger level now has a number next to it: version 7, data `a41f09c2`. Nobody ever looks at it. That is fine.
+
+## Notebook
+
+In the notebook, you build both tools in miniature. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- write a shelf that stores files under their fingerprint, and go back in time,
+- let a small pipeline only calculate what has changed,
+- write a logbook for runs, and rebuild an old model from its entry alone,
+- measure how much is chance, and how lucky the best of 200 attempts is.
+
+<OpenInColab notebook="notebooks/mlops/reproducibility-tracking.ipynb" />
+
+### Common mistakes
+
+- **Versioning the code and not the data.**
+- **`git checkout` without `dvc checkout`.**
+- **Packages without exact versions,** or only those you use directly.
+- **Taking "same seed" to mean "same result".**
+- **Only recording the best run.**
+- **Not writing down the reason.**
+- **Predictions without the version of the model.**
+- **Never having tried a rebuild.**
+
+## Interview questions
+
+<InterviewQA lesson="21-reproducibility-tracking" />

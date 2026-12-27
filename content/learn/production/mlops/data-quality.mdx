@@ -3,10 +3,181 @@ title: "Data quality and validation"
 description: "Validate data before it reaches a model."
 id: "21-data-quality"
 number: "21.3"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 13
+minutes: 24
 difficulty: intermediate
 topics: ["Schema checks","Data tests","Label quality","Lineage"]
 ---
+
+In spring 2022, the games company **Unity** had to explain a bad quarter to its shareholders. One of the reasons was a model that decides which advert a player gets to see. A fault in the platform had made it less accurate. On top of that, a large customer had delivered bad data, and it went straight into the training. Unity estimated the damage of both for the year at about **110 million dollars**.
+
+Nothing had crashed. There was no error message. A model eats *everything* you give it, and always comes up with an answer.
+
+This is the difference from ordinary software. If a program gets a word instead of a number, it stops. If a model gets grams instead of kilograms, it calculates on, and is wrong with great confidence.
+
+So somebody has to stand at the door. Interviewers like this topic, because it shows whether you have ever worked with real data. Zoox asks for five checks for a table of card payments. OpenAI gives you labels from good and bad annotators, and you have to find out who is who. Faire wants to know how you keep the data behind the models trustworthy. By the end of this lesson you will be able to:
+
+- describe what a file has to look like, and let a program check it,
+- find data that has the right form but is still wrong,
+- judge how good your labels are, and find the wrong ones,
+- say where a number comes from, and who is affected if it is wrong.
+
+*The parcel service in the examples is invented. Versions and studies are as of December 2026.*
+
+## Schema checks
+
+A parcel service wants to know every evening how many vans it needs tomorrow. A model calculates this from the weight of the parcels. The file comes from the scales in the depots.
+
+A **schema** is the description of this file: which columns, which type, what is allowed. Like the form at an office: this field has to be filled in, and a date belongs in that one.
+
+```python
+import pandera.pandas as pa
+
+parcels = pa.DataFrameSchema({
+    "id":     pa.Column(str, unique=True),
+    "weight": pa.Column(float, pa.Check.in_range(0.05, 40), nullable=False),
+    "depot":  pa.Column(str, pa.Check.isin(["north", "south", "harbour"])),
+}, strict=True)                       # unknown columns are reported as well
+
+parcels.validate(df, lazy=True)       # lazy: list all problems, not only the first
+```
+
+Pandera is one of several tools for this. Great Expectations and Soda do similar things, with reports for the whole team. For the start, ten lines of your own are enough.
+
+Look at the number 40. No computer knows that a parcel here weighs at most 40 kilograms. **The person at the depot knows it.** Half an hour with them brings more than any tool.
+
+### The contract
+
+Who tells you *before* a column is renamed? Nobody, as long as nobody knows that you use it. That is why you write the schema down together with whoever delivers the data: columns, units, when it comes, whom to call. This is called a **data contract**. The check then does not only run at your place, but already at theirs, *before* the change goes out.
+
+### And if something is wrong?
+
+Not every mistake is a reason to stop everything:
+
+| What? | Example | What to do |
+|---|---|---|
+| **The whole file is broken** | Column missing | Stop. Continue with yesterday's, and say so |
+| **Single rows are broken** | 2% without a weight | Put them aside, go on, report it |
+| **Strange, but possible** | 60% more than usual | Go on, but a person has a look |
+
+Putting aside means: into a table of their own, with the reason. Not deleting. Otherwise, nobody ever finds out that all of the 2% come from the same broken scale.
+
+## Data tests
+
+A schema looks at the *form*. But 4,000 instead of 4 is also a number. So there is a second kind of check, which looks at the *content*, and compares it with what you know. Here is the idea in the words of somebody who uses it:
+
+<VideoEmbed id="NWNmTsZteJA" title="Why data needs tests of its own" credit="JorikTech" start={36} end={119} />
+
+Five questions find most of it:
+
+| Question | Check |
+|---|---|
+| **Is everything there?** | Number of rows, compared with last week |
+| **Is it filled in?** | Share of empty cells per column |
+| **Is it there only once?** | Each number once |
+| **Does it fit together?** | Every parcel belongs to a depot that exists |
+| **Does it look like usual?** | Average, compared with last week |
+
+Now you are at the door. Eight files arrive. Six of them are broken, two are fine. Which checks do you switch on?
+
+<CatchTheFile />
+
+Three things you have probably noticed:
+
+**1. The limit always hurts somewhere.** Strict: you wake people up because of an ordinary quiet day. Generous: half a file slips through. If an alarm is wrong three times, nobody looks the fourth time.
+
+**2. Knowledge beats limits.** The Christmas file is not broken, it is Christmas. If you compare it with *the same week last year* instead of with last week, the problem is gone, and you can be strict.
+
+**3. One thing gets through every time.** A scale that weighs a tenth too little produces perfectly normal numbers. No check of the file can find this. Somebody has to put a parcel on a second scale. We will come back to this in a moment.
+
+### Three checks that do not check
+
+These mistakes sit in the check itself, and that is what makes them so nasty. All is green, so everybody stops thinking about it.
+
+- **Empty cells slip through.** `WHERE NOT (weight >= 0)` is supposed to find bad weights. But if a cell is empty, the answer in SQL is neither yes nor no, and the row is *not* shown. So also ask `OR weight IS NULL`.
+- **An empty file is perfect.** "No row has a negative weight" is true if there are no rows. So first count, then check.
+- **The check did not run at all.** In September 2026, somebody described how the final check before their releases was green for two weeks. It had only asked: "Was a mistake found?" No, as part of the checks had not been carried out. A check needs three answers: *good, bad,* and *I don't know*. And "I don't know" is not green.
+
+So before you trust a check, **break a file on purpose** and see whether it goes red.
+
+## Label quality
+
+A label is the right answer that a model learns from: "this is a cat", "this parcel is damaged". Somebody gave this answer. People get tired, misclick, or see things differently.
+
+<VideoEmbed id="AzU-G1Vww3c" title="Not every wrong label is wrong in the same way" credit="MIT, Introduction to Data-Centric AI" start={70} end={210} />
+
+How common is this? In 2021, researchers checked the *test* parts of ten famous collections. On average, at least **3.3%** of the labels were wrong. For ImageNet, probably the most used collection of pictures of all, a new check in 2026 even came to about **12%**.
+
+Wrong labels in the *training* part make a model somewhat worse. Wrong labels in the *test* part are more dangerous: then your ruler is crooked. In the study, a small model was suddenly better than a large one as soon as the labels were corrected. So **repair the test part first.**
+
+### Three ways to find wrong labels
+
+**1. Let two people do the same.** Give 200 examples to two people, independently of each other. If they disagree often, do not look for the culprit first. Read the cases. Usually the *instructions* are unclear: does a dented box count as "damaged"?
+
+**2. Mix in examples with a known answer.** One in twenty. This shows who is careless, and also when somebody gets tired.
+
+**3. Ask a model.** Train it on one part of the data, and let it judge the *other* part, which it has never seen. Where it is very sure and the label says something else, a person has a look. Two warnings:
+
+- Never let it judge what it has trained on. It has learned the mistakes by heart.
+- It only gives you suspects. In the study, just **half** (51%) of them were really wrong. So a person decides, and nothing is changed automatically.
+
+And the opposite of a broken label is sometimes simply a hard question. If three experts give three answers, there may be no right one. Then write "unclear", or keep all three votes.
+
+### The scale, once more
+
+The weight of the parcel is a measured value and not an opinion. Still, the same applies: *somebody has to check a sample against the truth.* Twenty parcels a week per depot, on a second scale. This costs an hour. No statistics can replace it.
+
+## Lineage
+
+On Thursday, the planner calls: "Your model says 31 vans. We need 24. What's going on?" You now need to know where the 31 comes from: which model, which table, which file, which scale. This path is called **lineage**.
+
+<VideoEmbed id="gFysgigJ9Eo" title="Lineage in its simplest form" credit="The Data Governance Coach" start={36} end={159} />
+
+You use it in two directions:
+
+| Direction | Question | Example |
+|---|---|---|
+| **Back** | Why is this number wrong? | 31 vans ← table ← file of the harbour ← scale 3 |
+| **Forward** | Who else is affected? | Scale 3 → vans, invoices, the model from Monday |
+
+The second one is forgotten more often. You find the broken scale and repair it. But the file from last week is still in the training data, and the invoices have gone out.
+
+You do not have to draw this by hand. Tools for pipelines such as Airflow and Dagster can record it, and with **OpenLineage** there is an open format for it. For a small project, three things in every table are enough:
+
+- **From where:** the name of the source file,
+- **When:** the time of the run,
+- **With what:** the version of the code.
+
+Then "Which rows come from the broken file?" is one query, and not a week of detective work.
+
+And start at the end, as advised in the video. Take the *one* number that matters most, and trace it back. A map of everything is out of date before it is finished.
+
+**The parcel service** started with four checks: columns, empty cells, each number once, and quantity compared with last week. In the first month, there were two alarms. One was the harbour depot: a new scale, set to grams. The model would have ordered several hundred vans. It got yesterday's file instead, with a note. The other was a public holiday that nobody had thought of. Since then, there has been a calendar.
+
+## Notebook
+
+In the notebook, you build the door yourself. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- write a small schema check that lists all problems at once,
+- see how a check can be green although something is broken,
+- choose a limit from the past, instead of guessing it,
+- find wrong labels with a model, and see why it must not judge its own training data.
+
+<OpenInColab notebook="notebooks/mlops/data-quality.ipynb" />
+
+### Common mistakes
+
+- **Only checking the form.** Grams are also numbers.
+- **Stopping everything because of two bad rows,** or going on although half of the file is missing.
+- **Limits by gut feeling,** instead of from the last few weeks.
+- **Deleting bad rows quietly.**
+- **Never testing the check.**
+- **Cleaning the training labels, and forgetting the test.**
+- **Letting a model change labels on its own.**
+- **Repairing the source, but not what it has already damaged.**
+
+## Interview questions
+
+<InterviewQA lesson="21-data-quality" />

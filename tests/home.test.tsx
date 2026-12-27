@@ -80,8 +80,9 @@ describe('LossLandscape', () => {
     vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
     vi.stubGlobal('cancelAnimationFrame', () => {});
     render(<LossLandscape />);
+    const beforePlay = performance.now() - 1; // fixed before the click, so a busy computer cannot push it past Play
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
-    expect(() => act(() => frames.at(-1)!(performance.now() - 50))).not.toThrow();
+    expect(() => act(() => frames.at(-1)!(beforePlay))).not.toThrow();
     expect(screen.getByText('Rolling…')).toBeTruthy();
     expect(screen.getByText(/^Step 0 /)).toBeTruthy();
   });

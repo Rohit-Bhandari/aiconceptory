@@ -1,0 +1,353 @@
+{
+  "lesson": "21-data-quality",
+  "researched": "2026-12-27",
+  "questions": [
+    {
+      "id": "five-checks-payments",
+      "tier": "must",
+      "question": "You look after a table with card payments and refunds, and a table of shops. Propose at least five checks, and write two of them.",
+      "tests": "Uniqueness, null/negative incl. three-valued logic, referential integrity, refund logic (exists, is purchase, same user/vendor, sum<=original, later time), freshness/volume, distribution; returns failing rows; empty table; severity.",
+      "answer": "**I go from simple to subject knowledge: is every number unique, is everything filled in, does every payment belong to a shop that exists, does each refund match its purchase, and does today look like a normal day? The refunds are the most interesting part, because only they show that I have understood the business.**\n\n| Check | What it finds |\n|---|---|\n| 1. `transaction_id` is unique | The file was loaded twice |\n| 2. Amount, time, customer filled in, amount above 0 | Holes, swapped signs |\n| 3. Every `vendor_id` exists in the shop table | A new shop that nobody has entered |\n| 4. A refund belongs to a *purchase*, and is not larger than it | Mistakes that cost real money |\n| 5. Number of rows and total, compared with the same day last week | Half a file, cents instead of euros |\n\n**Two of them, in a form that returns the bad rows.** Not only \"wrong\", but which ones:\n\n```python\nimport sqlite3\ndb = sqlite3.connect(\":memory:\")\ndb.execute(\"CREATE TABLE t(id, customer, euros, type, refund_of)\")\ndb.executemany(\"INSERT INTO t VALUES (?,?,?,?,?)\", [\n    (1, 7, 40, \"PURCHASE\", None), (2, 7, 25, \"REFUND\", 1), (3, 7, 25, \"REFUND\", 1),   # together 50 of 40\n    (4, 8, None, \"PURCHASE\", None), (5, 9, 10, \"REFUND\", 99)])                          # no amount; purchase 99 does not exist\n\nbad_amount = \"SELECT id FROM t WHERE euros <= 0 OR euros IS NULL\"\nbad_refund = '''\nSELECT r.refund_of, SUM(r.euros), MAX(p.euros)\nFROM t r LEFT JOIN t p ON p.id = r.refund_of AND p.type = 'PURCHASE' AND p.customer = r.customer\nWHERE r.type = 'REFUND'\nGROUP BY r.refund_of\nHAVING MAX(p.euros) IS NULL OR SUM(r.euros) > MAX(p.euros)'''\nprint(db.execute(bad_amount).fetchall())   # [(4,)]\nprint(db.execute(bad_refund).fetchall())   # [(1, 50, 40), (99, 10, None)]\n```\n\n**Three details I would mention while writing:**\n- `OR euros IS NULL` is not decoration. With an empty cell, `euros <= 0` is neither true nor false in SQL, and the row would silently be missing from the result.\n- *Several* refunds for one purchase. Each one alone is fine (25 of 40). Only the **sum** is wrong. So I group first.\n- `LEFT JOIN`, so that refunds *without* a purchase stay visible. With an ordinary `JOIN`, exactly the worst cases would disappear.\n\n**What happens when a check goes red?** Checks 1 and 5 stop the load, since then the whole file is suspicious. With 2 to 4, I put the rows aside and go on, unless it is more than, say, 1%.\n\n**And before all of them: are there any rows at all?** On an empty table, all five are green.",
+      "followUps": [
+        "A purchase was last month, and the refund comes today. What does this mean for your check?",
+        "A shop is new and is only entered in the evening. What do you do with its payments?",
+        "How would you check the currency?"
+      ],
+      "mistakes": [
+        "Only listing \"no empty cells, no duplicates\".",
+        "A `JOIN` that drops the broken refunds.",
+        "Forgetting that a purchase can be refunded in parts."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-transaction-data-quality-checks",
+        "https://arxiv.org/abs/2612.23535",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-quality"
+      ],
+      "reported": [
+        {
+          "company": "Zoox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-transaction-data-quality-checks"
+        }
+      ]
+    },
+    {
+      "id": "two-percent-bad",
+      "tier": "must",
+      "question": "2% of the incoming records fail your check. Do you stop the pipeline?",
+      "tests": "Depends: is it random or concentrated; can rows be separated; cost of missing vs wrong; quarantine; threshold & trend; segment; downstream notice; replay; per-consumer; baseline rate.",
+      "answer": "**Usually not. I put the 2% aside, let the rest through, and report it. But first I look at two things: is it always 2%, and who are the 2%? If they all come from the same place, that is a hole and not a small percentage.**\n\n*Example: a bank for blood donations receives messages from its fridges, 50,000 a day. 1,000 fail the check.*\n\n**Question 1: is that new?** If it has been 2% for months, it is a known weakness, and we will repair it calmly. If it was 0.1% yesterday, something broke this morning. So the *jump* is the alarm, and not the 2%.\n\n**Question 2: how are they distributed?**\n\n| Picture | Meaning | What I do |\n|---|---|---|\n| 2% everywhere | A few messages get damaged | Put aside, go on |\n| **100% of one hospital**, 0% of the others | One hospital is blind | Go on for the others. *Call this one immediately* |\n| All with type \"B\" | A new device, a new format | Repair the rule. The data may be fine |\n\nAn average hides row 2. That is why I always look per source.\n\n**Question 3: what is worse, a missing row or a wrong one?**\n\n- Prediction for tomorrow's demand: 2% missing hardly matters. → Go on.\n- Alarm \"fridge too warm\": a missing message can cost blood. → *Every* message put aside is itself an alarm.\n- Accounts: the total has to be exact. → Stop, or publish as \"preliminary\".\n\nSo the same 2% leads to different decisions, depending on who reads the data. The pipeline can do both: the forecast gets it at once, the accounts wait.\n\n**What \"putting aside\" needs so that it does not become a rubbish bin:**\n1. The *unchanged* record, the reason, and the time.\n2. Somebody who is responsible, with a deadline. Otherwise 400,000 records are lying there after a year.\n3. A way back: rule repaired → send them through again. For this, the pipeline has to cope with something arriving twice.\n\n**My rule at the end,** to write down and not to decide at three in the morning: below 0.5% log only. 0.5 to 5% go on and report. Above 5%, *or* one source completely gone: stop. I take the numbers from the last three months, and discuss them with those who use the data.\n\n**One sentence that matters to me:** stopping is not automatically the safe choice. If the pipeline stops, the model works with yesterday's data. Sometimes that is worse than 98% of today's.",
+      "followUps": [
+        "The 2% come mostly from older people. What does this mean for a model?",
+        "After a week, you repair the rule. What do you do with the records put aside?",
+        "How do you notice that 2% are missing *before* they reach you?"
+      ],
+      "mistakes": [
+        "\"Yes, always stop\" or \"no, never\" without asking who uses it.",
+        "Only looking at the average.",
+        "Deleting the bad records."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-data-quality-and-observability-pipeline",
+        "https://arxiv.org/abs/2609.30307",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-quality"
+      ],
+      "reported": [
+        {
+          "company": "Point72",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-data-quality-and-observability-pipeline"
+        }
+      ]
+    },
+    {
+      "id": "checks-before-training",
+      "tier": "must",
+      "question": "Which checks do you put in front of a training job? And what do they not find?",
+      "tests": "Schema, volume, nulls, ranges, uniqueness, freshness; ML specific: label balance, leakage, train/test overlap, train-serving parity, slice coverage; limits; small-cost first; what not found: consistent bias, label errors, plausible wrong.",
+      "answer": "**In three layers: form, content, and what is special about training. The first two are the same as for any table. The third is forgotten most often: are the same cases in training and test, does a column give away the answer, and does the label mean the same as last time? And one thing no check finds: data that are wrong but look completely normal.**\n\n*Example: a model predicts which lifts will break down next week.*\n\n| Layer | Check | Caught in this example |\n|---|---|---|\n| **Form** | Columns, types, allowed values | `floor` is suddenly text (\"G\", \"1\") |\n| **Content** | Quantity, empty cells, average, newest day | Data end on the 3rd, today is the 20th |\n| **Training** | Share of the label compared with before | Breakdowns 4% → 0.3%: the repair list was not delivered |\n| | Same lift in training *and* test? | Test score far too good |\n| | One column alone predicts nearly perfectly? | `technician_id` is only filled in *after* a breakdown |\n| | Enough cases per group? | Only 12 freight lifts |\n\n**The third row is my favourite.** The table is complete, no cell is empty. But there are no repair reports, so all lifts count as healthy. The training runs through, and learns that nothing ever breaks.\n\n**The order:** cheap ones first. Counting takes seconds, training takes hours. And every check gets one of two effects: *stop* (form, empty, label share) or *show it to somebody* (average shifted).\n\n**Where do the limits come from?** From the last 20 or so deliveries, and not from my head. If the label share was between 3.6 and 4.5%, then 0.3% is an alarm, and 4.6% is not.\n\n**What is not found this way?**\n- *Consistently wrong.* A sensor that has shown 5% too much since it was installed.\n- *Wrong labels.* \"No fault found\" was ticked because the shift was over. For this, people have to look at a sample.\n- *What was never recorded.* Lifts that nobody reports because the building is empty.\n- *Things nobody thought of.*\n\nSo one manual step stays in every time: **I look at 20 random rows.** It takes five minutes. It has shown me more than any tool, for example that all the times were in a different time zone.\n\n**And afterwards** there is one more check: does the new model behave like the old one on a fixed set of known cases? If not, I look for the reason in the *data* first.",
+      "followUps": [
+        "The share of the label has fallen by half, and this is real. What now?",
+        "How do you find the column that gives away the answer?",
+        "The same checks for predicting as for training?"
+      ],
+      "mistakes": [
+        "Only naming empty cells and types.",
+        "Checking *after* the training.",
+        "Claiming that good checks mean good data."
+      ],
+      "sources": [
+        "https://www.aiengineeringinsider.com/qna-interview-practice/data-engineer-ai-focused",
+        "https://www.opsware.co/blog/mlops-interview-questions/",
+        "https://arxiv.org/abs/2207.14529",
+        "https://arxiv.org/abs/2612.23535",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-quality"
+      ],
+      "reported": []
+    },
+    {
+      "id": "find-bad-annotator",
+      "tier": "must",
+      "question": "Each example was labelled by one person, and the people differ in quality. Nobody knows who is good. How do you find the bad ones, and how do you prove that it helped?",
+      "tests": "Out-of-fold predictions; exclude annotator's own labels (cross-fit by annotator); compare agreement to expected; difficulty mix; systematic vs random; small n intervals; iterate; prove: retrain vs dropping random same amount; test w/ truth; several seeds.",
+      "answer": "**I let a model be the second opinion. It is trained on everybody else's labels, and then judges the examples of one person. Whoever agrees with it much less often than the others is suspicious. The proof: retrain without them, and compare this with leaving out just as many labels at random.**\n\n*Example: photos of leaves, \"ill\" or \"healthy\". Six people, each one has their own photos.*\n\n```python\nimport random\nfrom statistics import mean\nr = random.Random(1)\nRIGHT = {\"Ana\": .95, \"Bo\": .93, \"Cem\": .94, \"Dee\": .92, \"Eli\": .55, \"Fay\": .90}    # secret!\ndef photo(): x = r.uniform(-2, 2); return x, int(x + r.gauss(0, .4) > 0)            # x: how brown is the leaf\ndata = [(x, y if r.random() < RIGHT[who] else 1 - y, who) for who in RIGHT for x, y in [photo() for _ in range(300)]]\n\ndef neighbours(train, x, k=25): return mean(l for _, l in sorted((abs(a - x), l) for a, l, _ in train)[:k]) > .5\nfor who in RIGHT:\n    others = [d for d in data if d[2] != who]                                       # nobody judges themselves\n    print(who, f\"{mean(neighbours(others, x) == l for x, l, w in data if w == who):.0%}\")\n# Ana 89%\n# Bo 84%\n# Cem 83%\n# Dee 83%\n# Eli 57%\n# Fay 81%\n```\n\nEli stands out clearly. Between the others, the differences are small, and **I would not draw any conclusions from them.**\n\n**Four traps:**\n1. *Never on their own labels.* If Eli's labels are part of the training, the model learns Eli's mistakes, and Eli looks good.\n2. *Harder examples.* If somebody only got the difficult photos, their value drops through no fault of their own. So I compare with what the others reach on *similar* photos.\n3. *Few examples.* 7 of 10 says nothing. With under 50 labels, I do not judge.\n4. *Always the same mistake.* Somebody who always ticks \"healthy\" reaches 80% if 80% are healthy. So look at it per class. This is worse than chance, as the model learns it.\n\n**If two or more bad ones are there,** they spoil the model a little for everybody. Then I repeat it: take out the worst, train again, judge again.\n\n**The proof.** Leaving people out changes *two* things: better labels, and fewer of them. So I train three times:\n\n| Trained with | What it tells me |\n|---|---|\n| All labels | The starting point |\n| Without Eli | The idea |\n| Without 300 *random* labels | What fewer data alone cost |\n\nAll three on a test with correct labels, each with several seeds. Only if row 2 beats both of the others did it help. I must not use this test beforehand to choose whom I leave out. Otherwise, I have adjusted the result to myself.\n\n**What I would do in a real team:** first talk to Eli. Perhaps the instructions say something different, or the screen shows the photos too dark. And 55% right is not zero: if I had the money, I would have those labels checked instead of throwing them away.",
+      "followUps": [
+        "What changes if you know the truth for the training part as well?",
+        "Half of all the people are bad. Does it still work?",
+        "Two people work together and copy from each other. Do you notice?"
+      ],
+      "mistakes": [
+        "Judging somebody with a model that has seen their labels.",
+        "Majority vote, although each example only has *one* label.",
+        "Not comparing with leaving out at random."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/filter-bad-annotators-from-noisy-binary-labels-using-a-black-box-model",
+        "https://prachub.com/interview-questions/find-a-low-quality-annotator-from-label-data",
+        "https://github.com/cleanlab/cleanlab",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-quality"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/filter-bad-annotators-from-noisy-binary-labels-using-a-black-box-model"
+        },
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/find-a-low-quality-annotator-from-label-data"
+        }
+      ]
+    },
+    {
+      "id": "duplicate-or-not",
+      "tier": "often",
+      "question": "In a table of card payments, some rows look like duplicates. How do you decide which ones really are?",
+      "tests": "Real repeats vs technical; id vs natural key; evidence: gap, terminal, auth code, source file; near dup: format, time zone, pending/posted; score; quantify; keep/flag; cost asymmetry; group chain.",
+      "answer": "**Two rows are only a duplicate if there was one real event behind them. Two coffees within a minute are two events. So I first collect the ways in which such pairs come about, then look for a trace of the technology, and flag instead of deleting.**\n\n*Example: a cashless festival.*\n\n| What really happened | What the table shows | Duplicate? |\n|---|---|---|\n| Two beers, one after the other | Same card, same amount, 40 seconds apart | **No** |\n| Connection lost, device sends again | Same receipt number, 3 seconds | **Yes** |\n| Reserved, later booked | Same amount, \"pending\" and \"final\" | **Yes,** as a sum |\n| File imported twice | *All* rows of an hour twice | **Yes** |\n| Bill split between two people | Same amount, different card | **No** |\n\nThe first two look nearly the same. So \"same card, same amount, close together\" is **not enough**.\n\n**Step by step:**\n\n1. **Same number?** If the payment has a number of its own and it occurs twice with the same content, it is clear. Same number with *different* content is worse. Then something else is broken, and I ask.\n2. **Traces of the technology.** Same receipt number, same approval code, same device, same source file. A machine that sends again is quick: the gaps are typically a few seconds and always similar.\n3. **Unify the spelling first.** `12.50` and `1250`, summer and winter time, spaces in the name. Many \"nearly the same\" pairs are *exactly* the same after that.\n4. **The rest gets points.** Same card, amount, place, gap under 10 seconds. I let a person judge 200 pairs, and choose the limit according to this.\n\n**How many are there?** I make a small picture: how many pairs with the same card and the same amount are there, by the gap between them? Real second beers are spread over minutes. If there is a *peak at 3 seconds*, those are the machines. This gives me a good estimate without looking at a single pair.\n\n**What do I do with them?** An additional column `duplicate_of` with the number of the first one. Nothing is deleted. Whoever wants to count filters. If I was wrong, I take the mark away.\n\n**Which mistake is worse?** It depends on the purpose:\n- *Charging the customer:* a missed duplicate means that somebody pays twice. So better to mark too many, and have them looked at.\n- *Finding fraud:* many equal amounts in a short time are exactly the *pattern of a fraudster*. If I clean this away, I am helping them. For this model, I leave the pairs in and give it \"was there an equal one shortly before?\" as information.\n\n**The best solution is earlier:** the device gives each payment a number *before* sending. Then there is nothing to guess.",
+      "followUps": [
+        "Three rows: A resembles B, B resembles C, but A does not resemble C. What now?",
+        "The table has a billion rows. How do you find the pairs?",
+        "How do you test your rule?"
+      ],
+      "mistakes": [
+        "`drop_duplicates()` on card and amount.",
+        "Deleting immediately.",
+        "Not asking what the table is used for."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/how-detect-duplicate-card-records",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-quality"
+      ],
+      "reported": [
+        {
+          "company": "Two Sigma",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-detect-duplicate-card-records"
+        }
+      ]
+    },
+    {
+      "id": "two-tables-two-numbers",
+      "tier": "often",
+      "question": "The same figure is 4% lower in the report than in the source table. How do you find out why, and how do you prevent it from happening again?",
+      "tests": "Define; bisect lineage; smallest differing slice; causes: definition, time zone, late data, join fan-out/loss, dedupe, filters, currency, snapshot time; quantify each to close the gap; single definition; reconciliation check.",
+      "answer": "**I take one single day and one single customer, and go through the path step by step until the number changes. Usually it is not a bug but one of five things: a different definition, a different time zone, data that came later, rows lost while joining, or a different moment of calculation.**\n\n*Example: a car-sharing company. Source: 10,000 trips in May. Report: 9,600.*\n\n**1. First ask: should they be the same at all?** The source counts *started* trips, the report *paid* ones. Then 4% is correct, and only the title is wrong. This is the most frequent solution, and it saves days.\n\n**2. Halve the path.** There are four tables between the source and the report. I count in the middle. If it is still 10,000 there, the mistake is behind it. Two measurements, and I have the step.\n\n**3. Make it small.** Which days? Which cities? This table often gives the answer away:\n\n| Pattern | Suspicion |\n|---|---|\n| Only the last two days | Trips that were reported later |\n| A little at each end of the month | Time zone: 11 pm in one is tomorrow in the other |\n| Only one city | It is missing in a list → lost while joining |\n| Every day 4% | Definition, or a filter |\n| Higher instead of lower | Rows doubled while joining |\n\n**4. Take one trip that is missing,** and follow it with its number: there, there, there, *gone*. Then read this one line of code.\n\n**5. Explain the gap completely.** Not \"it's the time zone\", but:\n\n| | Trips |\n|---|---|\n| Source | 10,000 |\n| Test cars, rightly left out | −120 |\n| City \"Halle\" missing in the list | −230 |\n| Time zone at the end of the month | −50 |\n| **Report** | **9,600** |\n\nAs long as something is left over, there is one more cause. If I stop after the largest one, somebody is back in two weeks.\n\n**So that it stays that way:**\n- *One* place where it says what \"a trip\" is. Both tables use it.\n- *A check every night:* source minus known reasons = report. If it differs by more than 0.1%, we get a message, and not the management.\n- After every join: is the number of rows the same as before? The lost city would have been noticed on the first day.\n- *From where to where* is recorded. Then step 2 takes minutes.\n\n**What do I tell the people who use the report?** On the same day: \"The numbers for May are 2.8% too low, we know why, corrected by tomorrow.\" Not only once everything is solved. And I say which decisions may have been based on it.\n\n(The 2.8% are the 280 trips that are really missing. The 120 test cars are rightly out.)",
+      "followUps": [
+        "Source and report are the same, and both are wrong. How would you notice?",
+        "The older report has already been sent to investors. What now?",
+        "How do you find this if nobody knows how the tables are connected?"
+      ],
+      "mistakes": [
+        "Comparing code line by line from the beginning.",
+        "Stopping at the first cause.",
+        "Adding a correction factor of 1.04."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/diagnose-and-prevent-metric-mismatches-between-upstream-and-downstream-tables",
+        "https://openlineage.io/docs/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-quality"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/diagnose-and-prevent-metric-mismatches-between-upstream-and-downstream-tables"
+        }
+      ]
+    },
+    {
+      "id": "clean-noisy-labels",
+      "tier": "often",
+      "question": "You get a table with features, labels and the name of the person who gave each label. Some labels are wrong. Improve the model without using the test labels.",
+      "tests": "Baseline per class; out-of-fold probs; per-annotator; options: drop, reweight, relabel; don't clean hard minority; validation contamination; confirm by hand; compare with random drop; metrics.",
+      "answer": "**First a fair starting point. Then I look for suspicious labels with predictions from models that have not seen the example. Then I try three things: leave out, count less, have it corrected. The test stays locked away until the end.**\n\n*Example: messages to a landlord, \"urgent\" or \"can wait\". 8,000 of them, 10% urgent, five people.*\n\n**1. The starting point, per class.** A model that always says \"can wait\" is right in 90% of the cases. So I look at the urgent ones: how many does it find (recall), and how many of its alarms are real (precision)? 90% overall would tell me nothing here.\n\n**2. Finding suspicious ones.** Divide into 5 parts. Train on 4, judge the fifth, and rotate. So each message gets a judgement from a model that does *not* know it. Suspicious is: the label says \"can wait\", the model says 97% \"urgent\".\n\nThe usual mistake is to take the training error of a finished model. It has long learned the wrong labels by heart, and finds them perfectly normal.\n\n**3. Are the suspicious ones spread evenly?** If 60% come from one person, that is a statement about this person. If they are spread evenly, they are probably just difficult messages.\n\n**4. Read 50 of them.** Ten minutes. In a large study, only half of the suspicious ones were really wrong. This tells me whether I am on the right track or throwing out the interesting cases.\n\n**5. Three ways to use it:**\n\n| | When | Risk |\n|---|---|---|\n| **Leave out** | Many data, clear mistakes | The rare class shrinks |\n| **Count less** (weight 0.3) | A person who is often wrong | Hardly any |\n| **Have them corrected** | Few data, somebody is available | Costs money, but is best |\n\n**The largest danger here:** the model finds \"urgent\" difficult, as it is rare. So precisely the *real* urgent messages look suspicious. If I leave them out, the model gets a cleaner table and becomes *worse* at what counts. So I set the limit per class, and I never remove more than a few percent of the rare one.\n\n**6. Did it help?** I need examples for comparing in the meantime, and their labels are just as dirty. So I have 300 checked properly by two people. I decide with those. At the very end, *once*, the test. And as a comparison: leaving out just as many at random.\n\n**What do I expect?** With 5% random mistakes and a simple model, often hardly anything changes. Chance averages out. With a person who *always* marks heating failures as \"can wait\", a lot changes. **Systematic beats random.** So I look for the patterns first.",
+      "followUps": [
+        "Precision rises, recall falls. Did the cleaning help?",
+        "You have no money at all for corrections. What do you do?",
+        "Would you let a language model give the labels anew?"
+      ],
+      "mistakes": [
+        "Looking at the training error of the finished model.",
+        "Cleaning with the help of the test labels.",
+        "Removing everything that the model gets wrong."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/improve-training-with-noisy-annotators",
+        "https://arxiv.org/abs/2103.14749",
+        "https://github.com/cleanlab/cleanlab",
+        "https://doi.org/10.1038/s41467-022-28818-3",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-quality"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/improve-training-with-noisy-annotators"
+        }
+      ]
+    },
+    {
+      "id": "alarm-that-counts",
+      "tier": "often",
+      "question": "How do you set up checks for renamed columns, empty cells and impossible values, so that people still read the alarms after half a year?",
+      "tests": "Severity levels; limits from history, robust, weekday; relative+absolute; owner & runbook; grouping; tests of the check; precision review; fail/unknown; start few; auto rules review.",
+      "answer": "**With few alarms, each with a person and an action. The limits come from the past, not from my gut. And I count how often an alarm was right. If it is less than every second time, I change the alarm, not the people.**\n\n*Example: a swimming pool chain receives the values of its water sensors every hour.*\n\n**Three levels, and only one of them wakes somebody:**\n\n| Level | Example | Effect |\n|---|---|---|\n| **Wakes** | Column missing, no data for 3 hours | Call. The old values stay |\n| **Ticket** | 6% empty cells, usually 1% | Somebody looks tomorrow |\n| **Is recorded** | Average chlorine 3% higher | A line in the diagram |\n\n**The limits.** For each column, I take the last 8 weeks. Three details:\n- *The same weekday and time.* Sunday afternoon is always different from Tuesday morning.\n- *The median, not the average.* Otherwise, one broken day in the past raises the limit for all the following ones.\n- *A minimum difference as well.* If a column has always had exactly 0.0% empty cells, a single one would be \"infinitely more\". So: at least 1% *and* clearly more than usual.\n\n```python\nfrom statistics import median\ndef limit(past, least):\n    m = median(past); spread = median(abs(x - m) for x in past)\n    return max(m + 5 * spread, m + least)\nempty = [1.0, 1.2, 0.9, 1.1, 14.0, 1.0, 0.8, 1.1]     # percent; one broken Sunday in between\nprint(round(limit(empty, least=1), 1))   # 2.0\nprint(round(sum(empty) / len(empty) + 3 * (sum((x - sum(empty) / 8) ** 2 for x in empty) / 8) ** .5, 1))   # 15.5\n```\n\nThe second way, average plus three standard deviations, would have set the limit to 15.5% because of one bad day. Then it no longer sees anything.\n\n**For impossible values, I do not use statistics.** A pH value of 19 does not exist. The person at the pool tells me this limit, and it stays fixed.\n\n**A renamed column** gets a special treatment. Then 20 other checks also go red (empty, average, number). So: *form first.* If it fails, the rest does not run, and there is **one** message instead of 20.\n\n**What is in the message?** \"Pool North, column `chlorine`, 6% empty since 14:00, usually 1%. Probably sensor 4. Contact: technician on duty.\" Somebody who has just been woken up must not have to search for anything.\n\n**Once a month, 20 minutes:** which alarms were there, and which led to somebody doing something? I delete or change the rest. And the other way round: which problem did *we not* notice? This becomes a new check.\n\n**And I test the alarms.** Once in a while, I send a broken file through. An alarm that has been silent for half a year is either a good sign or broken itself.",
+      "followUps": [
+        "The values rise by 0.5% each week. Does your alarm notice?",
+        "A new pool has no past. What do you do?",
+        "500 tables, two people. How do you go about it?"
+      ],
+      "mistakes": [
+        "Every check sends an e-mail to everybody.",
+        "Average plus three standard deviations, without looking at the past.",
+        "Never deleting an alarm."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/how-would-you-set-up-data-quality-checks-and-alerts-for-schema-drift-null-rates-and-out-of-range-values-in-a-pipeline",
+        "https://arxiv.org/abs/2609.30307",
+        "https://pandera.readthedocs.io/en/stable/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-quality"
+      ],
+      "reported": []
+    },
+    {
+      "id": "decided-on-wrong-data",
+      "tier": "often",
+      "question": "Tell me about a time when you made a decision based on wrong data. What happened, and what did you change?",
+      "tests": "Ownership; concrete; how found (reconciliation); quantify; who affected, told; fix incl. downstream; systemic safeguard; what learned; no blaming.",
+      "answer": "**I choose a story in which I was wrong myself, and say so in the first sentence. Then: how did I notice, what did it cost, whom did I tell, and what has been different since then? Nobody wants to hear \"I check more carefully now\". They want to hear what the system does today.**\n\n*A made-up example that shows the structure. Take one of your own:*\n\n**The situation (2 sentences).** \"I was working for a company that rents out bicycles. We had a model that said at which stations repairs were needed first. I decided to close the workshop in the north, because according to my table, there were hardly any faults there.\"\n\n**The mistake (1 sentence, with \"I\").** \"The app in the north was an older version, and it did not send any faults. *No* faults and *no reports* looked the same in my table, and I didn't ask.\"\n\n**How it was noticed.** \"Three weeks later, a mechanic called: why were so many broken bikes standing around? I then compared the two versions of the app. In the north, there had been exactly zero reports since March. Not few. *Zero.*\"\n\n**What it cost.** \"About 90 bikes were out of use for longer, roughly 11,000 euros in rent. And the mechanics had known it all along. That bothered me more.\"\n\n**What I did, in this order:**\n1. On the same day, I told my manager and the workshop, before I had a solution.\n2. Reopened the workshop.\n3. Looked for what else depended on this table. The training data of the model did. We left out three months of the north, and trained again.\n\n**What has been different since then:**\n- A check: a station with zero reports in two weeks is *not* healthy, but \"unknown\", and is shown in grey.\n- Before a decision with a big effect, I call one person on site. This is now a line in our template.\n\n**What I learned.** \"An empty cell is not a zero. And if a number surprises me *pleasantly*, I check it twice.\"\n\n**Why this works:** the mistake is real and yours. The numbers are concrete. The second half is about the repair. And the lesson can be applied to the company sitting opposite you.\n\n**If you have never had this:** you have, everybody has. A split between training and test that was not clean. A dashboard with the wrong time zone. A small, honest example is better than a large one that does not quite fit together. They will ask about details.",
+      "followUps": [
+        "Why did nobody notice for three weeks?",
+        "What would you do differently if you had to decide within an hour?",
+        "Who else should have noticed it?"
+      ],
+      "mistakes": [
+        "\"The data team delivered wrong data.\"",
+        "A mistake that is secretly praise.",
+        "No number and no consequence."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/learning-from-wrong-data",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-quality"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/learning-from-wrong-data"
+        }
+      ]
+    },
+    {
+      "id": "spreadsheet-training-data",
+      "tier": "senior",
+      "question": "You have 200,000 examples to teach a language model to work with spreadsheets: a sheet, a task, a solution. Design the quality checks. And do you need the training at all?",
+      "tests": "First baseline w/ prompted model on a trusted eval; layered checks: parse, execute solution, compare to expected, semantic sampling; duplicates/leakage by workbook; alternative right answers; stats per source; privacy; human sample; contamination; ablation small.",
+      "answer": "**I start with the second question, as it is cheaper: 300 carefully checked tasks, and an existing model tries them. Only what it cannot do is worth training for. For the data, there is a gift with spreadsheets: solutions can be executed. So a machine checks nearly everything, and people only check what a machine cannot: does the task make sense?**\n\n**Part 1: do we need training?**\n\nI build the test first: 300 tasks from real use, not from the 200,000. Two people solve each one. Then the existing model, with a good prompt and three examples:\n\n| Kind of task | Existing model | Consequence |\n|---|---|---|\n| Write a formula | 91% | Not worth it |\n| Clean a column | 84% | Try a better prompt |\n| Several sheets, 5 steps | 38% | **Train here** |\n\n(The numbers are examples.) Then I may need 15,000 good examples of the third kind, and not 200,000 of everything.\n\n**Part 2: checking the data, cheap first.**\n\n| Level | Question | How |\n|---|---|---|\n| 1 | Does the file open? Is there a task and a solution? | Program |\n| 2 | **Does the solution run?** | Execute it in a locked-off environment |\n| 3 | Is *that* the result that was asked for? | Compare the cells afterwards |\n| 4 | Does the task fit the sheet? | Mentions \"column Region\": does it exist? |\n| 5 | Is the task clear and useful? | People, sample |\n\nEach example gets a mark for each level and the reason. Nothing is thrown away quietly. If 40% fail on level 2, there is probably a mistake in *my* checking, such as a different version of the program.\n\n**Traps with spreadsheets:**\n- *Several right ways.* `SUMIF` or a pivot table. So compare the **result**, not the formula.\n- *Right by chance.* The solution writes \"4,812\" instead of a formula. For these numbers it is right. I change a few input values and execute it again. If the result does not change, it was cheating.\n- *Dates, decimal commas, language.* `SUMME` or `SUM`.\n- *Hidden sheets* with real names and salaries. Filter first, before anybody looks at it.\n\n**Duplicates and separation.** From one file, 50 tasks have often been made. If 49 are in training and one in the test, the test is worthless. So I split by *file*, and by similar structure: the same template with different numbers counts as the same.\n\n**The human part.** 400 examples at random, *per source* and not overall. Two people, independently. If a source is right in under 90% of the cases, it is out completely or is looked at properly. An average of 95% can hide a source with 60%.\n\n**Part 3: does it bring anything?** Before I train with everything, I do a small trial: 5,000 checked against 5,000 unchecked, same model, same test. If there is no difference, my checking is too expensive or checks the wrong thing. If the checked ones are clearly better, I have the argument for the rest of the budget.\n\n**The first two weeks:** test set and existing model (4 days). Levels 1 to 3 (3 days). Sample per source (2 days). Then we decide *whether* to continue, and on which part.",
+      "followUps": [
+        "The solutions were written by a language model. What do you check in addition?",
+        "20% of the tasks are unclear. Throw them away or keep them?",
+        "Your test is public after half a year. What now?"
+      ],
+      "mistakes": [
+        "Starting to train immediately.",
+        "Comparing formulas as text.",
+        "Splitting at random by example instead of by file."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-quality-checks-for-spreadsheet-llm-data",
+        "https://arxiv.org/abs/2103.14749",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-quality"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-quality-checks-for-spreadsheet-llm-data"
+        }
+      ]
+    },
+    {
+      "id": "trust-the-features",
+      "tier": "senior",
+      "question": "Many models use the same tables. How do you make sure these data are reliable, that you know where they come from, and that you can recalculate the past without damage?",
+      "tests": "Define dims with SLO per table; owner; contracts; checks at write; lineage column/run level fwd/back; impact; monitoring incl. usage; backfill: as-of correctness, versions, dual, throttle, compare, retrain decision; compliance.",
+      "answer": "**Three promises per table, and somebody who stands by them: how fresh, how complete, how right. Every row knows which run it comes from. And the past is never overwritten, but calculated as a new version that the models switch to one after the other.**\n\n*Example: a food delivery company. 40 tables, 25 models. The best-known one: \"average cooking time per restaurant\".*\n\n**1. Promises, in words that can be measured:**\n\n| | For \"cooking time\" | How it is measured |\n|---|---|---|\n| **There** | 99.9% of queries are answered | Count |\n| **Fresh** | At most 2 hours old | Newest entry |\n| **Complete** | 98% of the open restaurants | Compare with the list of restaurants |\n| **Valid** | 1 to 120 minutes | Rule |\n| **Same everywhere** | Same value in training as in live use | Recalculate a sample |\n| **As usual** | Distribution like last week | Compare |\n\nNot every table needs all six. I sort the tables: what decides about money or people gets the full programme. The rest gets fresh and complete.\n\n**2. Checks when writing,** not when reading. Bad data do not get in at all. If they are bad, the old value stays, marked with its age. And the model may ask: \"How old?\" At over 6 hours, it uses the average of the city.\n\n**3. Origin.** Every row carries the number of its run. For every run, it is recorded: which source tables, which code. And every model notes which tables it reads, *and in which version*. This answers both questions:\n\n- Back: \"Why 85 minutes for this pizzeria?\" → run → source → a test order that was never finished.\n- Forward: \"Which models learned from it?\" → 4 of 25. I inform those, and not everybody.\n\n**4. Recalculating the past.** Case: until today, cooking time wrongly included the driver's waiting time. Two years have to be recalculated.\n\n1. New column `cooking_time_v2`. **v1 stays untouched.** 25 models still depend on it.\n2. For each day, only use what *was known at that time*. The restaurant changed its category in June. If I calculate April with the category from June, the model learns from the future.\n3. Calculate one week first. Compare with v1: is the difference as expected (shorter by 3 to 6 minutes), and in *all* cities?\n4. Then the rest, at night, limited, so that live use is not slowed down.\n5. Every model switches over by itself: **train again with v2**, test, switch. Never just feed the old model with the new column. It has learned with the other numbers.\n6. v1 is deleted when nobody reads it any more. The origin list tells me when this is.\n\n**5. Rules and law.** Which columns are personal? A mark on the column is *inherited* by everything calculated from it. If somebody demands deletion, I know where to look.\n\n**6. Monitoring.** One page per table: the six promises, green or red, and who is responsible. In addition: *which tables does nobody use any more?* In my experience, deleting them is the best contribution to quality.\n\n**Where do I start with 40 tables?** With the three that most models depend on. Freshness and completeness, one person per table. After a month, we know what breaks how often. The origin of *everything* is only the third step, as it takes long and by itself does not prevent any mistake.",
+      "followUps": [
+        "One model absolutely needs v1 and nobody looks after it any more. What do you do?",
+        "The recalculation needs a source that was deleted after 90 days. What now?",
+        "How do you prove that training and live use see the same value?"
+      ],
+      "mistakes": [
+        "Overwriting the old column.",
+        "Calculating the past with today's knowledge.",
+        "The same strict rules for all 40 tables."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/data-quality-lineage-monitoring-and-backfill-design-for-an-ml-feature-store",
+        "https://openlineage.io/docs/",
+        "https://pandera.readthedocs.io/en/stable/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-quality"
+      ],
+      "reported": [
+        {
+          "company": "Faire",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/data-quality-lineage-monitoring-and-backfill-design-for-an-ml-feature-store"
+        }
+      ]
+    },
+    {
+      "id": "no-right-answer",
+      "tier": "senior",
+      "question": "Your annotators compare two answers and say which one is better. There is no right answer. How do you measure quality? And what if some of them simply ask a chatbot?",
+      "tests": "Agreement above chance; self-consistency (repeat, swapped order); gold w/ clear cases; disagreement split: unclear/ taste/ careless; guidelines, dimensions; soft labels; chatbot: signals (time, paste, agreement w/ model, correlated errors), trap not punish; incentives; policy; audit; reweigh.",
+      "answer": "**I do not measure whether somebody is right, but whether they are reliable: do they decide the same way a week later, and also when left and right are swapped? For clear cases, there is a known answer after all. And with chatbots, the most important thing is not catching people, but why it is worthwhile: whoever is paid per piece and badly gets help.**\n\n*Example: 40 people compare answers of a cooking assistant, 20,000 pairs.*\n\n**1. Four measurements without a \"right answer\":**\n\n| Measurement | How | What it shows |\n|---|---|---|\n| **Same as before** | 5% come again after a week | Below 75%: guessed or careless |\n| **Swapped** | The same pair, left and right switched | Whoever always takes \"left\" stands out |\n| **Clear cases** | One answer is dangerous (\"chicken pink inside is fine\") | Here there *is* a right answer |\n| **Agreement** | Three people per pair, above chance | Whether the *task* is clear |\n\n**2. Read disagreement before punishing it.** I take 50 pairs with 2 to 1, and sort them:\n- *Instructions unclear:* what counts more, short or complete? → Improve the instructions. This usually brings the most.\n- *Taste:* both are good. → Keep it as 2 to 1. The model may learn that it is a close call.\n- *Careless:* one person is always the third. → Talk to them.\n\n**3. Ask better.** \"Which one is better?\" mixes everything. I ask separately: is it right? Is it safe? Is it easy to follow? With \"right\", people agree much more often, and I can see *where* the argument is. In addition, a button \"I can't judge this\". Without it, people guess.\n\n**4. The chatbot.** Why it is bad: I am paying for people's taste and getting the taste of a model. If I train with this, my model learns to please another model. And it does *not* stand out through mistakes. On the contrary: the agreement goes *up*.\n\n**Signs, none of which is proof on its own:**\n- Three people suddenly give the same reasons in the same words.\n- 4 seconds for an answer of 400 words. Or always exactly 30 seconds.\n- The person agrees with a well-known model on 95% of the difficult cases, while others are at 70%.\n- *Trap:* pairs in which chatbots typically choose the wrong one, for example the longer answer with a small mistake in the quantity of salt. People who cook notice it.\n\n**5. What do I do about it?**\n1. Say clearly what is allowed. Checking spelling: yes. Having it decided: no. Many do not know this.\n2. Change the pay: per hour, or a bonus for being consistent, instead of only per piece.\n3. If several signs come together, a *conversation* and a short task on a video call. No automatic dismissal: the 4 seconds can also be a loading error.\n4. The affected data get weight 0 until it is clear. I do not delete them.\n\n**6. How do I know that the labels are any good?** By what they are for. I train a small judge with 80% of the people, and test whether it predicts the choice of the *other* 20%. If it gets better when I leave out the suspicious ones, I was right. If not, I have done people an injustice.\n\n**The number for the management:** not \"92% agreement\", but: \"Two of our people agree in 78% of cases, chance would be 50%, and the same person agrees with themselves in 85%. So more than 85 is not possible with this question.\"",
+      "followUps": [
+        "Agreement is at 95%. Why could that be bad news?",
+        "Some of your people live in other countries and cook differently. Is that noise?",
+        "A language model costs a hundredth. Why still people?"
+      ],
+      "mistakes": [
+        "\"The majority is right.\"",
+        "Blocking people automatically because of one sign.",
+        "Demanding 95% agreement on questions of taste."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://arxiv.org/abs/2103.14749",
+        "https://arxiv.org/abs/2608.15980",
+        "https://aiconceptory.vercel.app/learn/production/mlops/data-quality"
+      ],
+      "reported": [
+        {
+          "company": "Scale AI",
+          "year": 2026,
+          "source": "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise"
+        }
+      ]
+    }
+  ]
+}
