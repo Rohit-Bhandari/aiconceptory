@@ -1,0 +1,323 @@
+{
+  "lesson": "19-agent-cost-latency",
+  "researched": "2026-12-27",
+  "questions": [
+    {
+      "id": "agent-cache",
+      "tier": "must",
+      "question": "Why is prompt caching so important for agents? What destroys the cache in the middle of a run, and how do you notice it?",
+      "tests": "Rereads whole prefix each step; quadratic; prefix match; breakers: edits at front, tools changed, model switch, compaction, TTL expiry; append updates; monitor hit rate as SLO; example calc; when caching isn't worth.",
+      "answer": "**An agent sends its whole history again in each step. With a cache, the old part costs only about a tenth. So the cache often decides whether an agent is affordable. It breaks as soon as something changes in the front part of the text, and nobody sees it, except on the bill.**\n\n*Example: an agent that checks building plans. 25 steps, at the start 20,000 tokens, plus 1,600 per step.*\n\n| | Tokens |\n|---|---|\n| Read in total | 980,000 |\n| Of these, new | 58,400 |\n\nSo about 94% has already been read before. With a tenth of the price for this part, and a quarter more for storing the new part, reading costs only about **17%** of the full price.\n\n**What breaks it in the middle of a run?**\n\n| What | Why | Instead |\n|---|---|---|\n| Current time or \"step 7 of 25\" at the front | Everything behind it is new | Put it at the end |\n| Tools are added or removed | They stand right at the front | Leave them in, and forbid by a message |\n| Another model | Has its own cache | A helper with its own short text |\n| Shortening a little in each step | A new beginning each time | Rarely, and then properly |\n| Waiting for a person | The cache expires after minutes | Longer lifetime, if it is worth it |\n\n**How do I notice it?** Each answer of the provider says how many tokens came from the cache. From this, I calculate the share per run, and set an alarm. The makers of Claude Code do the same, and treat a fall like a breakdown.\n\nIf it falls, I compare two requests of the same run directly after each other, *character by character*. The first difference is the culprit. It takes ten minutes. Very often, it is a list whose order changes at random.\n\n**How large is the effect?** In one experiment, a single setting for the cache was changed, with the same 31 tasks: 35 dollars became 10.\n\n**When does it not help?** For runs with one or two steps, and for texts below the minimum length, often 1,000 tokens or more. And it makes nothing better: a cached long text is just as confusing for the model as a new one.",
+      "followUps": [
+        "A run waits 20 minutes for a person. Do you pay for the longer lifetime?",
+        "How do several helpers share one cache?",
+        "Would you rather have a shorter text or a cached one?"
+      ],
+      "mistakes": [
+        "Only thinking of the system prompt.",
+        "Adding and removing tools \"to save tokens\".",
+        "Never looking at the share."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://claude.com/blog/lessons-from-building-claude-code-prompt-caching-is-everything",
+        "https://arxiv.org/abs/2612.15434",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-cost-latency"
+      ],
+      "reported": []
+    },
+    {
+      "id": "set-limits",
+      "tier": "must",
+      "question": "An agent has no limits yet. Which ones do you introduce, how do you find the numbers, and what happens when one is reached?",
+      "tests": "Steps, tokens/money, wall time, per-tool retries, per user/day, provider key; percentiles of successful runs; soft vs hard; extension; graceful report; escalation tool; monitor hits; kill switch.",
+      "answer": "**I need limits for one run (steps, money, time), for one person per day, and for everything together. I read the numbers from good runs, and do not guess them. And each limit has a planned ending: the agent reports what it knows, instead of being cut off in the middle of a sentence.**\n\n*Example: an agent that looks for spare parts for old tractors.*\n\n**1. Look at 200 good runs:**\n\n| | Steps | Cost |\n|---|---|---|\n| Middle | 9 | 0.08 |\n| 75% are below | 14 | 0.15 |\n| 99% are below | 34 | 0.60 |\n\n**2. Two lines:**\n- *Soft, at 14 steps:* the agent is told how many are left. It may ask once for ten more, with a reason. In a study with coding agents, such a limit saved 24 to 68% of the costs, and hardly any solved tasks were lost.\n- *Hard, at 40 steps or 1 euro:* code stops it. No discussion.\n\n**3. Why several kinds?** Because each one is blind to something:\n\n| Limit | Does not see |\n|---|---|\n| Steps | One single step with 200,000 tokens |\n| Money | A tool that hangs for free |\n| Time | A quick loop in the first minute |\n| Per run | 5,000 small runs from one mistaken program |\n\nSo in addition: 10 euros per person and day, 200 for everything, and one more limit directly at the provider. The last one also holds if my own code is wrong.\n\n**4. What happens at the limit?**\n- The last step is reserved: \"Write what you have found, what is missing, and what you tried.\"\n- The person sees a normal sentence, and not \"Error 429\".\n- The state is stored, so that somebody can continue.\n\n**5. The best limit is one that is never reached.** I give the agent a tool: *ask for help*. In a test with tasks that could not be solved alone, 34% of the runs used up their whole budget. With this tool, it was 7%.\n\n**6. Afterwards, I look every week:** how many runs end at a limit? Under 1% is fine. If it is 8%, either the limit is too tight, or something is broken. In both cases, I want to know.",
+      "followUps": [
+        "Different tasks need very different numbers of steps. One limit for all?",
+        "The agent asks for an extension every time. What do you do?",
+        "How do you test the limits without spending money?"
+      ],
+      "mistakes": [
+        "Choosing a round number by feeling.",
+        "Only having a limit on steps.",
+        "Cutting off without a result."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://arxiv.org/abs/2510.16786",
+        "https://arxiv.org/abs/2610.31895",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-cost-latency"
+      ],
+      "reported": []
+    },
+    {
+      "id": "cheap-model-trap",
+      "tier": "must",
+      "question": "A colleague suggests: \"The simple steps go to the small model, it costs only a fifth.\" When does this save money with an agent, and when does it become more expensive?",
+      "tests": "Price per token vs per task; loops; cache per model so switch rereads; break-even steps; handoff downward ok/upward bad; helper with note; route per task boundary; quality; measure per solved task; routers evidence.",
+      "answer": "**It saves money if the small model gets a task of its own with a short text, or if many steps still follow. It becomes more expensive if it has to read a long history first, or if it needs many more attempts. So I compare the cost per solved task, and not the price per token.**\n\n*Example: an agent that prepares a legal file. So far, 100,000 tokens. Large model: 0.50 euros per million from the cache. Small one: 1.25 for new text, 0.10 from the cache.*\n\n**Trap 1: the history.** The small model has never seen the text.\n\n| | First step | Each further step |\n|---|---|---|\n| Large, continues | 5 cents | 5 cents |\n| Small, takes over | 12.5 cents | 1 cent |\n\n(Only the reading of the history.) So the switch costs 7.5 cents more once, and then saves 4 cents per step. It pays off **from the third step on**. If only one short answer is left, switching is a loss.\n\n**Trap 2: the attempts.** If the small model needs four times as many steps, 1 cent quickly becomes 4, and the history grows faster. In a comparison of eight models, the one with the lower price was the more expensive one in 32% of the pairs.\n\n**Trap 3: the direction.**\n\n| Switch | Experience |\n|---|---|\n| Large → small, for a long simple rest | Good |\n| Small → large, as the small one is stuck | Disappointing: the large one inherits the wrong track |\n\nIn a study, the second way got back less than half of the difference in quality. So then I prefer to begin again: keep the files, throw away the conversation.\n\n**What I would suggest to my colleague:**\n1. **A helper.** The large model writes: \"Find all deadlines in these 12 letters, return date and page.\" The small one starts with 3,000 tokens, and returns 10 lines. This is the best form of the idea.\n2. **Decide at the beginning.** Whole tasks of a simple kind go completely to the small model.\n3. **Not:** choosing again in each step.\n\n**And how do we decide?** We take 100 real tasks, both ways, and write down cost and solved tasks. If the small way costs 30% less, but 8 more tasks fail and each one takes a lawyer 10 minutes, we have lost money.",
+      "followUps": [
+        "How do you calculate the point from which it pays off?",
+        "How does the large model notice that the helper is lost?",
+        "The small model is ten times cheaper next month. What changes?"
+      ],
+      "mistakes": [
+        "Only comparing the price list.",
+        "Forgetting that each model has its own cache.",
+        "Handing over the whole history to the helper."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.15093",
+        "https://arxiv.org/abs/2603.23971",
+        "https://arxiv.org/abs/2608.24358",
+        "https://arxiv.org/abs/2610.19292",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-cost-latency"
+      ],
+      "reported": []
+    },
+    {
+      "id": "cost-per-solved",
+      "tier": "must",
+      "question": "Agent A costs 12 cents per run and solves 70%. Agent B costs 45 cents and solves 92%. Which one do you take?",
+      "tests": "Need cost of failure; cost per handled task; break-even; hidden wrong vs known failure; cascade A then B; uncertainty; volume; latency; segment.",
+      "answer": "**This cannot be decided with these numbers, as the most important one is missing: what does a failure cost? If a person needs only a few minutes for each failed case, B is cheaper. If a failure costs hardly anything, A is.**\n\n**The calculation:** cost per task = cost of the run + share of failures × cost of a failure.\n\n*Example: an agent answers requests for school transport.*\n\n| Cost of a failure | A | B | Better |\n|---|---|---|---|\n| 0.50 | 0.12 + 0.15 = 0.27 | 0.45 + 0.04 = 0.49 | **A** |\n| 1.50 | 0.12 + 0.45 = 0.57 | 0.45 + 0.12 = 0.57 | Equal |\n| 5.00 | 0.12 + 1.50 = 1.62 | 0.45 + 0.40 = 0.85 | **B** |\n\nThe border is at (0.45 − 0.12) / (0.92 − 0.70) = **1.50 euros**. So I ask: how long does a clerk need for a failed case? At 30 euros per hour, the border is at three minutes. In most offices, it takes longer. So B.\n\n**But there are two kinds of failure:**\n- *Visible:* the agent says \"I can't do this\". Costs a few minutes.\n- *Invisible:* it books the wrong bus, and a child stands in the rain. Costs a lot more.\n\nSo I ask both agents for *two* numbers. If A knows its limits and B is wrong with full confidence, A may be the better one, in spite of the 70%.\n\n**Is there a third way?** First A, and if A says honestly \"not solved\", then B:\n\n0.12 + 0.30 × 0.45 = **0.26 euros per task.** If B solves 60% of the rest, 88% are solved. That is nearly as good as B, for little more than half the price. But this only works if A *notices* its failures. And the person waits longer.\n\n**Before I sign, two more questions:**\n- *How sure are the numbers?* With 100 tests, 70% can also mean 61 or 79. For a difference of 22 points, this is enough. For 3 points, it would not be.\n- *Which tasks fail?* If A only fails with requests in foreign languages, I send exactly these to B, and the rest to A.\n\n**And the number for the boss** is not 12 or 45 cents. It is: \"Each request costs us 0.85 instead of 4.20 euros by hand.\"",
+      "followUps": [
+        "How do you measure the invisible failures?",
+        "The volume rises tenfold. Does your answer change?",
+        "How do you set the threshold at which A hands over to B?"
+      ],
+      "mistakes": [
+        "Dividing 12 by 0.7 and 45 by 0.92, and stopping there.",
+        "Not asking what a failure costs.",
+        "Ignoring wrong answers that nobody notices."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2604.22750",
+        "https://arxiv.org/abs/2612.15434",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-cost-latency"
+      ],
+      "reported": []
+    },
+    {
+      "id": "shared-quota",
+      "tier": "often",
+      "question": "A customer has 10 units left for today. Two workers each want to reserve 7 at the same time. Later, one of them reports its consumption twice. Make this safe.",
+      "tests": "Check-then-act race; lock per tenant; reservation id idempotent; settle once; day attached to reservation; expiry of abandoned; other tenants not blocked; distributed: atomic script/DB; tests with barrier.",
+      "answer": "**Checking and deducting must be ONE step that nobody can interrupt. So there is a lock per customer. Each reservation has a number. Whoever reports the same number a second time gets the same answer, and nothing is booked again. And the reservation remembers for which day it counts.**\n\n**What goes wrong without it?** Worker A reads \"10 left\". Worker B reads \"10 left\". A deducts 7, B deducts 7. The account is at −4, and both were sure that it was enough.\n\n```python\nimport threading\nfrom collections import defaultdict\n\nclass Quota:\n    def __init__(self, limit):\n        self.limit, self.used, self.res = limit, defaultdict(int), {}\n        self.guard, self.locks = threading.Lock(), {}\n    def lock(self, customer):\n        with self.guard:                       # only for finding the lock, very short\n            return self.locks.setdefault(customer, threading.Lock())\n    def reserve(self, customer, day, rid, amount):\n        with self.lock(customer):\n            if (customer, rid) in self.res:\n                return True                    # the same request again\n            if self.used[customer, day] + amount > self.limit:\n                return False\n            self.used[customer, day] += amount\n            self.res[customer, rid] = [day, amount, \"open\"]\n            return True\n    def finish(self, customer, rid, real):\n        with self.lock(customer):\n            r = self.res[customer, rid]\n            if r[2] == \"open\":                 # only the first report counts\n                self.used[customer, r[0]] += real - r[1]\n                r[2] = \"done\"\n\nq, results = Quota(10), []\ngate = threading.Barrier(2)\ndef worker(rid):\n    gate.wait()                                # both really start together\n    results.append(q.reserve(\"school\", \"mon\", rid, 7))\nthreads = [threading.Thread(target=worker, args=(r,)) for r in (\"a\", \"b\")]\n[t.start() for t in threads]; [t.join() for t in threads]\nprint(sorted(results))  # [False, True]\nwinner = next(r for r in (\"a\", \"b\") if (\"school\", r) in q.res)\nq.finish(\"school\", winner, 4); q.finish(\"school\", winner, 4)\nprint(q.used[\"school\", \"mon\"])  # 4\n```\n\n**Three details:**\n- **The slow work happens outside the lock.** Otherwise all agents of this customer wait for one another.\n- **Each customer has their own lock.** The school does not slow down the hospital.\n- **The day is part of the reservation.** If the job begins at 23:58 and ends at 0:03, the rest is given back to *Monday*, and not to Tuesday.\n\n**What is missing?** A worker that crashes never reports. Its 7 units would be blocked forever. So each reservation expires, for example after 15 minutes. And if the report comes after all? Then I book the real consumption, even if this goes over the limit. The money has been spent. A limit that denies this is lying.\n\n**On several servers,** a lock in memory no longer helps. Then checking and deducting have to happen in the database, in one command: *\"deduct 7 where the rest is at least 7\"*. If no row was changed, it was not enough.\n\n**How do I test it without luck?** With the barrier in the code, both start at the same moment. In addition, I build a version *without* the lock and with a short pause in between. The test must fail there. Otherwise it tests nothing.",
+      "followUps": [
+        "The real consumption is higher than the reservation. What do you do?",
+        "How do you choose the size of the reservation for a model call?",
+        "A thousand workers want the same customer. What is slow now?"
+      ],
+      "mistakes": [
+        "Checking first, and deducting later.",
+        "One lock for all customers.",
+        "Not planning for crashes."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/prevent-concurrent-requests-from-overspending-a-tenant-s-daily-quota",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-cost-latency"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/prevent-concurrent-requests-from-overspending-a-tenant-s-daily-quota"
+        }
+      ]
+    },
+    {
+      "id": "alert-engine",
+      "tier": "often",
+      "question": "Write an alarm: for each rule, a value is queried regularly and compared with a limit. It reports at the beginning, repeats after a while, and says when it is over. How do you test it without waiting?",
+      "tests": "State per alert: firing, last notified, next due; transitions; clock injected; no drift; query failure keeps state; repeat interval; boundary semantics; flapping hysteresis; tests; persistence.",
+      "answer": "**Each rule remembers three things: is it ringing at the moment, when did it last report, and when is the next check due? I pass the time in from outside. Then a test can jump over an hour in a millisecond.**\n\n*Example: spending of an agent per hour, limit 50 euros.*\n\n```python\nclass Alarm:\n    def __init__(self, client, name, limit, every, repeat):\n        self.c, self.name, self.limit, self.every, self.repeat = client, name, limit, every, repeat\n        self.due, self.firing, self.last, self.errors = 0, False, None, 0\n    def tick(self, now):\n        if now < self.due:\n            return\n        self.due += self.every * ((now - self.due) // self.every + 1)   # stays on the grid\n        try:\n            value = self.c.query(self.name)\n        except Exception:\n            self.errors += 1                     # we know nothing, so we change nothing\n            return\n        if value > self.limit:\n            if not self.firing or now - self.last >= self.repeat:\n                self.c.notify(self.name, value)\n                self.last = now\n            self.firing = True\n        elif self.firing:\n            self.c.resolve(self.name)\n            self.firing = False\n\nclass Fake:\n    def __init__(self, values): self.values, self.log = iter(values), []\n    def query(self, name):\n        v = next(self.values)\n        if v is None: raise TimeoutError\n        return v\n    def notify(self, name, v): self.log.append(f\"ring {v}\")\n    def resolve(self, name): self.log.append(\"over\")\n\nfake = Fake([20, 50, 85, 90, None, 95, 40, 30, 60])\nalarm = Alarm(fake, \"euros per hour\", limit=50, every=60, repeat=180)\nfor now in range(0, 9 * 60, 10):                 # nine minutes, in steps of 10 seconds\n    alarm.tick(now)\nprint(fake.log)  # ['ring 85', 'ring 95', 'over', 'ring 60']\nprint(alarm.errors)  # 1\n```\n\n**What do the numbers test?**\n\n| Value | Expected |\n|---|---|\n| 50, exactly the limit | Nothing. \"Above\" means above |\n| 85 | Rings |\n| 90, one minute later | Quiet, not yet time for a repetition |\n| Error of the query | Quiet, and the state stays |\n| 95, after three minutes | Rings again |\n| 40 | \"Over\", exactly once |\n| 60 | A *new* alarm, rings at once |\n\n**Two decisions that I would explain:**\n\n*What happens if the query fails?* Never \"over\". This would be the most dangerous mistake: the measuring breaks, and the alarm says that everything is fine. After three errors in a row, there is an alarm of its own: \"I am blind.\"\n\n*Why the strange line with `due`?* If a check begins 5 seconds late, the next one should not be 5 seconds late as well. It stays on the grid.\n\n**What is still missing for real use?**\n- **Fluttering.** With 49, 51, 49, 51, it rings all the time. So: it begins above 50, and ends only below 45.\n- **Restart.** The state must be stored. Otherwise everything rings again after each update.\n- **For money, a rate is better than a sum.** \"5 times as much as normal in the last hour\" rings after one hour. \"80% of the month\" rings when it is over.",
+      "followUps": [
+        "You have 10,000 rules. How do you check them in time?",
+        "How do you combine 40 alarms with the same cause?",
+        "Who gets the alarm if nobody reacts?"
+      ],
+      "mistakes": [
+        "Reporting at every check.",
+        "Saying \"over\" after a failed query.",
+        "Real waiting in the test."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/implement-a-threshold-alert-engine-with-notify-resolve-and-a-repeat-interval",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-cost-latency"
+      ],
+      "reported": [
+        {
+          "company": "Chronosphere",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-a-threshold-alert-engine-with-notify-resolve-and-a-repeat-interval"
+        }
+      ]
+    },
+    {
+      "id": "slow-jobs",
+      "tier": "often",
+      "question": "A program runs many small tasks that depend on one another. It is much slower than it should be. How do you find the reason, and how do you make it faster?",
+      "tests": "Measure per job: ready, start, first useful line, end; critical path; overhead vs work vs waiting; blocking call; polling; merge chains only when parent has single child; parallelism; verify; relation to agent steps.",
+      "answer": "**For each task, I measure four moments: when it could have started, when it was started, when it began to really work, and when it was finished. The gaps show whether the time is lost with waiting, with starting, or with working. Only then do I change something, and only along the longest chain.**\n\n*Example: a program for a weather service. 400 tasks, each works for 20 ms. Many run at the same time. Expected: 1 second. Real: 9 seconds.*\n\n**1. The four moments, on average:**\n\n| Gap | Time | Meaning |\n|---|---|---|\n| Ready → started | 5 ms | Hardly any waiting |\n| **Started → works** | **180 ms** | Preparing |\n| Works → finished | 20 ms | The real work |\n\nThere it is: nine times as much preparing as working. I look at *one* task with a profiler. It opens a new connection to the database each time, and loads a configuration.\n\n**2. What matters is the longest chain.** 400 tasks at the same time do not help if 45 of them have to run one after the other: 45 × 205 ms = 9.2 seconds. This is our total time. Everything that is *not* on this chain can become as fast as you like, and nothing changes.\n\n**3. Three ways, the simplest first:**\n\n- **Make preparing cheaper.** One connection for all. Perhaps this is already enough: 180 → 10 ms gives 45 × 35 ms = 1.6 seconds.\n- **Merge tasks.** If B only waits for A, both can become one task. Preparing disappears once.\n- **Make the chain shorter.** Is B really waiting for A's *result*, or does it only stand in the list like this?\n\n**4. When may I merge?** \"B has only one parent\" is not enough. Look at the parent:\n\n| | Merge A and B? |\n|---|---|\n| A has only the child B | Yes, always |\n| A has the children B (10 s) and C (1 s) | Careful: C must not wait until B is finished |\n| B also waits for D | No |\n\nIn the second case, I would make things worse, if C only starts after the whole merged task. So I only merge real chains.\n\n**5. What must not get lost:** each part still has its own log, its own time and its own error. Otherwise you only read \"task A+B+F+K failed\".\n\n**6. Proof.** The same results as before, compared one by one. And the time: five runs before and after, not one.\n\n**The same with agents:** the steps are the tasks, and \"preparing\" is the model that thinks about each small step. In a study with coding agents, more than half of the time went to tools and to starting up. A faster model would not have changed much. So here as well: measure first, then call several tools at once, and combine what always belongs together.",
+      "followUps": [
+        "One task blocks all the others. How do you recognise this?",
+        "How do you find the longest chain with code?",
+        "The tasks run on different computers. What is different?"
+      ],
+      "mistakes": [
+        "Optimising before measuring.",
+        "Speeding up something that is not on the longest chain.",
+        "Merging tasks and losing parallel work."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/speed-up-a-slow-async-python-dag-runner-by-merging-single-parent-jobs",
+        "https://arxiv.org/abs/2602.09345",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-cost-latency"
+      ],
+      "reported": [
+        {
+          "company": "Citadel",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/speed-up-a-slow-async-python-dag-runner-by-merging-single-parent-jobs"
+        }
+      ]
+    },
+    {
+      "id": "twice-as-slow",
+      "tier": "often",
+      "question": "A new model for your agent makes 20% fewer mistakes, but is twice as slow. Do you introduce it?",
+      "tests": "Clarify 20% relative/absolute, which latency; per-run latency share; user segment/task type; interactive vs background; perceived latency; mitigations; experiment metrics & guardrails; cost; decision rule; partial rollout.",
+      "answer": "**It depends on who is waiting. For tasks in the background, yes. For a conversation, only if the whole answer stays fast enough. So I do not ask \"slow or good?\", but \"for which tasks?\", and test it with real users.**\n\n*Example: an agent for a chain of hotels. It answers guests in the chat, and at night it sorts complaints.*\n\n**1. First I clarify the two numbers.**\n- *20% fewer mistakes:* from 10% to 8%, or from 1% to 0.8%? The first is 20 cases per 1,000, the second one is 2.\n- *Twice as slow:* the model, or the whole run? This is a big difference:\n\n| | Before | With the new model |\n|---|---|---|\n| Model | 3 s | 6 s |\n| Tools (rooms, prices) | 5 s | 5 s |\n| **Guest waits** | **8 s** | **11 s** |\n\nSo not twice, but 38% longer. And if the better model needs fewer attempts, perhaps even less.\n\n**2. Then I divide by task:**\n\n| Task | Decision |\n|---|---|\n| Sorting complaints at night | **Yes, at once.** Nobody is waiting |\n| Changing a booking | Probably yes. A mistake costs a room |\n| \"When is breakfast?\" | **No.** Nobody makes mistakes here, and everybody waits |\n\nOften, this solves the question already.\n\n**3. Can I make the waiting shorter?** Show the first words immediately. Say what is happening: \"I'm looking at free rooms …\". Call tools at the same time. Let it think less about simple questions.\n\n**4. The test.** For two weeks, half of the guests get the new model, for changes of bookings only.\n\n- *Decides:* bookings that are changed correctly without a person.\n- *Must not get worse:* guests who give up in the middle, waiting time of the slowest 5%, cost per solved booking.\n\n**Beforehand** I write down: we introduce it if at least 1 point more is solved, and not more than 0.5 points more give up. If I only do this afterwards, I will find a reason for everything.\n\n**5. What does it bring in money?** 1,000 changes per day, 20 fewer mistakes, 15 euros each: 300 euros per day. If in return 1% of the guests give up and call, 10 calls at 6 euros: 60 euros. Then yes.\n\n**My answer in one sentence:** tonight for the complaints, in two weeks perhaps for bookings, and for breakfast never.",
+      "followUps": [
+        "The new model is better on average, but worse for one language. What now?",
+        "How long does the test have to run?",
+        "Users say that it feels slower, but the numbers are the same. Whom do you believe?"
+      ],
+      "mistakes": [
+        "Deciding for all tasks at once.",
+        "Not asking what \"20%\" refers to.",
+        "Setting the criteria after the test."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/launch-decision-for-a-more-accurate-model-that-is-twice-as-slow",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-cost-latency"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/launch-decision-for-a-more-accurate-model-that-is-twice-as-slow"
+        }
+      ]
+    },
+    {
+      "id": "first-success",
+      "tier": "often",
+      "question": "Ask several slow and unreliable services at the same time, and take the first good answer. After a fixed total time, it is over. What happens to the calls that are still running?",
+      "tests": "asyncio.wait FIRST_COMPLETED, deadline total not per call, failures don't end; cancel rest and await; report all errors; cost of hedging; delayed hedge; side effects; validity of 'good'.",
+      "answer": "**I start all of them, and always wait for the next one that is finished. If it is an error, I note it and go on waiting. With the first good answer, I cancel the others. The time limit applies to everything together, and not to each call. If nothing works, the error message contains all reasons.**\n\n*Example: an agent needs an exchange rate, and there are three services.*\n\n```python\nimport asyncio, time\n\nasync def first_good(calls, limit):\n    end = time.monotonic() + limit\n    names = {asyncio.create_task(fn()): name for name, fn in calls.items()}\n    waiting, errors = set(names), {}\n    try:\n        while waiting:\n            done, waiting = await asyncio.wait(\n                waiting, timeout=max(0, end - time.monotonic()), return_when=asyncio.FIRST_COMPLETED)\n            if not done:                                   # the total time is over\n                errors |= {names[t]: \"too slow\" for t in waiting}\n                break\n            for t in done:\n                if t.exception() is None:\n                    return names[t], t.result()\n                errors[names[t]] = repr(t.exception())\n        raise RuntimeError(errors)\n    finally:\n        for t in names:\n            t.cancel()\n        await asyncio.gather(*names, return_exceptions=True)   # wait until they have really ended\n\ndef service(seconds, value=None):\n    async def call():\n        await asyncio.sleep(seconds)\n        if value is None: raise ValueError(\"no rate\")\n        return value\n    return call\n\nok = {\"A\": service(0.01), \"B\": service(0.05, 1.08), \"C\": service(5, 1.09)}\nprint(asyncio.run(first_good(ok, 1)))  # ('B', 1.08)\nbad = {\"A\": service(0.01), \"C\": service(5, 1.09)}\ntry:\n    asyncio.run(first_good(bad, 0.1))\nexcept RuntimeError as e:\n    message = str(e)\nprint(message)  # {'A': \"ValueError('no rate')\", 'C': 'too slow'}\n```\n\n**A was the fastest, but with an error.** If I had taken the first *finished* one, I would have failed here. This is the most common mistake in this task.\n\n**What happens to C?** It is cancelled, and I wait until it has really ended. Otherwise its connection stays open. With threads instead, cancelling is *not* possible: the call runs to its end, only nobody listens any more. Then each call needs its own time limit.\n\n**\"Cancelled\" does not mean \"did not happen\".** The other side may have already done its work. For a rate, this does not matter. For \"book a table\", I would have two tables. So I only do this with calls that **only read**.\n\n**And the price?** Three calls instead of one. For a model, this is three times the money. A cheaper version: first ask only the best service. If there is no answer after the time in which 95% are normally finished, ask the second one as well. This costs about 5% more, and removes most of the long waiting times.\n\n**One more question for the task:** when is an answer *good*? \"Rate = 0\" is not an error, but it is wrong. So I would pass in a small check.",
+      "followUps": [
+        "Two services give different rates. Which one do you take?",
+        "How do you build the version with the delayed second call?",
+        "The calls are ordinary blocking functions. What do you change?"
+      ],
+      "mistakes": [
+        "Taking the first finished instead of the first good one.",
+        "A time limit per call instead of for everything.",
+        "Doing this with calls that change something."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/return-the-first-successful-result-from-parallel-api-calls-under-a-global-timeout",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-cost-latency"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/return-the-first-successful-result-from-parallel-api-calls-under-a-global-timeout"
+        }
+      ]
+    },
+    {
+      "id": "id-check-cost",
+      "tier": "senior",
+      "question": "A lender wants an agent to check the identity of each applicant automatically. Design the way, and then tell me what it will cost.",
+      "tests": "Risk-tiered flow; cost lines match steps; one-off vs per application; distribution not mean; manual review share dominates; error costs (fraud, lost customers); sensitivity; buy vs build; privacy/biometrics; pilot.",
+      "answer": "**I design it in stages, so that most applicants only go through the cheap checks. Then each stage becomes one line in the calculation. The most expensive line is usually not the model, but the people who check the unclear cases, and the good customers who give up.**\n\n*All numbers are my assumptions. In the interview, I would write them down visibly and ask for the real ones.*\n\n**The way, for 20,000 applications per month:**\n\n| Stage | Who gets here? | What happens? |\n|---|---|---|\n| 1. Data | Everybody | Name, address, phone fit together? Ordinary code |\n| 2. Document | Everybody | Photo of the ID card, a bought service checks whether it is genuine |\n| 3. Agent | 15% unclear | Compares contradictions, asks for a second document |\n| 4. Person | 4% | Decides. Also everybody who asks for a person |\n\nThe agent never *refuses*. It can approve or pass on. Refusing somebody because of a wrongly read date is expensive and unfair.\n\n**Per month:**\n\n| Line | Calculation | Euros |\n|---|---|---|\n| Data | 20,000 × 0.05 | 1,000 |\n| Document | 20,000 × 0.80 | 16,000 |\n| Agent | 3,000 × 0.25 | 750 |\n| **People** | 800 × 12 minutes at 40 euros per hour | **6,400** |\n| Running and monitoring | | 4,000 |\n| **Together** | | **28,150**, about 1.41 each |\n\nIn addition, *once*: about 150,000 euros for building, connecting, legal checks and a test with old cases.\n\n**Compared with today:** each application by hand, 10 minutes, 133,000 euros per month. So the building costs would be recovered after about a month and a half. A result that is so beautiful makes me suspicious. So I look for what is missing.\n\n**The two lines that are often forgotten:**\n- *Fraud that gets through.* Per 10,000 applications one more, 8,000 euros of damage each: 16,000 per month.\n- *Good customers who give up.* If only 1% more stop because the photo does not work, and each one is worth 150 euros: 200 × 150 = **30,000 per month**. This is more than all the technology.\n\n**Which number do I have to know precisely?** I change each one by half. The price of the model: ±375 euros. The share that goes to people: ±3,200. The share that gives up: ±15,000. So I do not negotiate the price of the model first. I improve the photo page.\n\n**The agent's costs are not a fixed number.** 0.25 is the average. A few runs cost 3 euros. So: a limit per run at 2 euros, and then a person takes over.\n\n**Build or buy?** Checking whether an ID is genuine: buy. There are companies that see new forgeries every day. The way and the decisions: build ourselves.\n\n**Before the start:** pictures of faces and ID cards are especially protected data. Consent, storage time and place have to be clear. And I check whether the way works equally well for all groups of people. Otherwise the cheapest version becomes the most expensive one.\n\n**First step:** four weeks in parallel, and people still decide. After that, I replace my assumptions with real numbers.",
+      "followUps": [
+        "Only 60% instead of 85% pass the first two stages. What happens to your calculation?",
+        "How do you explain the uncertainty to the management?",
+        "The provider for documents doubles its price. What do you do?"
+      ],
+      "mistakes": [
+        "Only calculating the tokens.",
+        "Forgetting people and lost customers.",
+        "Giving one number without a range."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/automated-kyc-identity-checks-in-a-loan-application-flow-design-and-cost-model",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-cost-latency"
+      ],
+      "reported": [
+        {
+          "company": "Clearco",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/automated-kyc-identity-checks-in-a-loan-application-flow-design-and-cost-model"
+        }
+      ]
+    },
+    {
+      "id": "credit-ledger",
+      "tier": "senior",
+      "question": "Customers buy credit for agent hours that expires at some point. The credit that expires first is used first. Entries can arrive in the wrong order. Write the balance at any moment. How do you make it fast?",
+      "tests": "Event log, sort by time; heap by expiry; expire before use; overdraft rule; end exclusive; recompute vs checkpoints; late event invalidates later checkpoints; tie order; audit; complexity.",
+      "answer": "**I never store the balance, only what happened: credit with a start and an end, and consumption. The balance is calculated from this, in the order of the time at which it happened, and not in which it arrived. A heap always gives me the credit that expires next.**\n\n```python\nimport heapq\n\nclass Ledger:\n    def __init__(self): self.events = []\n    def grant(self, start, end, amount): self.events.append((start, 0, end, amount))\n    def use(self, at, amount): self.events.append((at, 1, None, amount))\n    def balance(self, now):\n        heap, missing = [], 0                                  # heap: [end, amount]\n        for at, kind, end, amount in sorted(e for e in self.events if e[0] <= now):\n            if kind == 0:\n                heapq.heappush(heap, [end, amount])\n                continue\n            while amount and heap:\n                if heap[0][0] <= at:                           # already expired\n                    heapq.heappop(heap)\n                    continue\n                part = min(amount, heap[0][1])\n                heap[0][1] -= part\n                amount -= part\n                if heap[0][1] == 0:\n                    heapq.heappop(heap)\n            missing += amount                                  # used without credit\n        return sum(a for end, a in heap if end > now), missing\n\nled = Ledger()\nled.grant(0, 100, 10)\nled.grant(0, 30, 5)\nled.use(20, 7)              # first 5 from the one that expires at 30, then 2 from the other one\nprint(led.balance(20))  # (8, 0)\nprint(led.balance(100))  # (0, 0)\nled.use(10, 4)              # arrives late, but happened earlier\nprint(led.balance(20))  # (4, 0)\n```\n\n**What did the late entry change?** At time 10, it takes 4 of the 5 that expire soon. The use at time 20 then only finds 1 there, and takes 6 from the long one. If I had simply deducted 4 from a stored balance, the *number* would be the same here. But *what is left when* would be wrong. At time 30, it can suddenly matter.\n\n**What I have to ask first:**\n- Does a credit still count at the moment of its end? Here: no.\n- Credit and consumption at the same moment? Here: credit first.\n- What happens if there is not enough? I do not simply refuse, as the agent has already done the work. I show it as `missing`. Whether the customer pays is a decision for the business, and not for my code.\n\n**Too slow with a million entries?** Each query sorts and calculates everything again: O(n log n). Better:\n\n1. Keep the entries sorted.\n2. Save the whole state (the heap and `missing`) after every 1,000 entries, as a **checkpoint**.\n3. A query takes the last checkpoint before the moment, and only calculates the rest.\n4. A late entry makes all checkpoints *after* it invalid. I throw them away and build them again when needed.\n\nIf entries are at most two days late, everything older can be closed for good. After that, corrections are only possible as a new entry. The accounting department wants this anyway.\n\n**Testing:** I write a second, very simple version that knows a small box for each single hour of credit. Then I let both calculate 1,000 random cases, also with the entries in a shuffled order. The order of arrival must *never* change the result.\n\n**And where does the limit for a running agent stand?** Not here. This ledger says what was. Before a call, a reservation is needed that nobody can overtake.",
+      "followUps": [
+        "A customer gets money back. How do you book this?",
+        "Ten servers write at the same time. What changes?",
+        "How do you show the customer which credit was used for what?"
+      ],
+      "mistakes": [
+        "Only storing the current balance.",
+        "Using the order of arrival.",
+        "Continuing to use old checkpoints after a late entry."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/expiring-gpu-credit-ledger-with-out-of-order-events-and-point-in-time-balance",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-cost-latency"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/expiring-gpu-credit-ledger-with-out-of-order-events-and-point-in-time-balance"
+        }
+      ]
+    },
+    {
+      "id": "stop-early",
+      "tier": "senior",
+      "question": "20% of your agent's runs fail, and they cost more than the successful ones. Somebody wants a model that recognises hopeless runs early and stops them. Do you build it?",
+      "tests": "Economics; base rates; false stops cost; evidence: within-task prediction ~chance, restarts worse; difficulty vs attempt; certain signs rules; escalate; experiment design; value calc; alternatives upfront.",
+      "answer": "**Probably not as the first thing. It is tempting, but such predictions are much weaker than they look. I would first stop with certain signs, let the agent ask for help, and prevent hopeless tasks from starting at all. I calculate beforehand how good the prediction would have to be.**\n\n*Example: an agent that repairs mistakes in tax forms. 1,000 runs per day. Successful: 0.50 euros. Failed: 1.50. Together 700 euros, of which 300 for failures.*\n\n**1. How good would it have to be?** Assume that it looks after a third of the run, and finds half of the bad ones:\n\n- 100 bad runs stopped, two thirds of 1.50 saved: **+100 euros**\n- But it is also wrong with 10% of the good ones: 80 good runs are stopped. Each one is then done by a person for 4 euros: **−320 euros**, and two thirds of 0.50 are saved: +27\n\n**Result: −193 euros per day.** Although \"finds half, with only 10% false alarms\" sounds good! The reason: there are four times as many good runs as bad ones, and a false stop is expensive. It would only be worth it with less than about **3%** false alarms.\n\n**2. Is this realistic?** A large evaluation of 147,000 runs of coding agents says: no.\n\n| Question | Result |\n|---|---|\n| Is this *task* difficult? | Can be predicted a little |\n| Will *this attempt* fail, compared with another one of the same task? | Like tossing a coin |\n\nAnd in nearly all settings, simply continuing solved more and cost less than stopping and starting again. So the prediction mostly recognises difficult tasks. For this, I do not need to begin the run at all.\n\n**3. What I would do instead:**\n\n- **Certain signs.** Same call three times, same error five times. This is not a prediction. In my data, I count how many *good* runs show this. If it is fewer than 1%, I switch it on.\n- **Ask for help.** The agent often notices that something is missing, but goes on anyway. With a tool for asking, the share of runs that used up their whole budget fell from 34% to 7% in a test.\n- **Look at the beginning.** Which kinds of task fail in 80%? Forms from before 2015? Then these go directly to a person.\n- **A limit** at the value below which 99% of the good runs stay.\n\n**4. If somebody still wants to build it:** two weeks, in the background only. The model says \"I would stop here\", but nothing happens. Then I compare with what really happened. This costs nothing and settles the discussion.\n\n**What I measure in the end:** cost per *solved* task, including the people. Not \"saved tokens\". An agent that stops immediately saves 100% of its tokens.",
+      "followUps": [
+        "What changes if a false stop costs only 50 cents?",
+        "How do you prevent the prediction from putting one group of customers at a disadvantage?",
+        "Why do failed runs cost more than successful ones?"
+      ],
+      "mistakes": [
+        "Only calculating the savings.",
+        "Mixing up difficult tasks with bad attempts.",
+        "Switching it on without a silent test."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.35971",
+        "https://arxiv.org/abs/2610.31895",
+        "https://arxiv.org/abs/2604.22750",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-cost-latency"
+      ],
+      "reported": []
+    }
+  ]
+}

@@ -1,0 +1,302 @@
+{
+  "lesson": "19-agent-observability",
+  "researched": "2026-12-27",
+  "questions": [
+    {
+      "id": "what-to-store",
+      "tier": "must",
+      "question": "What must you store about an agent so that you can explain a wrong result three weeks later?",
+      "tests": "Trace/span tree; per step inputs, outputs, status, versions; model's actual input not just output; tool args/results; run-level outcome + world state; IDs; privacy; test: can you answer why.",
+      "answer": "**I store the run as a tree of steps. For each step: what went in, what came out, how it went, and which version was running. And for the whole run: what the agent claimed, and what was really true afterwards. The part that is forgotten most often is what the model READ.**\n\n*Example: an agent in a hospital orders bandages. It ordered 400 boxes instead of 40.*\n\n**With which record can I explain this?**\n\n| I have stored | What I can say |\n|---|---|\n| Question and answer | \"It ordered 400.\" I knew this already |\n| Also the calls of the tools | `order(boxes=400)`. So the *model* wrote the wrong number |\n| Also the answers of the tools | The stock list said: \"40 packs of 10\" |\n| **Also what the model read** | The word \"packs\" was missing. The list had been cut off after 2,000 characters |\n\nOnly the last row shows whom I have to repair: not the model, but the part of my code that shortens lists.\n\n**This is not only a feeling.** In a study, an AI had to find the decisive wrong step in 220 failed runs. If it only saw what each step had written, it found 16%. If it also saw what each step had read, 28%.\n\n**My list for each step:**\n- Its own number and the number of its parent, otherwise there is no tree\n- Input and output, complete. If this is too large: in a separate storage, with a link\n- Time, attempt, error, tokens, and why the model stopped\n- Versions: model, prompt, tool. One number for all together is enough\n\n**For the whole run:** person or customer (as a number), task, end (\"finished\", \"limit reached\", \"handed over\"), and a check in the real world. Here: how many boxes were in the order system in the end?\n\n**What I do not store openly:** names of patients. Texts go into a locked storage, are visible to few people, and are deleted after 30 days. The numbers stay.\n\n**My test for it:** I take a run from last week and let a colleague explain it who has never seen it. If they say \"probably\" three times, something is missing.",
+      "followUps": [
+        "The complete input of 60 steps is huge. How do you store it cheaply?",
+        "What do you do if a tool returns a picture?",
+        "Who may read the texts?"
+      ],
+      "mistakes": [
+        "Only storing question and answer.",
+        "Storing what the model wrote, but not what it read.",
+        "Storing no versions."
+      ],
+      "sources": [
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://arxiv.org/abs/2604.22708",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-observability"
+      ],
+      "reported": []
+    },
+    {
+      "id": "otel-names",
+      "tier": "must",
+      "question": "What are trace, span and attribute? How would you record an agent with OpenTelemetry, and what do you have to know about the conventions for AI?",
+      "tests": "Trace tree, span, parent, attributes; invoke_agent / chat / execute_tool; standard names prevent lock-in; content off by default; double counting; development status; own domain attributes; context propagation to sub-services.",
+      "answer": "**A trace is one whole task. A span is one step in it, with a beginning, an end and a parent. Attributes are the labels on it. For agents, there are three important kinds of span: the whole run, a call of the model, and a call of a tool. The conventions define how they are called, so that every tool can read them.**\n\n*Example: an agent that answers questions about train tickets.*\n\n```text\ninvoke_agent ticket-helper          6.1 s\n├── chat model-large                1.2 s   1,900 tokens in\n├── execute_tool find_ticket        0.3 s\n├── chat model-large                1.4 s   2,300 tokens in\n├── execute_tool refund             2.0 s   error.type = timeout\n└── chat model-large                1.2 s   2,500 tokens in\n```\n\nOne look, and I ask: what did it write to the customer after the time-out?\n\n**Why the standard names?** Without them, each product has its own. If I want to change it, I have to rewrite the recording. With them, I only change the address to which I send.\n\n**Four things that surprise people:**\n\n1. **Texts are not recorded by default.** Only names, times and numbers. This is on purpose, as texts contain private data. For real users, the documentation recommends a separate storage, and only a link in the span.\n2. **Tokens appear twice.** The span of the agent contains the sum, and the spans of the model contain the same tokens again. So I only add up the model calls.\n3. **It is not finished.** At the end of 2026, the status is still \"Development\", and names are still changing. I write down the version, and keep the names in one file.\n4. **The most useful fields are my own.** No standard knows \"ticket class\". I add it with my own prefix, such as `rail.class`, and not under `gen_ai`.\n\n**And across the border?** If the tool runs on another server, the number of the trace has to travel with the request, usually in a header. Otherwise I get two halves that nobody can put together.\n\n**When would I leave it out?** For an experiment on my laptop, a file with one line per step is enough. But even there, I use the official names. This costs nothing, and moving later is easy.",
+      "followUps": [
+        "How do you record an answer that is streamed word by word?",
+        "How does the trace number get into a message queue?",
+        "What do you do if the names change with the next version?"
+      ],
+      "mistakes": [
+        "Adding up all tokens of all spans.",
+        "Believing that prompts are stored automatically.",
+        "Only using standard fields."
+      ],
+      "sources": [
+        "https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/README.md",
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-observability"
+      ],
+      "reported": []
+    },
+    {
+      "id": "replay-why",
+      "tier": "must",
+      "question": "An agent failed yesterday. You start it again with the same question, and it works. What have you learned, and how do you do it properly?",
+      "tests": "Nothing about cause; nondeterminism of model, world, retries; record-replay levels; cut point; run N times; baseline old vs new; side effects stubbed; missing recording = stop.",
+      "answer": "**Nearly nothing. The model rolls the dice, and the world has changed since yesterday. Perhaps it was luck. To do it properly, I freeze everything up to the moment of the mistake, and only let the last part run again, several times, with the old and with the new version.**\n\n*Example: an agent of a flower shop. It delivered roses, although the customer had written \"no roses, my wife is allergic\".*\n\n**How little a repetition says:** in a study, 536 failed runs were simply started again. In one attempt, the same failure came back in 68%. In three out of three, only in 41%. And 7% were \"repaired\" by pure repetition. So if I change something and it works, I do not know whether it was my change.\n\n**Why does it differ?**\n- The model chooses its words anew.\n- The world is different. Yesterday, tulips were sold out. Today they are there.\n- Yesterday, a tool answered only at the second attempt.\n\n**My way:**\n\n1. **Open the record.** Where is the *first* wrong step? Step 3: the tool \"read order\" returned the note. In step 4, it was missing in what the model read.\n2. **Cut before this step.** Steps 1 to 3 come from the record, exactly as yesterday. Tulips are sold out again.\n3. **From there live:** ten times with the old version, ten times with the repaired one.\n\n| | Roses delivered |\n|---|---|\n| Old version | 6 of 10 |\n| New version | 0 of 10 |\n\n*Now* I have learned something. The first row is important. If it said 0 of 10, my test would not show the mistake at all.\n\n**Two rules for safety:**\n- Tools that change something are replaced. Otherwise ten bouquets are on their way.\n- If the new version asks something that is not in the record, the replay stops with a message. It must not invent an answer.\n\n**And then?** The case goes into the collection of tests. It is worth more than an invented one, as it has really happened.",
+      "followUps": [
+        "The new version calls the tools in a different order. Does your replay still work?",
+        "How many repetitions do you need?",
+        "What if the mistake only happens in 1 of 200 runs?"
+      ],
+      "mistakes": [
+        "\"It works again, case closed.\"",
+        "Not running the old version for comparison.",
+        "Letting real tools run."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2608.25920",
+        "https://arxiv.org/abs/2609.20625",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-observability"
+      ],
+      "reported": []
+    },
+    {
+      "id": "all-green",
+      "tier": "must",
+      "question": "Your agent has 50,000 runs per day. No errors, normal times, and still customers complain. How do you find the bad runs?",
+      "tests": "Silent failure; outcome check against system of record; behavioural signals; user signals; random sample; first wrong step labels; group and count; close loop; compare segments.",
+      "answer": "**An agent that does the wrong thing reports no error. So I look for contradictions: between what it says and what is true in the world. In addition, I use cheap signals, and always a small random sample for what I have not thought of. Then I read, give each case a short name, and count.**\n\n*Example: the agent of a telephone company. It changes contracts.*\n\n**1. The check in the world.** Each night, a query: in which runs does the answer say \"changed\", and the contract is the same as before? This finds the worst cases, with an ordinary database query. No AI, no doubt.\n\n**2. Cheap signals.**\n\n| Signal | Looks for |\n|---|---|\n| Error of a tool, and then \"Done\" | Ignored errors |\n| Same call three times | Going round in circles |\n| The customer calls the hotline within an hour | It was not solved |\n| \"No\", \"that's wrong\", capital letters | Annoyed people |\n\nA single signal is often wrong. As a share per day, it is useful: from 2% to 5% overnight means that something has changed.\n\n**3. Random.** 20 runs per week, without any filter. Signals only find what I expect.\n\n**4. Read and name.** I look for the *first* wrong step, and write a short name: \"old tariff read as new\". After 50 cases, I count:\n\n| Name | Cases |\n|---|---|\n| Date understood as American | 19 |\n| Old tariff read as new | 14 |\n| All others, 9 names | 17 |\n\nThe first row is next week's work. It is not the case that the loudest customer reported.\n\n**5. Compare groups.** Is it only one tariff, one language, one version? An average of 3% can consist of 1% for everybody and 40% for business customers.\n\n**May an AI do the reading?** It may sort. In a test with faults that had been built in on purpose, the best model named the right kind in only 25% of the cases. So I open five of each group that it suggests.\n\n**What do I do today, if customers are already complaining?** I take *their* 10 runs first. What do they have in common? With this, I write a query and look for how many others are affected who have *not* complained. This number belongs in the first message to my boss.",
+      "followUps": [
+        "There is no database in which you could check the success. What then?",
+        "How do you notice a failure that only affects 0.1%?",
+        "Who should read the runs?"
+      ],
+      "mistakes": [
+        "Only looking at errors and times.",
+        "Only reading the runs that were complained about.",
+        "Letting an AI judge everything, and not checking it."
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=-aM2EDTiaMs",
+        "https://arxiv.org/abs/2608.14680",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-observability"
+      ],
+      "reported": []
+    },
+    {
+      "id": "rebuild-tree",
+      "tier": "often",
+      "question": "Steps of a distributed run arrive in any order, each with its number and the number of its parent. Put the tree back together, and return each step with its depth. Some parents are missing.",
+      "tests": "Hash map of children, set of ids, orphan roots, sorted order, iterative DFS, O(n log n), cycles, late parents, display of orphans.",
+      "answer": "**I collect all numbers in a set, and sort each step to its parent. If the parent is not in the set, the step becomes a root of its own. Then I walk through the tree with my own stack, so that a very deep tree does not crash the program.**\n\n```python\nfrom collections import defaultdict\n\ndef build(spans):\n    ids = {span for span, _ in spans}\n    children, roots = defaultdict(list), []\n    for span, parent in spans:\n        (children[parent] if parent in ids else roots).append(span)\n    out, stack = [], [(r, 0) for r in sorted(roots, reverse=True)]\n    while stack:\n        span, depth = stack.pop()\n        out.append([span, depth])\n        stack += [(c, depth + 1) for c in sorted(children[span], reverse=True)]\n    return out\n\nprint(build([[3, 1], [1, -1], [2, 1], [4, 2]]))  # [[1, 0], [2, 1], [4, 2], [3, 1]]\nprint(build([[10, 7], [20, 10], [30, -1]]))  # [[10, 0], [20, 1], [30, 0]]\nprint(len(build([[i, i - 1] for i in range(50000)])))  # 50000\n```\n\n**Why sorted backwards?** The stack returns the last one first. So the smallest number has to be put on it last.\n\n**The third line is a test on purpose.** A chain of 50,000 steps. With a function that calls itself, Python would stop at about 1,000.\n\n**Effort:** each step is touched once, and sorting is the most expensive part: O(n log n). Memory: O(n).\n\n**What I ask before I write:**\n- Can a number appear twice? In practice yes, as packages are sent again. Then I first keep only one of each.\n- Is there a circle, A below B below A? In correct data, no. In real data, sometimes. In this code, such steps would have no root and would *silently disappear*. So I compare at the end: are as many steps in the result as in the input? If not, I report the missing ones.\n\n**And what does an orphan mean in real life?** Usually not a mistake in the program. The parent is still on its way, or it was thrown away. An agent makes it worse: its outermost step only ends after ten minutes, and is therefore sent *last*. Until then, all others are orphans. So in the display, I would show them under \"parent not here yet\", and not as separate runs.",
+      "followUps": [
+        "The steps arrive one by one, and the tree is to be updated each time. How?",
+        "How do you calculate the time that a step needed without its children?",
+        "How do you find the path that determined the total time?"
+      ],
+      "mistakes": [
+        "A function that calls itself, with very deep trees.",
+        "Treating number 0 as \"no parent\".",
+        "Losing steps in a circle without noticing."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/rebuild-distributed-trace-span-trees-with-orphan-roots-and-return-pre-order-depths",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-observability"
+      ],
+      "reported": [
+        {
+          "company": "Datadog",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/rebuild-distributed-trace-span-trees-with-orphan-roots-and-return-pre-order-depths"
+        }
+      ]
+    },
+    {
+      "id": "complete-trace",
+      "tier": "often",
+      "question": "Steps of many runs arrive through a queue, mixed up. A service should collect all steps of one run and then pass the complete run on. When is a run complete? Design the service.",
+      "tests": "Partition by trace id; end marker + grace period; inactivity timeout; max age; state store local w/ changelog vs external; crash recovery; idempotency; late arrivals; hot keys; hours-long traces spill; memory estimate; offset commit.",
+      "answer": "**All steps of a run must land with the same worker, so I divide the queue by the number of the run. And \"complete\" can never be known for sure, only decided: after the end of the outermost step plus a short waiting time, or after a long silence. So I must also plan for steps that come too late.**\n\n*Example: agents for building permits. Most runs take 2 minutes, some wait six hours for a person.*\n\n**1. When is it complete?** I combine three rules:\n\n| Rule | Value | Catches |\n|---|---|---|\n| The outermost step has ended, plus waiting time | 30 seconds | The normal case |\n| Nothing for a long time | 30 minutes | The agent has crashed, no end will come |\n| Highest age | 24 hours | Never keep anything forever |\n\nThe second rule would cut the six-hour runs in two. So while an agent waits for a person, it sends a sign of life every 10 minutes. If I cannot change the agents, I take a longer silence and accept that crashes are noticed later.\n\n**2. The way.** The queue is divided by the number of the run. A worker has some of the parts, and collects. With *memory only*, everything would be lost in a crash. So:\n\n- Open runs lie in a small local database on the worker's disk, and each change is also written into a second queue.\n- If the worker dies, another one takes over its parts and rebuilds the state from there.\n- I tell the queue \"read\" only after the step has been stored.\n\n**3. How much is it?** 2,000 runs per second, 20 steps, 2 KB each: 40 KB per run. With 2.5 minutes in the store: 300,000 open runs, **12 GB**. Easy for five workers. But the six-hour runs: even if they are only 1%, this is 20 per second × 21,600 = 432,000 runs, **17 GB**. So the few long ones need more space than all the others. After 10 minutes, I move them to cheap storage and only keep the number.\n\n**4. Twice or too late.** After a restart, some steps arrive again: I recognise them by their own number. The finished run may also be passed on twice, so the receiver has to tolerate this. If a step comes after the end, I send a *supplement* with the same run number, and count how often this happens. If it is more than 1%, my 30 seconds are too short.\n\n**5. One run with 500,000 steps.** This is an agent in an endless loop. There is a limit: after 10,000 steps, the run is passed on as \"too large\". And this is an alarm of its own.\n\n**My counter-question at the beginning:** does it have to be complete at all? For showing it to people, no. There, I store each step at once, and put the tree together when somebody looks. Only for decisions about the whole run, such as \"keep or throw away\", do I need this service.",
+      "followUps": [
+        "You add more workers. What happens to the open runs?",
+        "How do you test that nothing is lost in a crash?",
+        "The clocks of the servers differ by 5 seconds. What breaks?"
+      ],
+      "mistakes": [
+        "Believing that there is a sure sign for the end.",
+        "Keeping everything only in memory.",
+        "Not planning for late steps."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-kafka-consumer-service-that-groups-trace-events-by-trace-id",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-observability"
+      ],
+      "reported": [
+        {
+          "company": "New Relic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-kafka-consumer-service-that-groups-trace-events-by-trace-id"
+        }
+      ]
+    },
+    {
+      "id": "count-tokens",
+      "tier": "often",
+      "question": "Your own dashboard shows twice as many tokens for the agent as the bill of the provider. What is wrong? Write the function that counts correctly.",
+      "tests": "Aggregated agent spans duplicate; gateway layer duplicates; resent spans; count only model calls, dedupe by id, topmost chat; per agent own calls; compare with invoice; cached tokens price; sampling.",
+      "answer": "**Most probably, tokens are counted several times. The step of the agent reports a sum, and the calls of the model below it report the same tokens again. So I only count calls of the model, each number once, and if a call lies inside another call, only the outer one.**\n\n```python\ndef tokens(spans):\n    by_id = {s[\"id\"]: s for s in spans}          # the same span sent twice counts once\n    def inside_a_call(s):\n        p = by_id.get(s[\"parent\"])\n        while p:\n            if p[\"op\"] == \"chat\":\n                return True\n            p = by_id.get(p[\"parent\"])\n        return False\n    return sum(s[\"in\"] for s in by_id.values() if s[\"op\"] == \"chat\" and not inside_a_call(s))\n\nrun = [\n    {\"id\": 1, \"parent\": None, \"op\": \"invoke_agent\", \"in\": 150},\n    {\"id\": 2, \"parent\": 1, \"op\": \"chat\", \"in\": 70},\n    {\"id\": 3, \"parent\": 2, \"op\": \"chat\", \"in\": 70},          # our own gateway records it as well\n    {\"id\": 4, \"parent\": 1, \"op\": \"invoke_agent\", \"in\": 50},\n    {\"id\": 5, \"parent\": 4, \"op\": \"chat\", \"in\": 50},\n    {\"id\": 6, \"parent\": 1, \"op\": \"chat\", \"in\": 80},\n    {\"id\": 6, \"parent\": 1, \"op\": \"chat\", \"in\": 80},          # sent again after a network error\n]\nprint(sum(s[\"in\"] for s in run))  # 550\nprint(tokens(run))  # 200\n```\n\n**There are three different duplicates in it:** the sum in the agent's step, the gateway that records the same call once more, and a package that was sent twice. In real systems, all three occur.\n\n**How do I check it?** Not with my own data, but with the *bill*. I take one day and one key and compare. A difference of 1% is normal. If it is exactly 2.0 times, it is a duplicate. If it is 1.37 times, it is something else.\n\n**What else can explain a difference?**\n\n| Sign | Cause |\n|---|---|\n| We show *less* | Only a part of the runs is stored, and nobody multiplied |\n| Tokens fit, money does not | Text from the cache is cheaper. It has to be counted separately |\n| Differs at night | The provider's day begins at a different time |\n| Only for streamed answers | The number comes at the very end, and we had already closed the step |\n\n**My rule:** money is counted at *one* place, directly at the call of the model. Traces are for understanding. For the bill to our customers, I would never use them, as they may be incomplete.",
+      "followUps": [
+        "How much did each single agent use?",
+        "How do you count calls that were cancelled?",
+        "You only store 5% of the runs. How do you get the total?"
+      ],
+      "mistakes": [
+        "Simply dividing by two.",
+        "Never comparing with the bill.",
+        "Using incomplete traces for bills."
+      ],
+      "sources": [
+        "https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/README.md",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-observability"
+      ],
+      "reported": []
+    },
+    {
+      "id": "chat-dashboard",
+      "tier": "often",
+      "question": "Management wants a dashboard for our AI chat, divided by model, region, platform and customer. What do you show, and how do you build it?",
+      "tests": "Start with decisions; few metrics: solved, cost per solved, time, failures; slices; event schema; pre-aggregation; cardinality; percentiles can't be averaged; freshness; drill down to trace; definitions; privacy small groups.",
+      "answer": "**First I ask which decisions somebody wants to make with it. Then I show four numbers, not forty: solved tasks, cost per solved task, waiting time, and runs that went wrong. Behind each number, one click leads to the real conversations. Technically, it is an event per run, summarised in advance per hour.**\n\n*Example: a chat for a chain of garden centres, 300,000 conversations per day.*\n\n**1. What is shown?**\n\n| Number | Decision |\n|---|---|\n| Solved without a person | Do we extend it to more topics? |\n| Cost per *solved* conversation | Which model do we take? |\n| Waiting time, slowest 5% | Do we have to do something for a region? |\n| Says \"done\", but it is not true | Do we stop a function *today*? |\n\n\"Number of messages\" is not included. More messages can mean that people like it, or that they have to ask three times.\n\n**2. One record per conversation,** written at the end: time, model, version, region, platform, customer, tokens, cost, duration, solved (yes, no, unknown), number of the trace. *Unknown* is important. If it is missing, somebody counts it as solved.\n\n**3. The way.** Records go into a queue, and then into a database for analysis. Every five minutes, they are summarised: per hour × model × region × platform × customer.\n\n- 24 hours × 4 models × 6 regions × 3 platforms × 2,000 customers would be 3.5 million rows per day. In practice, most combinations are empty, about 200,000. That is fine.\n- *User* does not belong in it. With this, the summary would be as large as the raw data.\n\n**4. A trap: percentiles cannot be averaged.** If region A has a slowest 5% of 3 seconds and region B of 9, the total is *not* 6. So I store small distributions (how many below 1 s, 2 s, 4 s …), which can be added up.\n\n**5. How fresh?** Management looks in the morning: hourly is enough. For the people on call, there is a second page with the last 15 minutes. These are two dashboards. Putting both on one makes it bad for both.\n\n**6. Trust.** Below each number stands how it is calculated, and since when. If the definition changes, there is a line in the chart. Otherwise somebody celebrates a success that is only a new way of counting.\n\n**7. Private data.** Customer names only for those who may see them. Groups with fewer than 20 conversations are not shown.\n\n**The first version** after one week: these four numbers, one filter for the model, and the link to the conversations. Then I sit next to somebody who uses it. After two weeks, I ask: *what did you decide because of it?* If the answer is \"nothing\", more charts will not help.",
+      "followUps": [
+        "Model B looks better than A. Is it really?",
+        "A customer wants to see their own numbers in real time. What changes?",
+        "How do you find out whether a conversation was solved?"
+      ],
+      "mistakes": [
+        "Beginning with the technology.",
+        "Averaging percentiles.",
+        "Leaving out \"unknown\"."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-an-analytics-dashboard-for-an-ai-chat-app",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-observability"
+      ],
+      "reported": [
+        {
+          "company": "Salesforce",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-analytics-dashboard-for-an-ai-chat-app"
+        }
+      ]
+    },
+    {
+      "id": "conversation-logs",
+      "tier": "often",
+      "question": "Every night, files with the conversations of the day arrive as JSON. They should become clean tables that analysts can use. Design the way, and say what can go wrong.",
+      "tests": "Raw immutable zone; schema: conversation, message, tool_call; validation + quarantine; dedupe key; idempotent partition overwrite; late data; schema drift; skew by huge conversations; PII; checks counts; backfill.",
+      "answer": "**I keep the original files unchanged, and build the tables from them, so that I can repeat everything at any time. Each run replaces a whole day, instead of adding to it. Then a second start does no harm. Broken lines go to a separate place and are counted, and never silently thrown away.**\n\n*Example: conversations of an assistant for tax returns, 40 million messages per day.*\n\n**1. Three tables, not one:**\n\n| Table | One row per | Important fields |\n|---|---|---|\n| Conversation | Conversation | Start, version, language, outcome |\n| Message | Message | Conversation, position, role, text, tokens |\n| Tool call | Call | Message, tool, values, result, error |\n\nWith only one table, \"tokens per conversation\" is counted once for each tool call. This is a very common mistake.\n\n**2. The steps:** store the originals → read and check → remove duplicates → remove private data → write tables → check numbers → release. Analysts only see a day after the last step.\n\n**3. What goes wrong?**\n\n| Problem | Solution |\n|---|---|\n| The same file arrives twice | Message number as the key, keep the newest one |\n| A line is broken | Separate table with the reason. More than 1%: stop and call somebody |\n| A new field appears | Store it as unknown, report it, do not crash |\n| A field changes its *type* | Stop. \"12\" and 12 quietly become empty |\n| A conversation goes past midnight | Belongs to the day on which it *began*. The last two days are calculated again |\n| The file is missing completely | An alarm at 4 o'clock. An empty day looks like a quiet day |\n\n**4. One worker takes ten times as long.** The typical reason: the messages are divided by conversation, and one \"conversation\" is a test program with 3 million messages. First I look at which key is so large. Then I handle it separately, or divide it further by position. More computers do not help here, as 199 of them are waiting for one.\n\n**5. Checks before the release:** number of conversations compared with the same weekday, share without an answer, does each tool call have its message, sum of the tokens compared with the bill.\n\n**6. Private data.** Texts in a locked table, with a time after which they are deleted. For most questions, analysts only need length, topic and outcome. If a person wants to be deleted, the *originals* must also be changed. So they are stored in such a way that one person can be found.\n\n**When not at night?** If somebody should react within minutes. Then each step goes through a queue. For reports in the morning, this would be more expensive, and nobody would get up earlier.",
+      "followUps": [
+        "You find a mistake that has been in it for three months. What do you do?",
+        "How do you handle a tool result of 50 MB?",
+        "How do you know that no message was lost?"
+      ],
+      "mistakes": [
+        "Adding instead of replacing.",
+        "Throwing away broken lines silently.",
+        "Everything in one table."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-conversation-log-ingestion-pipeline",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-observability"
+      ],
+      "reported": [
+        {
+          "company": "Cohere",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-conversation-log-ingestion-pipeline"
+        }
+      ]
+    },
+    {
+      "id": "ai-finds-step",
+      "tier": "senior",
+      "question": "Your team wants an AI to read all failed runs and name the guilty step. Do you trust it? How do you introduce it?",
+      "tests": "Evidence: 28% step acc, 25% fault type, 31% location; why hard (symptom vs cause, long traces, missing inputs); use as sorter; label set, measure accuracy, agreement between people; test hypothesis via replay; per-class; cost; anchoring bias.",
+      "answer": "**Not as a judge, but as an assistant that sorts. In tests, even good models find the right step in only about a quarter to a third of the cases. So I measure it with our own runs first, use it for groups and suggestions, and let a replay decide whether it was right.**\n\n*Example: an insurance company, 600 failed runs per day of an agent that checks claims.*\n\n**What do we know?**\n\n| Test | Result |\n|---|---|\n| 220 failed runs, find the decisive step | 28% right |\n| The same, without what the steps had read | 16% |\n| Ten kinds of built-in faults, name the kind | At most 25% right |\n\n**Why is this so hard?** The place where it hurts is not the place where it began. In step 18, the claim is refused. In step 5, the date of the accident was read wrongly. In between, everything is *logical*. A model that reads the record sees a sensible story. And with a long record, it often blames the last step.\n\n**So I would introduce it like this:**\n\n1. **100 runs by hand.** Two people independently of each other write down the first wrong step. If the two only agree in 70% of the cases, I cannot demand 90% from the AI.\n2. **Measure the AI with them.** Separately for each kind of failure. Perhaps it recognises \"tool error ignored\" in 90%, and \"misread\" in 15%. Then it gets the first kind only.\n3. **Simple rules first.** Same call three times, error and then \"done\", claim without an entry in the database. Code finds these for free and always right. The AI only gets the rest.\n4. **It forms groups.** \"These 80 look similar: date in a foreign format.\" A person opens five of them. This is where it is really useful. It turns 600 records into 12 suggestions.\n5. **The replay is the judge.** If the AI says \"step 5\", I correct step 5 in the record and let the rest run again. If the claim is now accepted in 9 of 10 attempts, and before in 1 of 10, step 5 was the cause. This is proof, and not an opinion.\n\n**What I pay attention to:**\n- *It influences people.* Whoever sees the suggestion first often agrees. So for the monthly check, people judge **without** seeing it.\n- *It gets worse without anybody noticing.* With each new version, the 100 runs are tested again.\n- *Give it the right data.* What each step had read matters more than a better model.\n\n**When would I drop it?** If a person needs as long for checking the suggestion as for finding the step themselves. I measure this in the second week, with a stopwatch.",
+      "followUps": [
+        "How do you choose the 100 runs?",
+        "The AI blames the last step far too often. What do you change?",
+        "How do you correct a step in the record without making up a new world?"
+      ],
+      "mistakes": [
+        "Trusting it because the reason sounds good.",
+        "No comparison with people.",
+        "Using it for what simple code can do."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2604.22708",
+        "https://arxiv.org/abs/2608.14680",
+        "https://arxiv.org/abs/2606.09071",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-observability"
+      ],
+      "reported": []
+    },
+    {
+      "id": "cut-replay",
+      "tier": "senior",
+      "question": "Last night, your agent ordered a medicine twice. Write a small recorder with which this becomes a test that runs without network and really tests your repair.",
+      "tests": "Record boundary calls keyed by name+args+occurrence; cut: chosen boundaries live; unknown call raises; assert on effect; prove test fails on old code; stub-everything tests nothing; serialization, time/random, secrets.",
+      "answer": "**I put one gate in front of everything that is not my own code: model, tools, clock. It writes down each question and answer. For the test, answers come from the record, and only the part that I have repaired really runs. If a question appears that is not in the record, the test stops. And before I believe the test, it has to FAIL with the old code.**\n\n*What happened in the pharmacy: the order took too long, the program reported a time-out, and the agent ordered again. The first order had arrived after all.*\n\n```python\nimport json\n\nclass Tape:\n    def __init__(self, record=None, live=()):\n        self.record, self.live, self.playing = record or [], set(live), record is not None\n        self.seen = []\n    def call(self, name, fn, **args):\n        self.seen.append((name, args))\n        if self.playing and name not in self.live:\n            for i, (n, a, answer) in enumerate(self.record):\n                if n == name and a == args:\n                    return self.record.pop(i)[2]          # each answer is used only once\n            raise LookupError(f\"not in the record: {name} {json.dumps(args)}\")\n        answer = fn(**args)\n        if not self.playing:\n            self.record.append((name, args, answer))\n        return answer\n\nlast_night = [(\"order\", {\"drug\": \"A12\", \"key\": \"r7\"}, \"timeout\"),\n              (\"status\", {\"key\": \"r7\"}, \"arrived\"),\n              (\"order\", {\"drug\": \"A12\", \"key\": \"r7\"}, \"ok\")]\n\ndef old(tape):\n    if tape.call(\"order\", None, drug=\"A12\", key=\"r7\") == \"timeout\":\n        tape.call(\"order\", None, drug=\"A12\", key=\"r7\")\n\ndef repaired(tape):\n    if tape.call(\"order\", None, drug=\"A12\", key=\"r7\") == \"timeout\":\n        if tape.call(\"status\", None, key=\"r7\") != \"arrived\":\n            tape.call(\"order\", None, drug=\"A12\", key=\"r7\")\n\ndef orders(agent):\n    tape = Tape(record=list(last_night))\n    agent(tape)\n    return sum(name == \"order\" for name, _ in tape.seen)\n\nprint(orders(old), orders(repaired))  # 2 1\n```\n\n**Why does the number of the first line matter so much?** `2` shows that the test sees the mistake. A test that is green with the old code as well is worthless. I have added the answer to `status` by hand, as last night nobody asked for it. I write this down in the test. It is an *assumption* about the world.\n\n**What is `live` for?** If I have repaired the *prompt*, the model has to run for real: `Tape(record, live=[\"model\"])`. Then the test costs money and is no longer the same each time, so I run it ten times.\n\n**A trap that sounds harmless:** you replace *everything*, including the part that you have repaired. Then you test the record. In a study with six such incidents, tests of this kind did not catch a single one of the mistakes that had been built in on purpose. With the cut in the right place, they caught all of them.\n\n**What is still missing for real use?**\n- The clock and random numbers have to go through the gate as well.\n- Two calls at the same time: the order is not fixed, so I look for the *question*, and not for the position. The code already does this.\n- Secrets have to be removed before the record goes into the test folder.\n- If a tool gets a new field, old records no longer fit. Then it is better that the test stops loudly than that it guesses.\n\n**And the actual repair?** `key=\"r7\"`. If the order system recognises the same key, a second order does no harm. Then I need the test only for the case that somebody removes it one day.",
+      "followUps": [
+        "The model now asks with slightly different words. What do you do?",
+        "How many such records do you keep, and when do you throw one away?",
+        "How do you record a streamed answer?"
+      ],
+      "mistakes": [
+        "Never testing with the old code.",
+        "Returning the most similar answer if nothing fits.",
+        "Replacing the repaired part as well."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2609.20625",
+        "https://arxiv.org/abs/2607.11098",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-observability"
+      ],
+      "reported": []
+    },
+    {
+      "id": "sampling-estimate",
+      "tier": "senior",
+      "question": "You keep all suspicious runs and 5% of the rest. A colleague looks at the stored runs and says: 30% are bad! What do you answer, and how do you calculate the true value?",
+      "tests": "Biased sample; inverse probability weighting; decision at end of trace; store keep reason and rate; uncertainty; coordination across services; changing rates; numbers on 100%; head vs tail.",
+      "answer": "**The colleague is looking at a collection that I have deliberately filled with bad runs. Each stored run stands for a different number of real ones: a suspicious one for itself, a random one for twenty. If I multiply by this, I get the true share.**\n\n*Example: 10,000 runs yesterday of an agent for job applications.*\n\n```python\nfrom math import sqrt\n\ngroups = {                    # reason: (all runs, stored, bad among the stored)\n    \"suspicious\": (400, 400, 240),\n    \"random\":     (9600, 480, 24),\n}\nstored = sum(g[1] for g in groups.values())\nprint(f\"{sum(g[2] for g in groups.values()) / stored:.1%}\")  # 30.0%\n\nbad = sum(n * b / k for n, k, b in groups.values())\ntotal = sum(g[0] for g in groups.values())\nprint(f\"{bad / total:.1%}\")  # 7.2%\n\nn, k, b = groups[\"random\"]    # only this group is uncertain\np = b / k\nerror = 1.96 * n * sqrt(p * (1 - p) / k)\nprint(f\"{(bad - error) / total:.1%} to {(bad + error) / total:.1%}\")  # 5.3% to 9.1%\n```\n\n**What does this tell us?**\n- 7.2%, and not 30%.\n- The uncertainty comes *only* from the random part. If I want to know it more precisely, I have to read more **random** runs, and not more suspicious ones.\n- **Two thirds of the bad runs had no signal**: 480 of 720. This is the really important number. My signals are too weak. I read these 24 and look for a new one.\n\n**For this to work, each stored run needs two fields:** *why* it was kept, and with which *probability*. If somebody changes 5% to 2% on Wednesday, the old runs keep their old value.\n\n**When do I decide about keeping?**\n\n| | At the beginning | At the end |\n|---|---|---|\n| Effort | Small | All steps have to be kept until the end |\n| Knows whether it was bad? | No | **Yes** |\n\nWith agents, I decide at the end. One decision then holds for the *whole* run, also in other services. Half a run is useless.\n\n**What I count for all, without exception:** number, time, tokens, cost, end. These are a few bytes. The 5% is only about the texts.\n\n**And one group that I would always add:** 1% completely at random, *including* the suspicious ones, without any other rule. It costs little. With it, I can check at any time whether my calculation with the weights is right.",
+      "followUps": [
+        "You want the bad share per customer, and one has only 40 runs. What do you say?",
+        "The signal is changed in the middle of the week. What happens to the trend?",
+        "How do you keep a run that lasts for three days?"
+      ],
+      "mistakes": [
+        "Believing the raw share.",
+        "Not storing the reason for keeping.",
+        "Deciding at the beginning for agents."
+      ],
+      "sources": [
+        "https://github.com/open-telemetry/semantic-conventions-genai/blob/main/docs/README.md",
+        "https://opentelemetry.io/docs/concepts/sampling/",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/agent-observability"
+      ],
+      "reported": []
+    }
+  ]
+}

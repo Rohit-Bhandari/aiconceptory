@@ -3,10 +3,290 @@ title: "Cost and latency control"
 description: "Keep agent cost and latency under control."
 id: "19-agent-cost-latency"
 number: "19.5"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 11
+minutes: 25
 difficulty: intermediate
 topics: ["Caching","Model routing","Step limits","Budgets and alerts"]
 ---
+
+A museum has 60,000 objects in its cellar. An agent helps to describe them. It looks at the photo, reads old letters, searches in archives, and writes half a page. This costs about 30 cents per object. Everybody is delighted.
+
+On a Friday evening, somebody starts a list of 400 objects and goes home. On Saturday morning, one of the archives stops working. It does not say "I am broken". It says "no results". So the agent searches with other words. And again. And in other languages. It is very thorough.
+
+On Monday, the museum gets an email from its provider: *"You have used 80% of your monthly budget."* The weekend cost 4,100 euros. The list is not finished.
+
+This does not only happen to small museums. In spring 2026, it became known that Uber had used up its AI budget for the whole year in about four months, mainly for coding agents. According to reports, there is now a limit of 1,500 dollars per person, tool and month.
+
+**With an ordinary program, you know what a run costs. With an agent, the agent decides.** On the same task, the most expensive of several runs often needs twice as many tokens as the cheapest one. And it is not better.
+
+In interviews, Apple asks how several workers can share one budget without overspending it. Chronosphere lets you write the alarm. Google wants to know whether you would launch a model that is more accurate, but twice as slow. By the end of this lesson you will be able to:
+
+- calculate what a run costs, and see which lever is the large one,
+- keep the cache alive in the middle of a run,
+- decide when a cheaper model really is cheaper,
+- set limits that stop bad runs and leave good ones alone,
+- notice a bad weekend after one hour, and not on Monday.
+
+*Budgets for a single answer are in [lesson 14.6](/learn/rag/enterprise-rag/rag-monitoring), and how a prompt cache works is in [lesson 11.5](/learn/llms/prompting-context/long-context-caching). Here, it is about long runs. All figures are from December 2026.*
+
+## Caching
+
+### Why agents read so much
+
+A model remembers nothing. So in each step, it gets *everything* again: instructions, tools, and all steps so far. Let us calculate one run of the museum's agent. It has 30 steps, starts with 12,000 tokens, and each step adds 2,000.
+
+| | Tokens read |
+|---|---|
+| The beginning, 30 times | 360,000 |
+| The growing conversation | 870,000 |
+| **Together** | **1,230,000** |
+| Really new of these | 70,000 |
+
+The agent reads nearly 18 times as much as there is. This is why the **cache** decides everything. What the provider has already read costs only about a tenth. Storing new text costs a quarter more. With a price of 3 euros per million tokens:
+
+| | Cost of reading |
+|---|---|
+| Without a cache | 3.69 euros |
+| With a cache that always works | **0.61 euros** |
+
+This is not a theoretical number. In an evaluation of 600 runs of coding agents, 98.6% of the text read could come from the cache. Whoever calculated with the normal price came out about *seven times* too high.
+
+### What kills it in the middle of a run
+
+The cache compares from the front, and stops at the first difference. For a single question, this is easy to get right. In a long run, there are new ways to lose it:
+
+| What happens | Better |
+|---|---|
+| You update the time or a note at the front | Add the news at the **end**, as a new message |
+| You take away tools that are not needed now | Leave them all in. Say in a message what is forbidden |
+| You switch to another model | Each model has its own cache. More about this in a moment |
+| You shorten the history a little in each step | Rarely, but then properly |
+| A person thinks for an hour before they agree | The cache has expired. Pay for the longer lifetime, or accept it |
+
+How much does one such detail matter? Researchers had an agent solve the same 31 tasks twice. They changed *one* setting: which part of the text is marked for the cache. The costs fell from 35 to 10 dollars.
+
+So watch one number: **the share that comes from the cache.** The makers of Claude Code write that they have an alarm on it, and treat a fall like a breakdown of the service. This makes sense. If it breaks, nothing looks broken. It is only suddenly several times as expensive.
+
+### And when the cache works?
+
+Then something surprising happens. Many people now start to shorten the answers of the tools. But in the evaluation of the 600 runs, their length hardly played a role:
+
+| What explains the differences in cost? | |
+|---|---|
+| Number of steps | **84%** |
+| Average length of the tool answers | 4% |
+
+The most expensive runs had many *small* steps. So the best question is not "how do I make each step cheaper?", but **"which steps are unnecessary?"**
+
+- **Several calls at once.** Three archives in one step, instead of three steps.
+- **One tool for what always belongs together.** *Get object* returns the photo, the size and the year. Not three tools.
+- **A finished script** for what is the same each time. No model needs to think about how to rename a file.
+
+And the nicest thing: each step that disappears saves time as well.
+
+## Model routing
+
+There is a large model and a small one that costs a fifth. The simple steps go to the small one. This sounds obvious. With agents, it is a trap with two doors.
+
+### Door 1: cheap per token, expensive per task
+
+Somebody who runs a marketplace for hundreds of models explains it:
+
+<VideoEmbed id="QHBjufYK8TA" title="Better, and at a tenth of the cost" credit="AI Engineer" start={903} end={959} />
+
+A small model that is out of its depth does not say so. It tries. It calls tools, gets lost, and tries again. In a study of eight models with twelve kinds of tasks, the model with the lower price was the *more expensive* one in **32%** of the comparisons.
+
+So never compare prices per token. Compare the **cost per solved task**, and include what a failure costs. If the museum's agent fails, a person needs 6 minutes, so about 3 euros:
+
+| | Small | Large |
+|---|---|---|
+| One run | 0.10 | 0.40 |
+| Solved | 60% | 90% |
+| Repairs per task | 40% × 3 = 1.20 | 10% × 3 = 0.30 |
+| **Per task** | **1.30** | **0.70** |
+
+### Door 2: switching in the middle
+
+The agent has worked for 40 steps with the large model. Only something simple is left. Now quickly switch to the small one? Try it:
+
+<SwitchOrStay />
+
+With 100,000 tokens and one step left, the cheap model costs *twice* as much. It has never seen this text, and must read everything at the full price. Only from the third step on does it pay off. And if it needs four times as many steps, often not at all.
+
+### What works in practice
+
+| Way | Experience |
+|---|---|
+| **Decide at the start**, for the whole task | The cache stays whole. Simple, and often enough |
+| **A small helper** with a short note | Searches, reads, returns five lines. The long text stays where it is |
+| From large to small, for a *long* rest | Works. The costs are soon recovered |
+| From small to large, as the small one is stuck | Disappointing. In a study, less than half of the difference in quality came back |
+
+The last row is worth a thought. Why does the strong model not simply repair it? Because it inherits the *wrong track*. It reads 40 steps full of misunderstandings, and believes them. So it is better to begin again: keep the files, but not the conversation.
+
+And a warning about ready-made routers that decide for each request. In December 2026, 28 of them were tested with real coding agents. They solved fewer tasks than the best single model, and were not cheaper. So before you install a router, answer one question: *is there one model that simply does it?*
+
+## Step limits
+
+Every agent needs a limit. In [lesson 15.3](/learn/agents/agent-fundamentals/agent-loop), you built one. Here, it is about the *right number*.
+
+### Where does the number come from?
+
+Not from your feeling. Take 200 runs that went **well**, and sort them by the number of steps. For the museum:
+
+| | Steps |
+|---|---|
+| Half of the good runs need at most | 14 |
+| 75% need at most | 21 |
+| 95% need at most | 38 |
+| 99% need at most | 55 |
+| The runs of the bad weekend | 300 |
+
+A limit of 60 would have stopped every run of the weekend, and would hardly ever have disturbed a good one. That is the *emergency brake*.
+
+But a limit can do more. In a study with coding agents, it was set at the value that 75% of the runs keep to. In each step, the agent was told: *"You have 7 steps left."* The costs fell by 24 to 68%, and hardly fewer tasks were solved. If agents that needed more could *ask* for more, it became even cheaper. So:
+
+1. **Soft limit** at about 75%: the agent knows about it, and may ask for an extension once, with a reason.
+2. **Hard limit** above 99%: your code stops, without discussion.
+
+### What happens at the limit?
+
+This is the part that most people forget. If you simply switch the agent off, you pay for 60 steps and get nothing. So the last step belongs to a report: *what do I know, what is missing, what did I try?* A person can go on from there.
+
+Even better if the agent can stop *earlier*. In a test, researchers put agents into situations that they could not solve alone, for example with a missing key. Nearly always, the agents had seen this after a few steps. A third of them went on anyway until the budget was used up. Then they got one additional tool: **"ask for help"**. Afterwards, it was only 7%.
+
+This would have saved the weekend. "The archive has returned nothing for 20 searches in a row, is it broken?" is a sentence that an agent can write. Somebody only has to allow it.
+
+### Can you see early that a run will fail?
+
+It is tempting: a clever program watches the first steps, and stops hopeless runs. Be careful. In an evaluation of 147,000 runs, such predictions *within the same task* were no better than tossing a coin. In nearly all settings, it was cheaper to simply let the agent finish.
+
+Only stop early if you have *certain* signs: the same call three times, the same error five times, no new information for ten steps. That is not a prediction. It is an observation.
+
+### And the time?
+
+The same thinking helps with waiting. First measure, then repair. For coding agents, more than half of the time went to the *tools*: starting a computer, running tests. A model that is twice as fast then saves a quarter at most.
+
+| Where does the time go? | What helps |
+|---|---|
+| Tools, one after the other | At the same time, if they do not depend on each other |
+| One slow tool | A time limit, and an answer that says so |
+| Many small steps | Fewer steps |
+| Long thinking | Let it think less for simple tasks |
+| Nothing can be done | Show what is happening. Or do it in the background, and send a message |
+
+And measure the whole job, not the model:
+
+<VideoEmbed id="YvQ4BVTWfHI" title="Did the job really get faster?" credit="AI Engineer" start={43} end={96} />
+
+## Budgets and alerts
+
+Steps are only half of the story. 20 steps can cost 10 cents, or 5 euros. So you also need a limit in money.
+
+### Two kinds of budget
+
+| | Soft | Hard |
+|---|---|---|
+| Who knows about it? | The model | Your code |
+| What happens? | It hurries and comes to an end | No further call |
+| Can it be exceeded? | Yes | Hardly |
+| If it is too small | It gives up early, or does not even begin | A good run is cut off |
+
+You need both. The soft one is for a good ending, the hard one for the bad weekend. Some providers now offer both ready-made. Look at how each one is meant: the first is advice to the model, the second is a wall.
+
+Even the wall has a small gap. The check comes *before* each call. If there is still one cent left, the call begins, and may cost four. So 50 cents can become 53. Plan for this, and do not set the limit at the last cent that you have.
+
+What does steering look like? Here, a program watches how *fast* the budget is disappearing:
+
+<VideoEmbed id="GJX19pNhmSw" title="Steer first, stop last" credit="AI Engineer" start={1079} end={1122} />
+
+### Several agents, one wallet
+
+An agent with five helpers has *one* budget, not six. And they all spend at the same time. Here is the classic mistake: 10 cents are left. Helper A looks: "10, enough for me." Helper B looks at the same moment: "10, enough for me." Each one spends 7.
+
+The solution is an old one, from hotels: **first reserve, then pay.**
+
+```python
+def call(budget, estimate, do):
+    with budget.lock:                      # only one at a time
+        if budget.left < estimate:
+            return "budget used up"
+        budget.left -= estimate            # reserved
+    real = do()                            # the slow part, outside the lock
+    with budget.lock:
+        budget.left += estimate - real     # give back the rest
+```
+
+One thing is still missing here: if `do()` crashes, the reservation stays forever. You will repair this in the notebook.
+
+### Four walls, one inside the other
+
+| Limit for | Example | Protects against |
+|---|---|---|
+| One run | 2 euros | The agent that goes round in circles |
+| One list, or one person per day | 150 euros | The list with 400 objects |
+| The whole project, per day | 300 euros | A mistake in your code |
+| The key at the provider | 5,000 euros per month | A mistake in your *limits* |
+
+The museum only had the last one.
+
+### Alarms that ring in time
+
+"80% of the monthly budget" is the most common alarm, and the worst one. On the 24th, it is normal. On the third day, it is a catastrophe. The number is the same.
+
+Better: look at the **speed**. 5,000 euros per month are about 7 euros per hour. On the weekend, it was 85 per hour, so 12 times as much:
+
+| Alarm | When would it have rung? |
+|---|---|
+| 80% of the month | After 47 hours |
+| **Last hour more than five times the normal value** | **After one hour, and 85 euros** |
+
+A good alarm has two more properties. It rings *once*, and not every minute. And it says what to do: *"Run 81 is at step 212. Same tool, 190 times. Stop it?"*
+
+These five are enough for the start:
+
+- **Speed of spending**, compared with normal
+- **Cost per solved task**, per week. This is the number for your boss
+- **Share from the cache**, if it falls
+- **Steps**, the longest 5%
+- **Runs that end at a limit**, if there are more of them
+
+The last one is easily forgotten. A limit that is reached often is not a success. Either it is too tight, or something is broken.
+
+### The order for your own agent
+
+1. **Hard limits first.** Per run and per day. One hour of work, and you sleep well.
+2. **Measure.** What does a *solved* task cost? How many steps, how much from the cache?
+3. **Repair the cache.** Often the largest saving, and the quality stays exactly the same.
+4. **Remove steps.** Saves money and time.
+5. **Only then: other models.** Test with your own tasks before and after.
+6. **Alarm on the speed.**
+
+**The museum** did the first point on the same Monday. For the archives, there is now one rule: after five empty answers in a row, the agent asks whether the archive is alive. The next list cost 118 euros for 400 objects. That is 30 cents each, as promised. And in the cellar, there are still 59,200 objects waiting.
+
+## Notebook
+
+In the notebook, you calculate all this yourself. No key, no GPU, about 3 minutes. You will:
+
+- calculate a run with and without a cache, and break the cache on purpose,
+- find good limits from 1,000 invented runs,
+- let ten helpers spend from one wallet, first wrongly, then correctly,
+- build the alarm, and send it through the bad weekend.
+
+<OpenInColab notebook="notebooks/agent-reliability/agent-cost-latency.ipynb" />
+
+### Common mistakes
+
+- **Comparing prices per token** instead of costs per solved task.
+- **Switching the model in the middle,** because the rest looks easy.
+- **Shortening tool answers for weeks,** although the number of steps drives the costs.
+- **One limit, chosen by feeling.**
+- **Stopping at the limit without a report.**
+- **Each helper checks the budget on its own.**
+- **An alarm on the month,** and not on the hour.
+
+## Interview questions
+
+<InterviewQA lesson="19-agent-cost-latency" />
