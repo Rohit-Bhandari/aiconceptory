@@ -3,10 +3,388 @@ title: "Lab: raw agent vs LangGraph"
 description: "Build the same agent two ways and compare them."
 id: "17-raw-vs-langgraph"
 number: "17.5"
-status: planned
+status: published
 hot: false
 lab: true
 minutes: 30
 difficulty: advanced
 topics: ["Build it raw","Build it in LangGraph","Compare code and control","Compare debuggability"]
 ---
+
+*"I would like to rent the hall on 3 May, for 80 people."*
+
+You know the town from the [last lesson](/learn/agents/multi-agent-frameworks/frameworks-compared). Its small assistant could tell people when the pool is open. Now it should rent out the hall. One thing is new: **somebody at the town hall must agree**, and this can take two days. In between, the server is restarted.
+
+There are two opinions in the team. *"This is exactly what LangGraph is for."* And: *"I will write this myself in thirty lines."* Both are right more often than you would think. So we do not argue. We build both, and then we break both.
+
+Perplexity asks in interviews: an agent keeps everything in memory, make it survive a crash. OpenAI hands out a messy chat program that must be cleaned up without changing what it does. Teams that work with LangGraph like to ask what happens to the code *before* a pause. By the end of this lab you will be able to:
+
+- build an agent that can wait for days, with nothing but Python and a database,
+- build the same one in LangGraph, and say what each part replaces,
+- predict which lines run a second time after a pause or a crash,
+- find a mistake in both, and say honestly what you gain and what you pay.
+
+*You need the loop from [lesson 15.3](/learn/agents/agent-fundamentals/agent-loop), the pause from [lesson 16.5](/learn/agents/context-harness-engineering/human-in-the-loop), and the number against double orders from [lesson 16.6](/learn/agents/context-harness-engineering/durable-agents).*
+
+### The task
+
+| Tool | What it does | Careful? |
+|---|---|---|
+| `is_free(day)` | Looks into the calendar | No |
+| `price(people)` | Looks into the price list | No |
+| `book(day, who, people, key)` | Books the hall | **Yes: only after a "yes"** |
+
+Both agents use the *same* three functions and the same `model(messages)`. So the only difference is what stands around them. In the notebook, a small function plays the model and always decides the same. Otherwise, we would compare luck.
+
+## Build it raw
+
+The normal loop has a problem: its place is in the memory. If the program ends, nobody knows any longer that it was waiting.
+
+So here is the one idea of this part: **the list of messages already says where we are.** Look only at the last one:
+
+| The last message is … | So the next step is |
+|---|---|
+| from the user, or a result of a tool | ask the model |
+| a wish for a harmless tool | carry it out |
+| a wish for `book` | wait for a person, or book if there is a "yes" |
+| an ordinary text | finished |
+
+You do not need a variable for "step 4 of 7". If the list is saved, the place is saved.
+
+```python
+import json, sqlite3
+
+LOOK = {"is_free": is_free, "price": price}          # may run without asking
+
+def store():
+    db = sqlite3.connect("raw.db")
+    db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, messages TEXT)")
+    return db
+
+def load(run):
+    row = store().execute("SELECT messages FROM runs WHERE id=?", (run,)).fetchone()
+    return json.loads(row[0]) if row else []
+
+def save(run, messages):
+    with store() as db:
+        db.execute("INSERT OR REPLACE INTO runs VALUES (?, ?)", (run, json.dumps(messages)))
+```
+
+And now the agent. It is *one* function. It begins a run, goes on with one, and takes the decision:
+
+```python
+def go(run, question=None, decision=None, limit=16):
+    messages = load(run)
+    if question:
+        messages = [{"role": "user", "content": question}]
+        save(run, messages)
+    for _ in range(limit):
+        last = messages[-1]
+        if last["role"] != "assistant":                      # the model is next
+            new = model(messages)
+        elif not last.get("tool_calls"):                     # finished
+            return last["content"]
+        else:                                                # a tool is next
+            call = last["tool_calls"][0]
+            if call["name"] in LOOK:
+                result = LOOK[call["name"]](**call["args"])
+            elif decision is None:                           # wait, and end the program
+                return f"WAITING: may I book {call['args']}?"
+            elif decision == "yes":
+                result = book(**call["args"], key=f"{run}/{call['id']}")
+            else:
+                result = {"refused": True}
+            new = {"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result)}
+        messages.append(new)
+        save(run, messages)                                  # after every single step
+    return "I could not finish this."
+```
+
+This is how you use it. Between the two calls, there may be two days and three restarts:
+
+```python
+go("hall-1", question="The hall on 3 May, for 80 people?")   # WAITING: may I book ...?
+go("hall-1", decision="yes")                                 # The hall is yours on 3 May ...
+```
+
+"Waiting" is nothing special here. The program simply *ends*. There is no process that sleeps for two days.
+
+Three details are easy to get wrong:
+
+- **Save after every step,** and not at the end.
+- **The answer of the model is saved as well.** After a restart, it must not be asked again. It could want something different.
+- **The key comes from the run and the call.** After a crash, the same booking has the same key.
+
+If you save more than one thing, there is a fourth one:
+
+<VideoEmbed id="fvw9WAmjLxM" title="Two notes that must belong together" credit="Connecting Dots With Naina" start={139} end={174} />
+
+We avoid this trap, because we only save *one* thing. The list is the result and the place at the same time.
+
+## Build it in LangGraph
+
+LangGraph wants three things from you:
+
+| Part | What it is | In our raw version |
+|---|---|---|
+| **State** | What the run knows | the list `messages` |
+| **Nodes** | Functions. They read the state, and return what is new | the branches of the `if` |
+| **Edges** | What comes next | the order of the `if`s |
+
+And one thing it does for you: the **checkpointer** saves the state after each step. This was our `store`, `load` and `save`.
+
+```python
+import json, operator, sqlite3
+from typing import Annotated, TypedDict
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+
+class State(TypedDict):
+    run: str
+    messages: Annotated[list, operator.add]      # new messages are added, and do not replace
+    decision: str
+
+def open_call(state):
+    return state["messages"][-1]["tool_calls"][0]
+
+def tool_message(call, result):
+    return {"messages": [{"role": "tool", "tool_call_id": call["id"], "content": json.dumps(result)}]}
+
+def think(state):
+    return {"messages": [model(state["messages"])]}
+
+def look(state):
+    call = open_call(state)
+    return tool_message(call, LOOK[call["name"]](**call["args"]))
+
+def ask(state):
+    return {"decision": interrupt(f"May I book {open_call(state)['args']}?")}     # the pause
+
+def finish(state):
+    call = open_call(state)
+    if state["decision"] != "yes":
+        return tool_message(call, {"refused": True})
+    return tool_message(call, book(**call["args"], key=f"{state['run']}/{call['id']}"))
+
+def route(state):
+    if not state["messages"][-1].get("tool_calls"):
+        return END
+    return "look" if open_call(state)["name"] in LOOK else "ask"
+```
+
+The line with `operator.add` is called a **reducer**. It says what happens if a node returns something for `messages`: add it at the end. Without it, the new message would *replace* the whole list. This is the most frequent mistake of the first day.
+
+Now connect it:
+
+```python
+g = StateGraph(State)
+for node in (think, look, ask, finish):
+    g.add_node(node.__name__, node)
+g.add_edge(START, "think")
+g.add_conditional_edges("think", route, ["look", "ask", END])
+g.add_edge("look", "think")
+g.add_edge("ask", "finish")
+g.add_edge("finish", "think")
+agent = g.compile(checkpointer=SqliteSaver(sqlite3.connect("graph.db", check_same_thread=False)))
+```
+
+<Mermaid chart={`flowchart TD
+  S(["question"]) --> T["think"]
+  T -->|"harmless tool"| L["look"]
+  L --> T
+  T -->|"book"| A["ask: pause"]
+  A -->|"days later"| F["finish"]
+  F --> T
+  T -->|"text"| E(["answer"])`} />
+
+And this is how you use it:
+
+```python
+hall = {"configurable": {"thread_id": "hall-1"}}
+agent.invoke({"run": "hall-1", "messages": [{"role": "user", "content": "The hall on 3 May?"}]}, hall)
+agent.invoke(Command(resume="yes"), hall)        # two days later, perhaps on another computer
+```
+
+The `thread_id` is the number of the run. `Command(resume=…)` brings the answer.
+
+### The trap: a pause is not a bookmark
+
+You read `answer = interrupt("…")`, and think: here it stops, and here it goes on. This is wrong, and it costs people money:
+
+<VideoEmbed id="BiSg7oTbOM4" title="Which line runs next?" credit="Manifold AI Learning" start={32} end={86} />
+
+**The whole node runs again from its first line.** Only then does `interrupt` return the answer, instead of pausing. Technically, it is an exception that ends the node.
+
+So let us say the agent should also send a message to the town hall: *"There is a new request."* Where do you put it? Try it out. The results come from real runs, and the crashes were real as well:
+
+<WhatRunsAgain />
+
+What you should notice:
+
+1. **"All in one step" sends the message twice, even if nothing goes wrong at all.** One line above the pause is enough.
+2. **Separate steps repair this.** One step, one effect on the world. After it, there is a checkpoint.
+3. **A crash right after the booking hits both,** the raw one and the graph. The booking was made, but nobody could write it down any more. No framework in the world can close this gap. **Only the key can.**
+4. **So does the double click.** Two people press "yes" at the same moment, and both programs run. LangGraph does not lock a run for you.
+
+This is why in our version, `ask` contains nothing but the question, and `book` stands in `finish`.
+
+## Compare code and control
+
+First of all: **are they really the same?** We recorded everything that the two send to the model. Four requests each, and not one letter was different. Then we killed both programs in the middle, in three places, and started them again:
+
+| Killed right after … | Asked the model | Requests to book | Bookings |
+|---|---|---|---|
+| nothing, normal run | 4 | 1 | 1 |
+| the model answered | 5 | 1 | 1 |
+| the calendar answered | 4 | 1 | 1 |
+| the hall was booked | 4 | **2** | **1** |
+
+The table is the same for both. (In the last row, the key prevented the second booking.) If you understand what must be saved, you get the same safety with both.
+
+### How much code is it?
+
+| | Raw | LangGraph |
+|---|---|---|
+| The code above | 37 lines | 38 lines |
+| of these, saving | 10 lines | 1 line |
+| New words to learn | none | state, node, edge, reducer, checkpointer, thread, interrupt, command |
+
+So the graph is not shorter. People often expect this, and are disappointed. What it gives you is something else.
+
+### Then the town wants more
+
+*"For more than 50 people, the fire service must agree as well. Ask both at the same time. They answer when they like."*
+
+This is the fair test, because now it becomes complicated.
+
+- **LangGraph:** two nodes instead of one, `ask_town` and `ask_fire`, side by side. One edge waits for both: `g.add_edge(["ask_town", "ask_fire"], "finish")`. About 10 lines are new or different.
+- **Raw:** a second table with the decisions, and a question: who is still missing? About 12 lines.
+
+Again nearly the same. But we did not notice one difference until we tested it: **the fire service says "no" first.** The raw version ends at once, and says so. The graph goes on waiting for the town hall, because the edge waits for *both*. Neither is a mistake. But you should decide this yourself, and not find it out from a customer.
+
+### So what is the difference?
+
+| | Raw | LangGraph |
+|---|---|---|
+| Who decides about each detail? | You | You, within its rules |
+| Somebody new reads it | One function, from top to bottom | A picture, and then small functions |
+| Many branches at the same time | You must think hard | It is made for this |
+| Pausing, repeating, showing live progress | Build each one | There already |
+| Updates | None | 49 in 2026 |
+| Size of the store | Small | Each step saves everything again |
+
+The last row surprises many. We let a chat grow by one message of 2 KB per turn. After 50 turns, there were 100 KB of messages, and **7.7 MB** in the SQLite file. Delete old runs, or it will grow for ever. (There is a newer way of saving only the difference.)
+
+### Where the two really part
+
+Something remarkable happened when we *renamed* a step. A request was waiting in `ask`. Meanwhile, we delivered a new version in which this step was called `approve`. Then came the "yes".
+
+LangGraph returned an **empty answer. No error. No booking.** The note said "go on in `ask`", and there was no `ask` any more.
+
+With the raw version, this cannot happen in this way: there are no names of steps in the store. But it has the same kind of problem. If the new `book` wants a different input, the waiting request still has the old one.
+
+**So remember: whatever is waiting was saved by yesterday's program.** Treat names of steps like columns in a database. Keep the old name until nobody is waiting there any more.
+
+## Compare debuggability
+
+Now something is wrong. Mira was told *"200 euros"*, but for 80 people, it is 350. Where is the mistake?
+
+**Raw:** the list is the history. Print it.
+
+```python
+for i, m in enumerate(load("hall-1")):
+    print(i, m["role"], m.get("tool_calls", [{}])[0].get("args") or m["content"])
+```
+
+You read: `3 assistant {'people': 8}`. The model wrote 8 instead of 80. The price list was right.
+
+Now you want to know: would everything else have been right? Cut the list off before the mistake, correct it, and go on:
+
+```python
+messages = load("hall-1")[:4]
+messages[3]["tool_calls"][0]["args"]["people"] = 80
+save("hall-1-test", messages)
+go("hall-1-test")
+```
+
+**LangGraph** has the same thing built in, and calls it *time travel*:
+
+<VideoEmbed id="RRhLk8iFKJ0" title="Go back in time" credit="Hexcursion Studio" start={160} end={194} />
+
+```python
+for s in agent.get_state_history(hall):          # the newest comes first
+    print(s.metadata["step"], s.next, len(s.values.get("messages", [])))
+```
+
+You get ten states for our run, each one with the next step and everything that was known. You can pick one and continue from there.
+
+Two warnings about this:
+
+- **Travelling in time is not watching a film.** Everything after this point *really* runs again. Also the booking! For tests, use a test hall.
+- **Corrections go through the reducer as well.** We wanted to correct the list of 8 messages, and wrote back a repaired list with 8 messages. Then there were **16**. `operator.add` adds, always.
+
+### When it crashes
+
+If a tool raises an error, this is what you see:
+
+| | Raw | LangGraph |
+|---|---|---|
+| Levels in the error report | 3 | 9 |
+| of these, yours | 3 | 3 |
+| Helpful | Everything is yours | It says: *"During task with name 'look'"* |
+
+This is not bad. But an error is the *pleasant* case. The unpleasant one is silence. We wrote `"shipp"` instead of `"ship"` in a route:
+
+| | What happened |
+|---|---|
+| Without a list of targets | The run ended. No error, only a line in the log |
+| With a list, as in our code above | `KeyError: 'shipp'` |
+
+So always give `add_conditional_edges` the list. There is a second silent trap: an `except Exception` around `interrupt` swallows the pause, because a pause *is* an exception. Then the agent goes on without asking anybody.
+
+A study looked at 5,669 bug reports for five frameworks, LangGraph among them. In **76%**, the main symptom was not a crash. The framework simply did the wrong thing. So with a framework, you need tests that look at the *result*, and not only at whether it runs.
+
+### Who should see it?
+
+Both variants tell *you* what happened. If ten people work on it, and one of them is on call at night, you want a display with all runs. LangGraph has one that fits (LangSmith and Studio). For the raw version, you send each step to an ordinary tracing tool. This is one line in `save`.
+
+## What would we take?
+
+For the town: **raw.** One agent, one pause, two developers. They understand every line, and there is nothing that they must update.
+
+We would change our mind as soon as *two* of these are true:
+
+- several branches run at the same time and must come together again,
+- there are three or more places at which somebody is waited for,
+- several teams build such agents, and should all do it in the same way,
+- you notice that you are building the third feature that LangGraph already has.
+
+And if you only want a normal loop with tools, but on this foundation, then do not draw a graph at all. `create_agent` from LangChain is this loop, ready-made.
+
+**The most important result of this lab is a different one.** All the difficult questions were the same in both versions. What is saved when? What runs twice? Who has the key? What happens to those who are waiting when I change something? LangGraph gives you good places for the answers. But the answers must come from you.
+
+## Notebook
+
+In the notebook, you build both agents and break them yourself. It needs no key and no GPU, and takes about 3 minutes. You will:
+
+- pull the plug in the middle, with a real second process, and go on,
+- move the message above the pause, and count how many arrive,
+- find the wrong price in both versions, and repair the run,
+- **your task:** add the fire service, and decide what a "no" does.
+
+<OpenInColab notebook="notebooks/multi-agent-frameworks/raw-vs-langgraph.ipynb" />
+
+### Common mistakes
+
+- **Something above `interrupt` that has an effect:** an email, a ticket, a booking. It happens again.
+- **The store in memory.** `InMemorySaver` is for trying things out. A study looked at 433 deployed agent systems. Of those that had to remember something, 37% lost it at a restart.
+- **The database inside the container.** With the next version, it is gone.
+- **No key, "because LangGraph saves everything".** It saves *your* side, and not the one of the town hall.
+- **Forgetting the reducer,** or forgetting that it also applies to corrections.
+- **Renaming steps while somebody is waiting.**
+- **Choosing by the number of lines.** They were nearly the same.
+
+## Interview questions
+
+<InterviewQA lesson="17-raw-vs-langgraph" />

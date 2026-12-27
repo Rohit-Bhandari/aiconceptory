@@ -101,6 +101,7 @@ import { TeamOrNot } from '@/components/lesson/TeamOrNot';
 import { WhoTalks } from '@/components/lesson/WhoTalks';
 import { PrintJob } from '@/components/lesson/PrintJob';
 import { WhenItBreaks } from '@/components/lesson/WhenItBreaks';
+import { WhatRunsAgain } from '@/components/lesson/WhatRunsAgain';
 import { NineSeconds } from '@/components/lesson/NineSeconds';
 import { AskFirst } from '@/components/lesson/AskFirst';
 import { CrashPoint } from '@/components/lesson/CrashPoint';
@@ -232,6 +233,7 @@ export function getMDXComponents(components?: MDXComponents) {
     WhoTalks,
     PrintJob,
     WhenItBreaks,
+    WhatRunsAgain,
     NineSeconds,
     AskFirst,
     CrashPoint,

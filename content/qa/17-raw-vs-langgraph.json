@@ -1,0 +1,336 @@
+{
+  "lesson": "17-raw-vs-langgraph",
+  "researched": "2026-12-27",
+  "questions": [
+    {
+      "id": "graph-words",
+      "tier": "must",
+      "question": "Explain state, nodes, edges, reducers and the checkpointer in LangGraph. What would each of them be in an ordinary Python loop?",
+      "tests": "State as typed shared data, node returns partial update, conditional edge, reducer = merge rule per key (default overwrite), super-step + checkpoint, thread_id, mapping to loop variables, parallel writes need reducer.",
+      "answer": "**A graph is a loop that has been taken apart. The state is what the loop knows, the nodes are its steps, the edges are its `if`s, and the checkpointer saves everything after each step. The only really new word is the reducer: a rule for how new things are added to old ones.**\n\n*Example: an agent for a garden centre answers the question \"Why are my tomatoes yellow?\"*\n\n| In LangGraph | Here | In a loop |\n|---|---|---|\n| **State** | Question, photos, list of messages | Local variables |\n| **Node** | \"ask the model\", \"look into the plant book\" | A piece of code inside the loop |\n| **Edge** | After the book, back to the model | The next line |\n| **Conditional edge** | Does it want a tool? Yes: book. No: end | `if` |\n| **Checkpointer** | After each step into the database | My own `save()` |\n| **`thread_id`** | This conversation with this customer | The key in my table |\n\n**A node returns only what is new,** and not the whole state. This is where the **reducer** comes in:\n- *Without a rule,* the new value replaces the old one. Right for \"the current question\".\n- *With \"add at the end\",* the lists are joined. Right for messages.\n\nIf I forget the rule for messages, my agent only knows the last one after each step. It answers strangely, and there is no error.\n\n**When does the reducer become really important?** When two nodes run *at the same time*: one looks into the plant book, the other one at the weather. Both write into `findings`. Without a rule, LangGraph refuses with an error, because it cannot know which one should win.\n\n**What happens in one step?** All nodes that are ready run. Then their results are put together. Then it is saved. So \"one step\" is also the smallest thing that is repeated after a crash.\n\n**What I would add:** the graph does not make the agent more intelligent. For a simple loop with tools, I would not draw one. It is worth it as soon as I want to stop, wait, branch, or look at a run later.\n\n**A sentence that shows experience:** corrections by hand go through the reducer as well. Whoever writes back a repaired list with eight messages then has sixteen.",
+      "followUps": [
+        "Two nodes write the same key at the same time. What are your possibilities?",
+        "What must never be in the state?",
+        "What is the difference between the checkpointer and the store?"
+      ],
+      "mistakes": [
+        "\"LangGraph is LangChain with a picture.\"",
+        "Not mentioning the reducer.",
+        "Believing that a node changes the state directly."
+      ],
+      "sources": [
+        "https://docs.langchain.com/oss/python/langgraph/graph-api",
+        "https://docs.langchain.com/oss/python/langgraph/persistence",
+        "https://aiconceptory.vercel.app/learn/agents/multi-agent-frameworks/raw-vs-langgraph"
+      ],
+      "reported": []
+    },
+    {
+      "id": "email-before-pause",
+      "tier": "must",
+      "question": "A step of your graph writes an email to the manager, then pauses for the answer, and then pays an invoice. The manager agrees the next day. What exactly happens, and how do you build it properly?",
+      "tests": "Node re-executes from top on resume, double email, interrupt is exception, split nodes one effect each, idempotency key for payment, crash after payment, bare except swallows, re-check world, checkpointer durable + thread_id.",
+      "answer": "**The manager gets the email twice. After a pause, LangGraph does not go on in the middle of a step. It runs the whole step again from the first line, and this time `interrupt` returns the answer. So every step gets only one effect on the world, and the payment gets a number in addition.**\n\n*Example: a small brewery pays its suppliers.*\n\n**What happens, line by line:**\n\n| | Monday | Tuesday, after \"yes\" |\n|---|---|---|\n| `send_email()` | Sent | **Sent again** |\n| `interrupt(\"Pay 1,200 euros?\")` | Ends the step | Returns \"yes\" |\n| `pay()` | Not reached | Paid |\n\nAnd if the program crashes *after* paying, but before saving? Then a third email, and a second payment.\n\n**How I build it:**\n\n```text\ntell    ->  send_email()                      then saved\nask     ->  interrupt(...)                    nothing else in here\npay     ->  pay(number=\"invoice-4711\")        then saved\n```\n\n1. **One step, one effect.** After `tell`, there is a saved point. The email is not sent again on Tuesday.\n2. **The payment has a number** that comes from the invoice. The bank recognises it the second time. This is the only thing that helps against a crash at the wrong moment, and against two people who click at the same time.\n3. **Look again before paying.** A day has passed. Has the invoice been cancelled? Has the amount changed? The answer was for *1,200 euros*, and not for \"pay whatever it says\".\n\n**Two traps next to it:**\n- `try: ... except Exception:` around the pause. The pause *is* an exception. If I catch it, the agent goes on without asking.\n- Several pauses in one step. The answers are assigned by their order. If the order changes, the wrong question gets the wrong answer.\n\n**And the basis:** a real database as the store. With the one in memory, Monday is forgotten after a restart.\n\n**How I test it:** I count. Start, \"yes\", and then: how many emails, how many payments? Then the same with a crash after each step.\n\n**With this in my own code instead of LangGraph,** the danger would be smaller at this point, because I decide myself where it goes on. But I would need the number for the bank in the same way.",
+      "followUps": [
+        "The email service has no number against doubles. What do you do?",
+        "The manager answers after three weeks. What do you check?",
+        "How would you do it if five invoices were to be approved at once?"
+      ],
+      "mistakes": [
+        "\"It goes on after the interrupt line.\"",
+        "Only splitting the steps, without a number for the payment.",
+        "Relying on the store in memory."
+      ],
+      "sources": [
+        "https://docs.langchain.com/oss/python/langgraph/interrupts",
+        "https://docs.langchain.com/oss/python/langgraph/fault-tolerance",
+        "https://aiconceptory.vercel.app/learn/agents/multi-agent-frameworks/raw-vs-langgraph"
+      ],
+      "reported": []
+    },
+    {
+      "id": "ask-service-durable",
+      "tier": "must",
+      "question": "A service answers questions with several steps: ask the model, search, ask again, write the answer. Today, everything is kept in memory. A restart loses all running questions. Make it survive this.",
+      "tests": "Identify state to persist, append step log, model outputs saved, resume picks next from log, idempotent tools, lease/one owner, stream resumption via event ids, retries/backoff, cost of repeat, cutover, kill test, framework vs own.",
+      "answer": "**I write down each finished step before the next one begins. After a restart, another worker reads the list and does the first step that is missing. The stream to the user is separated from this: it shows the list, and does not carry it.**\n\n*Example: a search service for recipes. \"What can I cook with leeks and three eggs, without an oven?\" Six steps, about 40 seconds.*\n\n**What must be saved?** I go through the memory of today's program and ask of each thing: can I get it again, exactly the same and for free?\n\n| Thing | Save? |\n|---|---|\n| Question, user | Yes, at once, before I answer \"accepted\" |\n| Answer of the model | **Yes.** It costs money, and would be different the second time |\n| Result of the search | Yes, large ones as a link |\n| Half an answer while it is being written | Not each word. If necessary, I write this step again |\n| Login of the user | No. Fetch it new |\n\n**A table is enough:** run, step number, kind, result. The pair *run + step number* may exist only once.\n\n**The way:**\n1. The question is stored, and a worker borrows it for 30 seconds. It extends this again and again.\n2. Before each step: is there a result already? Then take it.\n3. If the worker dies, the time runs out. Another one reads the list, and goes on at step 4.\n4. If the first one was only slow, it wants to write step 4 as well. The database refuses, because it exists.\n\n**The stream:** every event has a number. When the connection breaks, the browser says \"I have everything up to 17\". For the text that is written again after a crash, I send \"begin the answer anew\". This is honest, and looks better than two halves that do not fit.\n\n**Retries:** three times for \"too busy\", with growing waiting times. Never for \"bad request\". And only at *one* level, or 3 becomes 27.\n\n**In which order do I introduce it?** First, only write along, without using it. For a week, I see whether the list is complete. Then resume 1% from it, then all.\n\n**The proof:** in the test system, I kill a random worker every minute, and send 1,000 questions. All get an answer, and the number of calls to the model is only a little higher than before.\n\n**Build or take?** For six steps in one row, I would build this. If branches, waiting for people or versions are added, I would take LangGraph with a database, or Temporal.\n\n**What I would ask first:** is it worth it at all? With 40 seconds, \"please ask again\" may be good enough. With ten minutes, it is not.",
+      "followUps": [
+        "How do you deliver a new version while 500 questions are running?",
+        "The search costs money for each call. What changes?",
+        "What does the user see during the restart?"
+      ],
+      "mistakes": [
+        "Only saving the final answer.",
+        "Asking the model again after the restart.",
+        "Tying the run to the connection of the user."
+      ],
+      "sources": [
+        "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md",
+        "https://docs.langchain.com/oss/python/langgraph/persistence",
+        "https://docs.langchain.com/oss/python/langgraph/fault-tolerance",
+        "https://aiconceptory.vercel.app/learn/agents/multi-agent-frameworks/raw-vs-langgraph"
+      ],
+      "reported": [
+        {
+          "company": "Perplexity",
+          "year": 2026,
+          "source": "https://github.com/ombharatiya/FAANG-Coding-Interview-Questions/blob/main/AI-Companies-Interview-Questions.md"
+        }
+      ]
+    },
+    {
+      "id": "tell-your-project",
+      "tier": "must",
+      "question": "Tell me about an agent that you have built yourself. Without slides, in about five minutes. I will interrupt you.",
+      "tests": "One concrete request end to end, own contribution, why agent at all, what stays deterministic, evaluation with numbers, one plausible-but-wrong output and fix, trade-off framework, what you'd change; honesty.",
+      "answer": "**I tell the story of one request, from beginning to end, and not the architecture. On the way, I show three things: what the model decides, what it is not allowed to decide, and how I know that it works. I keep one honest mistake ready.**\n\n**My order, with the time:**\n\n| Minute | What | Example |\n|---|---|---|\n| 0 to 0:30 | Who had which problem | \"A sports club: 40 emails a week about free courts\" |\n| 0:30 to 2 | *One* request | \"Can we have court 2 on Friday?\" What goes in, what does the model want, which tool runs, who agrees |\n| 2 to 3 | A decision that was mine | \"I left the booking out of the model's hands\" |\n| 3 to 4 | How I know that it works | \"60 old emails, 54 right. The six others go to a person\" |\n| 4 to 5 | What went wrong, and what I would do differently | see below |\n\n**The mistake is the best part.** For example: *\"It answered 'booked for Friday', and it was the wrong Friday. It sounded perfect. I noticed it because I compared the answer with the calendar, and did not only read it. Since then, code writes the date, and the model only the sentence around it.\"*\n\nThis one story shows more than ten technologies: that I check results, that I look for the cause, and that I change the *system*, and not only the prompt.\n\n**What will be asked, and I have an answer ready:**\n- *\"Why an agent at all?\"* \"Because the emails are written freely. If there had been a form, I would not have built one.\"\n- *\"Why no framework?\"* or *\"Why LangGraph?\"* One sentence with a reason: \"One pause, one developer. With three, I would decide differently.\"\n- *\"What did you do, and what did others do?\"* I say \"I\" for mine and \"we\" for ours, and mean it.\n- *\"What does one request cost?\"* I know the number. If not, I say so and how I would measure it.\n\n**If I have never built one at work:** then I build one for this conversation. A weekend, a real problem from my life, 30 test cases. This is worth more than a certificate. And I say openly that it is small.\n\n**How I practise:** aloud, with a clock, to somebody who is not a technician. If this person can say afterwards what it was good for, it works.\n\n**While I am speaking,** I stop after two minutes: \"Shall I go deeper here, or go on?\" The other person knows best what they want to hear.",
+      "followUps": [
+        "What did you deliberately not leave to the model?",
+        "Tell me about a decision that you regret.",
+        "What would happen with a hundred times as many requests?"
+      ],
+      "mistakes": [
+        "Listing technologies.",
+        "\"It works very well\", without a number.",
+        "Presenting the work of the team as one's own."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/explain-an-agent-heavy-project-through-a-spoken-walkthrough",
+        "https://aiconceptory.vercel.app/learn/agents/multi-agent-frameworks/raw-vs-langgraph"
+      ],
+      "reported": [
+        {
+          "company": "Remitly",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-an-agent-heavy-project-through-a-spoken-walkthrough"
+        }
+      ]
+    },
+    {
+      "id": "messy-chat-program",
+      "tier": "often",
+      "question": "You get a small chat program. It works, but everything is in one long function with global variables. Clean it up without changing what it does. How do you proceed?",
+      "tests": "Agree scope, characterisation tests first (incl. odd behaviour), small steps with green tests, separate state/logic/IO, report bugs not silently fix, table dispatch, stop criterion, inject clock/output.",
+      "answer": "**First, I write tests that record what it does today, including the strange things. Then I change the structure in small steps, and run the tests after each one. If I find mistakes, I report them, but I do not repair them secretly. \"Without changing what it does\" also means this.**\n\n**Two questions before I touch anything:** \"Who calls this, and in which way?\" and \"How far shall I go: tidy up, or divide into parts?\" With 45 minutes, I suggest a goal: *global variables away, one function per command, output separated.*\n\n**1. Recording.** I send a long series of commands through the old program, and store each answer:\n\n```python\nclass Old:\n    users, sent = {}, []\n    def handle(self, cmd, args):\n        if cmd == \"join\":\n            if args[0] in self.users: return \"ERROR: exists\"\n            self.users[args[0]] = 0; return \"OK\"\n        elif cmd == \"send\":\n            if args[0] not in self.users: return \"ERROR: no such user\"\n            self.users[args[0]] += 1; self.sent.append(args[1][:10]); return \"OK\"\n        elif cmd == \"count\": return str(self.users.get(args[0], 0))\n        return \"ERROR: unknown\"\n\nclass Chat:\n    def __init__(self):\n        self.users, self.sent = {}, []                    # belongs to this chat, not to all\n        self.commands = {\"join\": self.join, \"send\": self.send, \"count\": self.count}\n    def handle(self, cmd, args):\n        return self.commands[cmd](*args) if cmd in self.commands else \"ERROR: unknown\"\n    def join(self, name):\n        if name in self.users: return \"ERROR: exists\"\n        self.users[name] = 0; return \"OK\"\n    def send(self, name, text):\n        if name not in self.users: return \"ERROR: no such user\"\n        self.users[name] += 1; self.sent.append(text[:10]); return \"OK\"\n    def count(self, name): return str(self.users.get(name, 0))\n\nscript = [(\"join\", [\"Ana\"]), (\"join\", [\"Ana\"]), (\"send\", [\"Ana\", \"a very long text\"]), (\"send\", [\"Bo\", \"hi\"]), (\"count\", [\"Ana\"]), (\"count\", [\"Bo\"]), (\"dance\", [])]\nold, new = Old(), Chat()\nprint([old.handle(*c) for c in script] == [new.handle(*c) for c in script], old.sent == new.sent)  # True True\nprint(len(Old.users), len(Chat().users))  # 1 0\n```\n\nThe last line shows the most important find: in the old one, *all* chats share the same users. In a test, nobody notices this. With two customers, it is a catastrophe.\n\n**2. Small steps,** each one takes minutes and ends with green tests: put the state into the object → one function per command → the `if` chain becomes a table → take time and output from outside, so that I can test them.\n\n**3. A list of what I have noticed.** \"Long texts are cut off without a word. *Intended?* Shared users: this is a mistake. In this case I would change it, but only with your OK, as a separate change.\"\n\nBut wait: with the shared users, I *have* changed the behaviour. I say this aloud. Perhaps somebody relies on it, for example because they create a new object for each request.\n\n**When do I stop?** When the next command is a new function and one line in the table. More beautiful is always possible, but nobody has asked for it.\n\n**With an AI assistant,** the tests are even more important: it likes to \"improve\" the error texts along the way. The comparison finds this at once.",
+      "followUps": [
+        "The program also writes to a database. How do you record its behaviour?",
+        "You only have 15 minutes. What do you do, and what not?",
+        "How would you turn this into an agent with tools?"
+      ],
+      "mistakes": [
+        "Rewriting everything at once.",
+        "Repairing mistakes silently.",
+        "Beginning without tests, \"because it is only small\"."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/refactor-a-messy-chat-application-without-changing-its-behavior",
+        "https://aiconceptory.vercel.app/learn/agents/multi-agent-frameworks/raw-vs-langgraph"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/refactor-a-messy-chat-application-without-changing-its-behavior"
+        }
+      ]
+    },
+    {
+      "id": "resumable-iterator",
+      "tier": "often",
+      "question": "Write an iterator that can save its position and continue from there later, even in a new program. Then: it reads several files one after the other, and some are empty.",
+      "tests": "State is plain value, saving doesn't advance, resume yields exactly the rest, composite state (file index, offset), empty files at any position, exhaustive test over all cut points, source changed, relation to checkpointers.",
+      "answer": "**The position is a simple value that I can write into a file: a number for a list, a pair of numbers for several files. Saving must not move anything. And I test it by interrupting at every possible point.**\n\n```python\nclass Lines:\n    def __init__(self, files, state=(0, 0)):\n        self.files, (self.file, self.line) = files, state\n        self._skip()\n    def _skip(self):                                  # over finished and empty files\n        while self.file < len(self.files) and self.line >= len(self.files[self.file]):\n            self.file, self.line = self.file + 1, 0\n    def __iter__(self): return self\n    def __next__(self):\n        if self.file >= len(self.files): raise StopIteration\n        value = self.files[self.file][self.line]\n        self.line += 1\n        self._skip()\n        return value\n    def save(self): return (self.file, self.line)     # a copy, not a view\n\nfiles = [[], [\"a\", \"b\"], [], [], [\"c\"], []]\nwhole = list(Lines(files))\nfor cut in range(len(whole) + 1):                     # interrupt at EVERY point\n    it = Lines(files)\n    first = [next(it) for _ in range(cut)]\n    state = it.save(); assert it.save() == state      # saving does not move it\n    assert first + list(Lines(files, state)) == whole\nprint(whole, Lines(files).save())  # ['a', 'b', 'c'] (1, 0)\nprint(list(Lines([[], []])))  # []\n```\n\n**The three decisions:**\n\n1. **What does the state mean?** \"The next one that has *not* been returned yet.\" If I store \"the last one returned\", I need a special case for the beginning.\n2. **Skipping empty files at once,** and not only at the next call. So there is exactly one state for each position. Otherwise `(1, 2)` and `(4, 0)` would mean the same, and comparing them would go wrong.\n3. **The state contains no data,** only two numbers. So it is small, and can be stored as JSON.\n\n**The loop over all cuts** is the actual test. It finds every \"one too many\" and \"one too few\", also the ones that I would not have thought of. For six files, it takes no time.\n\n**With real files,** I would store the position in *bytes*, so that I can jump there directly, and do not have to count lines again.\n\n**What if the source has changed in the meantime?** If a file was added at the front, `(1, 2)` points to something else. So I also save a fingerprint of the list of files, and refuse if it does not fit. An error is better than wrong data.\n\n**When may I save?** *After* the value was processed. If I save before that and crash, it is missing. If I save afterwards and crash in between, it comes twice. The second one is better, if the processing can bear it.\n\n**The connection to agents:** a checkpoint of an agent is the same thing. A small value that says what comes next, and not what the computer was just thinking.",
+      "followUps": [
+        "The source is a stream from the network, and you cannot jump back. What now?",
+        "Several threads read from it. What do you save?",
+        "How do you do this with a random order?"
+      ],
+      "mistakes": [
+        "Saving a reference to the changing object.",
+        "Only testing in the middle, and not at the borders of the files.",
+        "An endless loop with empty files at the end."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-resumable-iterator-with-checkpoint-and-restore",
+        "https://docs.langchain.com/oss/python/langgraph/persistence",
+        "https://aiconceptory.vercel.app/learn/agents/multi-agent-frameworks/raw-vs-langgraph"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-resumable-iterator-with-checkpoint-and-restore"
+        }
+      ]
+    },
+    {
+      "id": "check-the-drawing",
+      "tier": "often",
+      "question": "Customers draw their own workflows with steps and arrows. Loops are allowed. Write a check that finds broken drawings before they run. And how do you prevent a permitted loop from running for ever?",
+      "tests": "Unknown targets, unreachable nodes, no path to end, cycle allowed only with budget, reverse reachability, runtime limits persisted (per run not per process), retry × expansion bounds, warn vs error, complexity O(V+E).",
+      "answer": "**Before it runs, I ask three questions: does every arrow lead somewhere, can every step be reached, and is there a way to the end from everywhere? Whether a loop really ends cannot be seen in a drawing. For this, there is a counter while it runs, and it is stored with the run.**\n\n```python\ndef reach(start, arrows):\n    seen, todo = set(), [start]\n    while todo:\n        step = todo.pop()\n        if step not in seen:\n            seen.add(step); todo += arrows.get(step, [])\n    return seen\n\ndef check(arrows, start=\"start\", end=\"end\"):\n    steps = set(arrows) | {end}\n    wrong = [f\"{a} -> {b}: there is no {b}\" for a, targets in arrows.items() for b in targets if b not in steps]\n    if wrong: return wrong                                     # the rest would only confuse\n    back = {}\n    for a, targets in arrows.items():\n        for b in targets: back.setdefault(b, []).append(a)\n    there, home = reach(start, arrows), reach(end, back)       # from the start; and backwards from the end\n    return ([f\"{s} is never reached\" for s in sorted(steps - there)] +\n            [f\"{s} can never get to the end\" for s in sorted((steps & there) - home)])\n\ngood = {\"start\": [\"draft\"], \"draft\": [\"review\"], \"review\": [\"draft\", \"end\"]}      # a loop, and it is fine\nprint(check(good))  # []\nprint(check({\"start\": [\"draft\"], \"draft\": [\"reveiw\"], \"review\": [\"end\"]}))  # ['draft -> reveiw: there is no reveiw']\nprint(check({\"start\": [\"a\", \"end\"], \"a\": [\"b\"], \"b\": [\"a\"], \"old\": [\"end\"]}))  # ['old is never reached', 'a can never get to the end', 'b can never get to the end']\n```\n\n**Why backwards from the end?** I could look for a way to the end from each step. With 1,000 steps, these would be 1,000 searches. Backwards, *one* is enough: whatever I reach from the end can get there.\n\n**`draft → review → draft` is right.** It is a loop with an exit. `a → b → a` without an exit is a mistake. So I do not search for circles, but for *traps*.\n\n**And the one with an exit that is never taken?** The reviewer says \"no\" every time. The drawing is perfect, and it still runs all night. So at run time:\n\n| Limit | Example |\n|---|---|\n| Per step | \"draft\" at most 5 times |\n| Per run | 100 steps, 2 euros, 1 hour |\n| Per branching | At most 50 children |\n\n**The limits multiply.** 5 rounds × 50 children × 3 attempts are 750 calls. So the limit for the *whole run* is the most important one.\n\n**The counter is stored with the run,** in the same transaction as the step. If it is in memory, it begins at zero after every restart, and a program that crashes and restarts all the time runs for ever.\n\n**What happens at the limit?** Not \"error 500\", but: stop, keep what is there, tell a person: \"5 drafts, none accepted. Would you like to look?\"\n\n**When do I check?** With every change in the editor, it is fast enough. But a drawing that is incomplete at the moment may be *saved*. It only may not be *started*. And runs that are already going keep their old drawing.",
+      "followUps": [
+        "An arrow has a condition that can never be true. Do you find this?",
+        "The customer changes the drawing while 40 runs are waiting. What happens?",
+        "How do you show the mistakes so that somebody without technical knowledge understands them?"
+      ],
+      "mistakes": [
+        "Forbidding every loop.",
+        "Keeping the counter in memory.",
+        "Only checking when it is started, and then with a crash."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/validate-editable-dags-and-bound-runtime-repetition",
+        "https://docs.langchain.com/oss/python/langgraph/graph-api",
+        "https://aiconceptory.vercel.app/learn/agents/multi-agent-frameworks/raw-vs-langgraph"
+      ],
+      "reported": [
+        {
+          "company": "Qualified Health",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/validate-editable-dags-and-bound-runtime-repetition"
+        }
+      ]
+    },
+    {
+      "id": "runs-disturb-each-other",
+      "tier": "often",
+      "question": "You test an agent with 200 tasks at the same time. Alone, each task passes. Together, about 5% fail, and different ones each time. How do you find the cause, and how do you build the test environment so that this cannot happen?",
+      "tests": "Shared mutable state hypotheses (globals, class attributes, default args, files, DB, env, seeds, rate limits), reproduce with concurrency 2 + interleaving, ownership rule, fresh env per run, factory, unique dirs/ids, exceptions as results, cleanup, canary.",
+      "answer": "**\"Alone yes, together no, and always different ones\" almost always means: two runs share something that one of them changes. I look for this thing, instead of repeating the failed tests. Afterwards, each run gets everything of its own, and an error becomes a result instead of a crash.**\n\n*Example: an agent that manages a library. The tasks: \"Lend book 12\", \"How many books are there?\"*\n\n**Finding it:**\n1. **Make it small.** Not 200, but two at the same time, a hundred times. If it still happens, I have something that I can look at.\n2. **Which pairs?** \"How many books?\" only fails when \"Lend\" runs beside it. Now I nearly know it.\n3. **Mark it.** Each run writes its number into everything that it changes. Then run 17 finds a book with \"changed by run 31\". This is the proof.\n\n**The usual suspects:**\n\n| What | How it looks |\n|---|---|\n| A list at the *class* instead of the object | `class Library: books = []` |\n| A default value that can be changed | `def run(history=[])` |\n| The same file, the same table | `/tmp/result.json` |\n| One random generator for all | The order decides what comes |\n| A common client with a memory | Login or conversation of another run |\n| A common limit | Not wrong, but \"too many requests\" |\n\nThe last row is important: perhaps it is no mixing at all. If the errors are all \"429\", the environment is all right, and only the speed is too high.\n\n**Building it so that it cannot happen:**\n\n```python\nasync def one(task, make_library, seed):\n    library = make_library()                  # fresh, belongs only to this run\n    try:\n        answer = await asyncio.wait_for(agent(task, library, random.Random(seed)), 120)\n        return {\"task\": task.id, \"ok\": task.check(answer, library)}\n    except Exception as error:                # a result, and not the end for everybody\n        return {\"task\": task.id, \"ok\": False, \"error\": repr(error)}\n    finally:\n        library.close()\n```\n\n- **A factory instead of an object.** I pass `make_library`. So nobody can accidentally share one.\n- **What may be shared?** Only what nobody changes: the task texts, the model, a connection pool.\n- **The seed belongs to the task,** and not to the order. So task 17 is the same, whether it runs first or last.\n- **\"Could not be tested\" is not \"failed\".** I count them separately. Otherwise a broken network makes my agent look stupid.\n\n**The guard for the future:** a test that runs the same task alone and beside 20 others, and compares. And a random order each night. If somebody builds in a common list in half a year, we know it the next morning.\n\n**What I would not do:** let failed tests run again until they pass. Then the numbers are nice, and the same mixing happens later between two *customers*.",
+      "followUps": [
+        "A run hangs and does not raise an error. What do you do?",
+        "Creating a fresh environment takes 30 seconds. How do you save time?",
+        "How do you notice such a mixing in production?"
+      ],
+      "mistakes": [
+        "Repeating until it is green.",
+        "A lock around everything. Then it is right, but one after the other.",
+        "Letting one error end all runs."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/isolate-state-and-exceptions-in-concurrent-evaluation-runs",
+        "https://aiconceptory.vercel.app/learn/agents/multi-agent-frameworks/raw-vs-langgraph"
+      ],
+      "reported": [
+        {
+          "company": "Inception",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/isolate-state-and-exceptions-in-concurrent-evaluation-runs"
+        }
+      ]
+    },
+    {
+      "id": "small-tracing",
+      "tier": "often",
+      "question": "Eight internal services work together on one request, some of them at the same time. Design a system with which you can see later where the time went. It is not much traffic. What is different if some of the steps are calls to a language model?",
+      "tests": "Trace id + span id + parent, context propagation headers, async non-blocking export, drop over block, late parents, table + index, Kafka not needed at this scale, sampling: keep errors, LLM: prompt/version/tokens/cost, PII, OpenTelemetry.",
+      "answer": "**Every request gets a number that travels along with every call. Every service reports: \"I was this piece of work, my parent was that one, from then to then.\" From these small reports, I build the tree later. The most important rule: watching must never slow down or break the service.**\n\n*Example: a pharmacy checks a prescription. Price, stock and interactions are checked at the same time.*\n\n**One report (a \"span\"):**\n\n| Field | Example |\n|---|---|\n| `trace` | 7f3a, the same for the whole request |\n| `span`, `parent` | 05, 01 |\n| `service`, `name` | stock, `check stock` |\n| `start`, `duration` | 10:00:00.120, 340 ms |\n| `ok`, `details` | true, number of items: 3 |\n\n**How does the number get from service to service?** In the header of each call, in a common form (`traceparent`). And also into *messages in a queue*. This is where it is usually forgotten, and then the tree breaks off there.\n\n**Parallel steps** need nothing special: three children with the same parent, whose times overlap. The display shows bars below each other. The longest one determines how long the parent takes. So it does not help to make the other two faster.\n\n**A child arrives before its parent?** Normal, as the parent finishes last. I store everything as it comes, and only put it together when reading. If a parent is still missing after a minute, I show \"part missing\".\n\n**Sending:** the service puts the report into a small buffer in memory, and a thread sends it every second. Is the collector down? Then the buffer becomes full, and I **throw reports away**. A gap in the records is annoying. A pharmacy that stands still because of its records is absurd.\n\n**Storage:** eight services, perhaps 100 reports a second. One table in Postgres, indexes on `trace` and on service + time, delete after 14 days. **No Kafka.** It would help if several systems wanted to read the same reports, or with a hundred times as many. Until then, it is one more thing that can break.\n\n**With language models, something is added:**\n\n- **What went in and came out,** with the version of the prompt and of the model. For a normal service, \"340 ms, OK\" is enough. A model can answer in 340 ms, with \"OK\", and it is *nonsense*.\n- **Tokens and cost,** so that I can add them up per request and per customer.\n- **The same step several times.** An agent goes round five times. I want to see this at once, and not five equal bars.\n- **Private data.** A prescription is in the prompt! So text goes into a separate store, with stricter rights and a shorter time. The tree itself only contains the reference to it.\n\n**What I would not invent myself:** the format and the libraries. OpenTelemetry has both, also fields for models. My own work is the table and a simple page.\n\n**What I would show first:** a search \"slowest requests today\", and next to each one, the bar that is to blame.",
+      "followUps": [
+        "Two servers have clocks that differ by 200 ms. What does the picture look like?",
+        "You may only keep 1% of the traces. Which ones?",
+        "How would you compare two versions of an agent with it?"
+      ],
+      "mistakes": [
+        "Waiting for the collector in the request.",
+        "Kafka, because it is part of every such design.",
+        "Writing prompts with personal data into general records."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-distributed-tracing-for-a-small-set-of-internal-services",
+        "https://opentelemetry.io/docs/concepts/signals/traces/",
+        "https://opentelemetry.io/docs/specs/semconv/gen-ai/",
+        "https://aiconceptory.vercel.app/learn/agents/multi-agent-frameworks/raw-vs-langgraph"
+      ],
+      "reported": [
+        {
+          "company": "Roblox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-distributed-tracing-for-a-small-set-of-internal-services"
+        }
+      ]
+    },
+    {
+      "id": "replay-real-requests",
+      "tier": "senior",
+      "question": "Before a new version goes live, you want to run real requests through the old and the new one, and compare. Design this. What is particularly difficult if the service is an agent?",
+      "tests": "Sampling incl. rare strata, scrub/secrets, recorded vs stubbed dependencies, no side effects, baseline vs baseline noise floor (A/A), normalisation, clustering diffs, gate, agents: path diverges from recording, judge outcome, cost, multiple runs.",
+      "answer": "**I record a selection of real requests, play them through both versions in a closed environment, and show people only the differences that are more than noise. With an agent, two things are difficult: it would really act, and it is never exactly the same. So all actions go to a stand-in, and I first compare the old version with itself.**\n\n*Example: a service of a theatre that changes tickets.*\n\n**1. Selecting.** Not simply 1% at random. Then there are 9,900 times \"What time does it begin?\" and hardly a wheelchair place. I take from each kind: all rare ones, a few of the frequent ones, all that once went wrong. In total, perhaps 2,000.\n\n**2. Storing.** Names and card numbers are replaced *before* storing, and in the same way everywhere. \"Person 7\" must remain Person 7 in the whole conversation, or it no longer makes sense. Keys are never stored. Deleted after 30 days.\n\n**3. Playing it.** A closed environment without a way out:\n\n| Call | What it gets |\n|---|---|\n| Reading (free seats) | The answer that was recorded at that time |\n| Changing (book, pay, send) | **A stand-in.** It says \"done\", and writes down *what* was wanted |\n| Time, random numbers | Fixed |\n\nThe network is really blocked, and not only by agreement. One forgotten email service is enough, and 2,000 people get a message.\n\n**4. The noise first.** Old against old: how often do they differ? With a normal service, it should be 0%. With an agent, it is perhaps 6%. **This is my zero line.** If new against old is 7%, nothing has happened. If it is 15%, something has.\n\n**5. Comparing. What, exactly?**\n- *A normal service:* the fields, without time and running numbers.\n- *An agent:* not the words. But: the same actions with the same values? The same result for the customer? The words are only judged by a model with fixed questions, and a person looks at 50 of these judgements.\n\n**6. Showing.** Nobody reads 300 differences. I group them: \"212 times the reason is missing with a refusal. 41 times a different price. 9 times booked without asking.\" Three groups, one example each. The third one stops the release, even if it is the smallest.\n\n**The special problem with agents: the new version takes a different way.** It asks for seats in row 5, but the recording only has row 7. What now? Not simply \"error\". Three possibilities:\n1. A small copy of the system with the state of that day. The best, and the most expensive one.\n2. A model invents a fitting answer. Good for a rough look. Not for the decision.\n3. Mark it as \"cannot be compared\". If this is more than 10%, I have to build the copy.\n\n**The decision:** no new \"booked without asking\", differences not above noise plus 2%, cost per request not above 110%. Written down beforehand.\n\n**What this method cannot show:** how people *react* to the new version. A different question back leads to a different conversation. So afterwards, 5% of the real traffic still follows, with a switch for going back.",
+      "followUps": [
+        "How do you keep the 2,000 requests up to date?",
+        "The new version is *supposed* to behave differently. How do you test it?",
+        "Playing it costs 400 euros each time. How do you make it cheaper?"
+      ],
+      "mistakes": [
+        "Really carrying out the actions.",
+        "Comparing texts word by word.",
+        "Not measuring the noise, and then arguing about every difference."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/replay-sampled-production-requests-to-detect-behavior-changes-in-a-candidate-build",
+        "https://docs.langchain.com/oss/python/langgraph/use-time-travel",
+        "https://aiconceptory.vercel.app/learn/agents/multi-agent-frameworks/raw-vs-langgraph"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/replay-sampled-production-requests-to-detect-behavior-changes-in-a-candidate-build"
+        }
+      ]
+    },
+    {
+      "id": "change-while-waiting",
+      "tier": "senior",
+      "question": "300 runs of your agent are waiting for an approval, some for weeks. You have to rebuild the workflow: one step is renamed, one is new, and one value in the state gets a different form. How do you deliver this?",
+      "tests": "Persisted position + state schema as contract, expand/contract, new version for new runs, old graph kept for old (route by version), migration script with dry run, silent failure on missing node, test with copy of real checkpoints, drain deadline, code-in-flight, rollback.",
+      "answer": "**What is waiting was saved by the old program, and will be read by the new one. So I treat names of steps and fields in the state like a database: I add, I wait, and only then I remove. New runs take the new way at once. The old ones either finish on the old one, or are moved deliberately and tested.**\n\n*Example: a town checks applications for street parties. The step `ask` is now called `ask_traffic`, `check_noise` is new, and `date: \"12.6.\"` becomes `from` and `to`.*\n\n**What happens if I simply deliver it?** Nothing visible. This is the bad thing. With LangGraph, I have seen that a waiting run gave back an *empty* answer after a step was renamed: no error, no action. The citizen waits for ever, and everything is green.\n\n**First, look: who is waiting where?**\n\n| Waiting in | How many | Since |\n|---|---|---|\n| `ask` | 260 | up to 3 weeks |\n| `ask_mayor` | 38 | up to 2 months |\n| Somewhere else | 2 | Yesterday, a mistake |\n\n**Then I decide for each change:**\n\n| Change | What I do |\n|---|---|\n| Renamed step | Do not rename. Or: keep the old name as a second entrance to the same function |\n| New step `check_noise` | Only for new runs. Is it *required by law*? Then the old ones need it as well |\n| New form of the date | The code can read both. It only writes the new one |\n\n**Every run has a version since its beginning.** This is the most important preparation, and it costs one field. Then the program can say: version 3 → old workflow, version 4 → new one. Both are in the same delivery.\n\n**Moving or letting them finish?** If they are done in a week: let them finish. With two months, I would have to look after two workflows for two months. So I move the 38:\n1. A script reads the saved state, and makes a new one out of it.\n2. First on a **copy**, all of them, really all. Then I answer \"yes\" and \"no\" there, and look at the result.\n3. Then five real ones, then the rest. The old states are kept.\n\n**The question that is not technical:** somebody approved or is about to approve something whose rules have changed. Does the old \"yes\" count if the noise check did not exist at that time? I do not decide this. I ask the office, *before* the delivery.\n\n**The order of the delivery:** first the code that can read both. Then new runs with the new form. After the last old run: remove the old way. Between steps one and three, I can go back at any time.\n\n**What remains for the future:**\n- A test in the automatic check that loads 20 real saved states from *last month* and continues them. It would have found the renaming in a minute.\n- An alarm: \"a run has ended without a result\".\n- A time limit for waiting. Whoever has not been answered after 30 days gets a message. Then there are never 300.",
+      "followUps": [
+        "The new step needs information that the old runs do not have. What now?",
+        "You notice after two days that the move was wrong. What do you do?",
+        "How does Temporal solve this problem, and what does it cost you?"
+      ],
+      "mistakes": [
+        "Delivering, and looking whether an error comes.",
+        "Only testing with new runs.",
+        "Changing the saved states directly in production."
+      ],
+      "sources": [
+        "https://docs.langchain.com/oss/python/langgraph/persistence",
+        "https://docs.langchain.com/oss/python/langgraph/interrupts",
+        "https://docs.temporal.io/develop/python/versioning",
+        "https://aiconceptory.vercel.app/learn/agents/multi-agent-frameworks/raw-vs-langgraph"
+      ],
+      "reported": []
+    },
+    {
+      "id": "store-with-snapshots",
+      "tier": "senior",
+      "question": "Write a key-value store with checkpoint and rollback. A checkpoint must also be fast if a million keys are stored. How would you extend it so that you can read any old state, as with the time travel of an agent?",
+      "tests": "Undo log per checkpoint, O(1) checkpoint, first-write-wins old value, MISSING sentinel vs None, nested, rollback cost = changes, model-based random test; versions per key + bisect for reads at t; branches; GC; full snapshot vs delta.",
+      "answer": "**I do not copy the store. I only note what the value was before for everything that changes after the checkpoint. So a checkpoint costs nothing, and going back costs as much as was changed.**\n\n```python\nimport random\nMISSING = object()                                  # \"was not there\" is not the same as None\n\nclass Store:\n    def __init__(self): self.now, self.undo = {}, []\n    def _remember(self, key):\n        if self.undo and key not in self.undo[-1]:   # only the FIRST change counts\n            self.undo[-1][key] = self.now.get(key, MISSING)\n    def set(self, key, value): self._remember(key); self.now[key] = value\n    def delete(self, key):\n        if key in self.now: self._remember(key); del self.now[key]\n    def get(self, key): return self.now.get(key)\n    def checkpoint(self): self.undo.append({})\n    def rollback(self):\n        if not self.undo: raise ValueError(\"there is no checkpoint\")\n        for key, value in self.undo.pop().items():\n            if value is MISSING: self.now.pop(key, None)\n            else: self.now[key] = value\n\nrandom.seed(1); s, simple, copies = Store(), {}, []\nfor _ in range(20000):                               # against a slow version that is surely right\n    act, key, value = random.choice(\"ssdcr\"), random.choice(\"abcde\"), random.choice([1, 2, None])\n    if act == \"s\": s.set(key, value); simple[key] = value\n    elif act == \"d\": s.delete(key); simple.pop(key, None)\n    elif act == \"c\": s.checkpoint(); copies.append(dict(simple))\n    elif copies: s.rollback(); simple = copies.pop()\n    assert s.now == simple\nprint(\"20000 random steps are right\")  # 20000 random steps are right\n```\n\n| | Copy everything | Undo list |\n|---|---|---|\n| Checkpoint with a million keys | About a million steps | **1 step** |\n| `set` | 1 | 1, plus a note |\n| Go back | 1 | As many as were changed |\n\n**Three places at which mistakes happen:**\n- **Only note the first change.** If I note the second one as well, I overwrite the real old value.\n- **\"Not there\" and `None` are different.** So I need my own marker.\n- **Several checkpoints inside each other.** The note belongs to the *newest* one. When going back twice, the older one restores the rest.\n\n**The test against a simple version** is worth more than ten examples of my own. The slow version copies everything, and is so simple that it is certainly right.\n\n**Now the time travel: reading any old state, without going back.** The undo list is bad for this, as I would have to go through all of it. So I turn it round: each key keeps its history.\n\n```text\npeople:  [(step 1, 8), (step 5, 80)]\nprice:   [(step 2, 200), (step 6, 350)]\nread(\"people\", at step 3)  ->  the last entry with step <= 3  ->  8\n```\n\nWriting: add at the end. Reading: a binary search. Nothing is ever overwritten.\n\n**And continue from an old state?** Then there are two futures. Each step gets a *parent* instead of only a number. It becomes a tree, as in Git. I read along the way of the parents, and store a complete state every 50 steps, so that this way does not become long.\n\n**What do agents do in practice?** Many save the *complete* state after each step. This is simple, and reading is fast. But a conversation that grows by 2 KB a turn has 100 KB of text after 50 turns, and several megabytes in the store. So for long runs, you want changes plus a complete state from time to time. It is the same trade-off as here.\n\n**What must be cleaned up:** histories grow for ever. I keep everything for 30 days, then only the last state. But never something to which a waiting run still points.\n\n**And a limit that no store can remove:** I can take back the *state*, but not the email that was sent in between.",
+      "followUps": [
+        "How do you confirm a checkpoint, so that only the outer one remains?",
+        "Reads should also work by the beginning of a key. What changes?",
+        "Two threads write at the same time. What do you do?"
+      ],
+      "mistakes": [
+        "Copying the whole store at each checkpoint.",
+        "Confusing `None` with \"not there\".",
+        "Only testing one checkpoint, and never two inside each other."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/key-value-store-with-checkpoint-rollback-and-ambiguity-aware-prefix-reads",
+        "https://docs.langchain.com/oss/python/langgraph/use-time-travel",
+        "https://aiconceptory.vercel.app/learn/agents/multi-agent-frameworks/raw-vs-langgraph"
+      ],
+      "reported": [
+        {
+          "company": "Liftoff",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/key-value-store-with-checkpoint-rollback-and-ambiguity-aware-prefix-reads"
+        }
+      ]
+    }
+  ]
+}
