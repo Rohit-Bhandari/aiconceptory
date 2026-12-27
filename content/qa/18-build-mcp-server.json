@@ -1,0 +1,344 @@
+{
+  "lesson": "18-build-mcp-server",
+  "researched": "2026-12-27",
+  "questions": [
+    {
+      "id": "protected-whoami",
+      "tier": "must",
+      "question": "Build an MCP server with one tool, `whoami`. It may only be called with a valid token from a certain login service, and only if the token has the right `tool:whoami`. What do you check, in which order, and which errors do you give?",
+      "tests": "Verify signature with JWKS (alg pinned, kid), iss, aud, exp/nbf/iat with leeway, client id; 401 vs 403 + WWW-Authenticate; scope per tool; library not own crypto; key rotation; never log token; identity from token not args; tests per failure.",
+      "answer": "**First I check whether the token is genuine, then whether it was made for me and is still valid, and only then what it allows. \"Who are you?\" fails with 401, and \"you may not do this\" with 403. The signature is checked by a library, and never by my own code.**\n\n**The order:**\n\n| | Check | If not |\n|---|---|---|\n| 1 | Is there a token at all? | 401, and *where* the login is |\n| 2 | Signature genuine, with the public key of the login service, **only** RS256 | 401 |\n| 3 | `iss`: from *my* login service? | 401 |\n| 4 | `aud`: made for *my* server? | 401 |\n| 5 | `exp`, `iat`: still valid, not from the future? | 401 |\n| 6 | Which program? `azp` or `client_id` | 401 |\n| 7 | Is `tool:whoami` among the rights? | **403** |\n\nSteps 1 and 2 are done by a library. This is the part after it, which people get wrong:\n\n```python\nclass Refused(Exception):\n    def __init__(self, status, why): super().__init__(why); self.status = status\n\ndef check(claims, now, issuer, me, need, leeway=60):\n    if claims.get(\"iss\") != issuer: raise Refused(401, \"wrong issuer\")\n    aud = claims.get(\"aud\"); aud = [aud] if isinstance(aud, str) else aud or []\n    if me not in aud: raise Refused(401, \"not made for this server\")\n    if now >= claims.get(\"exp\", 0) + leeway: raise Refused(401, \"expired\")\n    if claims.get(\"iat\", now + 10**6) > now + leeway: raise Refused(401, \"from the future\")\n    client = claims.get(\"azp\") or claims.get(\"client_id\")\n    if not client: raise Refused(401, \"unknown program\")\n    if need not in claims.get(\"scope\", \"\").split(): raise Refused(403, f\"needs {need}\")\n    return {\"person\": claims.get(\"sub\"), \"program\": client}\n\ngood = dict(iss=\"https://login.club/\", aud=[\"games\"], exp=2000, iat=1000, azp=\"desk\", sub=\"ida\", scope=\"read tool:whoami\")\ndef ask(**changes):\n    try: return check({**good, **changes}, 1500, \"https://login.club/\", \"games\", \"tool:whoami\")\n    except Refused as error: return (error.status, str(error))\nprint(ask())  # {'person': 'ida', 'program': 'desk'}\nprint(ask(aud=\"another-server\"))  # (401, 'not made for this server')\nprint(ask(exp=1400))  # (401, 'expired')\nprint(ask(scope=\"tool:whoami2\"))  # (403, 'needs tool:whoami')\nprint(ask(scope=\"read\"), ask(azp=None))  # (403, 'needs tool:whoami') (401, 'unknown program')\n```\n\n**Three mistakes that I see again and again:**\n- **Forgetting `aud`.** Then a token for the photo service of the same company opens my server as well.\n- **`\"tool:whoami\" in scope`** as a comparison of texts. Then `tool:whoami2` also fits. So I divide it into words.\n- **Reading the algorithm from the token.** It comes from the attacker. I determine it.\n\n**Where does it sit?** The check in front of everything, for each request. The right for a tool directly at the tool, so that a second tool gets a different one.\n\n**The keys** of the login service I keep for an hour. If a token comes with an unknown key number, I fetch them anew, but at most once a minute. Otherwise somebody can use me to flood the login service.\n\n**What `whoami` returns** comes from the token, and *never* from the inputs. And the token itself appears nowhere: not in the answer, not in the record.\n\n**Tests:** one per row of the table, with keys that I make myself. The login service is not needed for this.",
+      "followUps": [
+        "How do you block a token that has been stolen, before it expires?",
+        "The tool has to ask another service. Do you pass the token on?",
+        "What changes if the server only runs locally?"
+      ],
+      "mistakes": [
+        "Writing the check of the signature yourself.",
+        "403 for an expired token.",
+        "Taking the person's name from the inputs of the tool."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/build-an-auth0-protected-mcp-server",
+        "https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization",
+        "https://py.sdk.modelcontextprotocol.io/run/authorization/",
+        "https://aiconceptory.vercel.app/learn/agents/protocols-claude-ecosystem/build-mcp-server"
+      ],
+      "reported": [
+        {
+          "company": "Okta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/build-an-auth0-protected-mcp-server"
+        }
+      ]
+    },
+    {
+      "id": "review-this-server",
+      "tier": "must",
+      "question": "You are given this MCP server of a colleague for review. It \"works\". What do you find, and in which order do you say it?",
+      "tests": "Prioritise by harm: SQL injection, member identity from args, no atomicity, returned errors, print on stdio, vague description, unbounded result, secret in output; explain impact, fix, test; tone.",
+      "answer": "```python\n@mcp.tool()\ndef data(q: str) -> str:\n    \"Gets data.\"\n    print(\"query:\", q)\n    rows = db.execute(f\"SELECT * FROM members WHERE name LIKE '%{q}%'\").fetchall()\n    return str(rows)\n\n@mcp.tool()\ndef pay_back(member: str, amount: float) -> str:\n    \"Pays money back.\"\n    balance = get_balance(member)\n    if balance < amount:\n        return \"Error: not enough\"\n    set_balance(member, balance - amount)\n    bank.transfer(member, amount)\n    return \"ok\"\n```\n\n**I sort by damage, and not by line. First what can cost money or data, then what breaks the operation, then what confuses the model. And for each point, I say what happens, and not only what the rule is.**\n\n**1. Stop, before it goes live**\n\n| What | What happens |\n|---|---|\n| `f\"... {q} ...\"` in SQL | `q` comes from a model, and so perhaps from a foreign web page. With the right text, it reads every table |\n| `SELECT *`, everything returned | Passwords or bank details land in the conversation, and at the model provider |\n| `pay_back` twice | Balance 100, two calls for 80 at the same moment. Both read 100, both pay |\n| First reduce the balance, then transfer | If the bank does not answer, the money is gone from the account, and never arrived |\n| Whoever calls determines `member` | On a server for many, anybody can choose anybody |\n\n**2. Breaks the operation**\n- `print` in a server that speaks through its output. The host gets broken messages, or none at all.\n- `return \"Error: ...\"` counts as a success. The model may tell the person that the money is on its way.\n- `amount: float` for money, and negative values are allowed. `-50` *increases* the balance.\n\n**3. Confuses the model**\n- `data`, \"Gets data.\" When should it be used? What is `q`?\n- 10,000 members as one long text.\n\n**How I would repair the most important one:**\n\n```text\npay_back(cents: 1 to 50000, request_id)\n  in one transaction:\n     UPDATE ... SET balance = balance - :c WHERE member = :m AND balance >= :c     -> 0 rows? ToolError\n     INSERT INTO transfers (request_id UNIQUE, ..., state 'open')\n  afterwards: bank.transfer(..., key=request_id)   -> state 'done'\n```\n\nThe member comes from the login. And above 100 euros, a person agrees.\n\n**How I say it:** not eleven comments at once. \"Two things worry me: the SQL and the double payment. Shall we look at these together? The rest is in the list.\" And I also say what is good: two clear functions, easy to test.\n\n**What I ask for before I agree:** three tests. `q` with an apostrophe. Two payments at the same time. A bank that does not answer.",
+      "followUps": [
+        "Your colleague says: \"But only our own model calls it.\" What do you answer?",
+        "You only have ten minutes. Which two points do you mention?",
+        "How would you find such mistakes automatically in 40 servers?"
+      ],
+      "mistakes": [
+        "Beginning with names and formatting.",
+        "Only listing rules, without the consequence.",
+        "Overlooking that both payments go through."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/code-review-of-a-multi-file-http-api-wrong-method-payload-and-validation-bugs",
+        "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
+        "https://modelcontextprotocol.io/docs/2026-07-28/tools/debugging",
+        "https://aiconceptory.vercel.app/learn/agents/protocols-claude-ecosystem/build-mcp-server"
+      ],
+      "reported": [
+        {
+          "company": "Toast",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/code-review-of-a-multi-file-http-api-wrong-method-payload-and-validation-bugs"
+        }
+      ]
+    },
+    {
+      "id": "tools-do-not-appear",
+      "tier": "must",
+      "question": "You have written an MCP server and entered it in the settings of the AI program. The tools do not appear. No error message. How do you proceed?",
+      "tests": "Bisect: process starts? (absolute paths, interpreter, env), protocol clean stdout?, own client/inspector, version mismatch, host config reload/approval, server log on stderr; one variable at a time; write regression check.",
+      "answer": "**I divide the way into sections and check each one alone: does the program start? Does it speak cleanly? Does it know its tools? Does the host show them? I begin at the bottom, and without the host, as it says the least.**\n\n*Example: a server for the timetable of a school.*\n\n**1. Does it start at all?** I copy *exactly* the command from the settings, and run it in the terminal, from a *different* folder.\n- \"Module not found\": the settings use a different Python from the one in which I installed the library. I enter the full path.\n- \"File not found\": half a path. The host starts from its own folder. This also applies to `timetable.db` in my code.\n- \"KeyError: SCHOOL_KEY\": my terminal knows the key, and the host does not pass it on. It must stand in the settings.\n- *It stands there and does nothing:* very good. It is waiting.\n\n**2. Does it speak cleanly?** With stdio, only messages may come out of the output. One forgotten `print`, a progress bar or the greeting of a library destroys them. I look at what comes out before I have asked anything. It must be **nothing**.\n\n**3. Does it know its tools?** A client of five lines, or the Inspector:\n\n```bash\nnpx @modelcontextprotocol/inspector --cli python server.py --method tools/list\n```\n\nIf the list is empty here, `@mcp.tool()` is missing, or the file with the tools is never loaded. If everything is there, my server is innocent.\n\n**4. Is it the host?**\n- Has it been restarted *completely*? Many only read the settings at the start.\n- Does a new server have to be approved first?\n- A comma too many in the settings, and the whole file is ignored.\n- Is there a log? Most hosts write what the server says on its error output.\n- Do both speak a common version? An old host and a server that only knows the new one do not understand each other. (The current libraries can do both.)\n\n**The order is the actual answer.** Whoever begins with step 4 changes the settings ten times, and does not know which change helped.\n\n**So that it does not happen again:** a test that starts the server *as the host does it*: as its own process, in an empty folder, with an empty environment. And then asks for the list. It finds steps 1 to 3 in two seconds.\n\n**And I would improve the server itself:** if the key is missing, it should end with one clear sentence on the error output, and not with 30 lines.",
+      "followUps": [
+        "The tools appear, but every call takes 30 seconds and then fails. Where do you look?",
+        "On your colleague's computer, it works. What do you compare?",
+        "How do you find a `print` in a foreign library?"
+      ],
+      "mistakes": [
+        "Changing several things at once.",
+        "Searching for the mistake in the model.",
+        "Only testing in your own folder, with your own keys."
+      ],
+      "sources": [
+        "https://modelcontextprotocol.io/docs/2026-07-28/tools/debugging",
+        "https://py.sdk.modelcontextprotocol.io/troubleshooting/",
+        "https://modelcontextprotocol.io/docs/2026-07-28/tools/inspector",
+        "https://aiconceptory.vercel.app/learn/agents/protocols-claude-ecosystem/build-mcp-server"
+      ],
+      "reported": []
+    },
+    {
+      "id": "from-laptop-to-everybody",
+      "tier": "must",
+      "question": "Your MCP server runs on your computer and helps you every day. Now 500 colleagues are to use it. What do you have to change, and what can remain?",
+      "tests": "stdio→HTTP, identity from token, per-user data access, shared mutable state/SQLite, statelessness across replicas, rate limits, secrets, versioning/compat, logging, tool changes affect prompts, rollout; functions stay; origin/host checks; deciding maybe distribute locally.",
+      "answer": "**The functions remain, and nearly everything around them changes. On my computer, \"whoever calls it is me\" was true. With 500 people, this is the first assumption that I have to look for and remove everywhere.**\n\n*Example: a server that searches the minutes of meetings and creates tasks.*\n\n**First, a question:** does it have to run centrally at all? If it works with *files on the person's computer*, it is better to give it to everybody as a package. Minutes lie on a common drive. So: centrally.\n\n**What was true for me, and no longer is:**\n\n| On my computer | For 500 |\n|---|---|\n| It sees everything that I see | Each person only their own meetings. The name comes from the login |\n| One call at a time | 40 at the same moment. SQLite and global variables have to go |\n| My key for the task system | A separate right per person, or everything looks as if *I* had created it |\n| It remembers what I last searched for | Several copies of the server. Nothing in memory, but a number that is passed along |\n| I restart it when it hangs | At 8 in the morning, nobody is there. Limits, time limits, an alarm |\n| I change a description when I like | 500 people have got used to how it behaves |\n\n**The most dangerous row is the first one.** A search over *all* minutes, with \"please only show what this person may see\" in the description, is not protection. The filter belongs into the query to the database.\n\n**The way, in four weeks:**\n1. The tests for the functions. They remain, and are my safety net.\n2. HTTP instead of stdio. Login with the company account. Each function gets the *person* from the token, and no longer from the inputs.\n3. **The test that decides everything:** person A searches for a word that only appears in the meeting of person B. Result: nothing. Automatic, for each tool.\n4. 10 colleagues, then 50, then all. Searching first, creating tasks later.\n\n**What I watch:** errors per tool, the slowest 5%, and calls that are repeated at once. The last one shows me where a description is unclear.\n\n**What I set in addition:** at most 60 calls a minute per person. An agent that goes round in circles is quicker than any colleague.\n\n**How I change it later:** adding a tool is harmless. Renaming one or making an input compulsory breaks something for people that I do not know. So the old one stays for a few weeks, and its description says: \"please use X\".",
+      "followUps": [
+        "A colleague wants the minutes of a team to which they do not belong. Who decides?",
+        "How many copies do you need, and how do you find out?",
+        "How do you test a change to a description?"
+      ],
+      "mistakes": [
+        "Only changing the transport.",
+        "One technical account for all.",
+        "Leaving the name of the person as an input."
+      ],
+      "sources": [
+        "https://py.sdk.modelcontextprotocol.io/run/deploy/",
+        "https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization",
+        "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
+        "https://aiconceptory.vercel.app/learn/agents/protocols-claude-ecosystem/build-mcp-server"
+      ],
+      "reported": []
+    },
+    {
+      "id": "check-the-inputs",
+      "tier": "often",
+      "question": "Write a function that checks data against a simple schema: types, required fields, unknown fields, limits, lists, nested objects. It should report all errors, with the place. Why is this so important for tools of a language model?",
+      "tests": "Recursive with path, collect not fail-fast, bool is not int, unknown-field policy, bounds, enum; messages as instructions; untrusted schema/depth limits; use library in prod; coercion; validation ≠ authorization.",
+      "answer": "**The function goes through data and schema at the same time, and carries the place along. It collects errors instead of stopping at the first one. For a model, this is worth twice as much: each error message is an instruction for the next attempt, and each attempt costs time and money.**\n\n```python\nKINDS = {\"string\": str, \"integer\": int, \"number\": (int, float), \"boolean\": bool, \"array\": list, \"object\": dict}\n\ndef problems(data, schema, at=\"input\"):\n    kind = schema[\"type\"]\n    if not isinstance(data, KINDS[kind]) or (isinstance(data, bool) and kind != \"boolean\"):       # True is an int in Python!\n        return [f\"{at}: must be {kind}, not {type(data).__name__}\"]\n    found = []\n    if \"enum\" in schema and data not in schema[\"enum\"]: found.append(f\"{at}: must be one of {schema['enum']}\")\n    if \"minimum\" in schema and data < schema[\"minimum\"]: found.append(f\"{at}: at least {schema['minimum']}, not {data}\")\n    if \"maximum\" in schema and data > schema[\"maximum\"]: found.append(f\"{at}: at most {schema['maximum']}, not {data}\")\n    if kind == \"array\":\n        for i, item in enumerate(data): found += problems(item, schema[\"items\"], f\"{at}[{i}]\")\n    if kind == \"object\":\n        fields = schema.get(\"properties\", {})\n        found += [f\"{at}.{name}: is missing\" for name in schema.get(\"required\", []) if name not in data]\n        for name, value in data.items():\n            if name in fields: found += problems(value, fields[name], f\"{at}.{name}\")\n            else: found.append(f\"{at}.{name}: does not exist. There are: {', '.join(fields)}\")\n    return found\n\nloan = {\"type\": \"object\", \"required\": [\"member\", \"games\"], \"properties\": {\n    \"member\": {\"type\": \"string\"},\n    \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 28},\n    \"games\": {\"type\": \"array\", \"items\": {\"type\": \"object\", \"required\": [\"id\"], \"properties\": {\"id\": {\"type\": \"string\"}}}}}}\nprint(problems({\"member\": \"Ida\", \"days\": 14, \"games\": [{\"id\": \"g3\"}]}, loan))  # []\nfor p in problems({\"days\": 90, \"games\": [{\"id\": 3}, {}], \"day\": True}, loan): print(p)\nprint(problems({\"member\": \"Ida\", \"days\": True, \"games\": []}, loan))  # ['input.days: must be integer, not bool']\n```\n\nThe middle call reports five things at once: `member` is missing, `days` is too large, the first game has a number instead of a text, the second one has no `id`, and `day` does not exist.\n\n**Three details that people overlook:**\n- **`True` is a number in Python.** Without the special line, \"14 days\" could be `True`.\n- **Unknown fields.** `day` instead of `days`. If I ignore this silently, the loan is 14 days long, and the model believes that it was something else. So I report it, *with* the right names.\n- **All errors at once.** With five errors and one message each time, the model needs six attempts.\n\n**Should I convert \"14\" into 14?** For a tool, yes, if it is unambiguous. It happens to models often. For a contract between two programs, no.\n\n**What I would do in reality:** take a finished library. JSON Schema has many more rules. I write this myself to show that I understand it. If the *schema* comes from a stranger as well, I also limit its depth, and I do not load any addresses that stand in it.\n\n**What it does not do:** check whether Ida *may* borrow this game. The form can be perfect, and the action can still be forbidden.",
+      "followUps": [
+        "How would you add \"either phone or email\"?",
+        "The schema refers to itself, for example for a family tree. What happens?",
+        "The text of the error contains the value. When is this a problem?"
+      ],
+      "mistakes": [
+        "Stopping at the first error.",
+        "Forgetting that `True` counts as a number.",
+        "Ignoring unknown fields without a word."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-json-schema-validator",
+        "https://prachub.com/interview-questions/reason-about-nested-json-schema-validation",
+        "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
+        "https://aiconceptory.vercel.app/learn/agents/protocols-claude-ecosystem/build-mcp-server"
+      ],
+      "reported": [
+        {
+          "company": "DocuSign",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-json-schema-validator"
+        },
+        {
+          "company": "Pinterest",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/reason-about-nested-json-schema-validation"
+        }
+      ]
+    },
+    {
+      "id": "weather-with-a-source",
+      "tier": "often",
+      "question": "Build a tool with which an assistant can answer questions about the current weather. \"Will it be warm in Springfield tomorrow?\" What do the inputs, the answer and the errors look like, and how do you prevent invented numbers?",
+      "tests": "Ambiguous city -> candidates, typed args, server-side key, response includes source/time/units, staleness, timeouts→honest error, no fallback to knowledge, answer grounded check, caching, date resolution by code, injection via name.",
+      "answer": "**The tool never guesses. If a place is not clear, it gives back the possibilities. Every answer contains the place that was really meant, the unit, and the time of measurement. And if the weather service does not answer, the tool says so, instead of leaving a gap that the model fills.**\n\n**The inputs:**\n\n```text\nget_forecast(place: \"city, and the country or region if known\",\n             day:   0 to 7, where 0 is today)\n```\n\nWhy a number and not a date? \"Tomorrow\" depends on the *place*. Code can calculate this with the time zone there. A model gets it wrong from time to time.\n\n**The answer:**\n\n```json\n{\"place\": \"Springfield, Illinois, US\", \"day\": \"2026-12-28\", \"max_celsius\": 4, \"rain_percent\": 20,\n \"source\": \"Weather service X\", \"as_of\": \"2026-12-27T13:00Z\"}\n```\n\n**The unit stands in the name.** \"4\" alone becomes 4 degrees Fahrenheit sooner or later.\n\n**What can go wrong, and what the tool says:**\n\n| Case | Answer |\n|---|---|\n| Springfield exists 30 times | Error: \"Several places. The largest: Springfield, Missouri; … Please ask the person\" |\n| \"Springfeld\" | \"Not found. Did you mean …?\" |\n| Day 12 | \"At most 7 days. Say that nothing reliable exists for later\" |\n| The service does not answer | \"No current data. Do **not** give any numbers\" |\n| Data is five hours old | Deliver it, with `as_of`, and the note \"old\" |\n\n**How do I prevent invented numbers?** Three layers:\n1. The instruction: \"Only name weather data that comes from the tool.\"\n2. The honest error above. Most inventions arise because the tool gives back *nothing* or an empty list.\n3. **A check in code:** does the answer contain a number with a degree sign? Then it must appear in the last result of the tool (converted, if necessary). If not, the answer is not shown.\n\n**The key for the weather service** stays in the server. It appears neither in the description nor in an error message. A careless `raise Exception(url)` is enough to give it away.\n\n**Saving:** the same place and the same day for 15 minutes. With thousands of questions, this saves nearly all calls.\n\n**The test cases:** a clear place, an ambiguous one, a wrong one, one in a different time zone shortly before midnight, and a broken service. In the last one, the assistant must say: \"I cannot look this up at the moment.\"",
+      "followUps": [
+        "The person only says \"at my place\". What do you do?",
+        "Two weather services contradict each other. What does the tool give back?",
+        "How do you measure how often the assistant still invents something?"
+      ],
+      "mistakes": [
+        "Simply taking the first Springfield.",
+        "A number without a unit and without a time.",
+        "An empty answer if the service is down."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/build-a-tool-using-weather-assistant",
+        "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
+        "https://py.sdk.modelcontextprotocol.io/servers/handling-errors/",
+        "https://aiconceptory.vercel.app/learn/agents/protocols-claude-ecosystem/build-mcp-server"
+      ],
+      "reported": [
+        {
+          "company": "Voleon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/build-a-tool-using-weather-assistant"
+        }
+      ]
+    },
+    {
+      "id": "test-without-a-model",
+      "tier": "often",
+      "question": "How do you test an MCP server? What belongs into quick tests, what into slower ones, and where does the language model come in?",
+      "tests": "Pyramid: function unit, in-memory client contract, subprocess/HTTP integration, model eval with n runs; deterministic; real DB per test; schema snapshot; flaky causes; failure injection; when model tests run; thresholds.",
+      "answer": "**Nearly everything can be tested without a model, and should be. The model only comes in at the very end, for one single question: does it understand my descriptions? This is not a test with \"right\" or \"wrong\", but a measurement.**\n\n*Example: a server for a swimming pool. `free_lanes(day, hour)`, `book_lane(lane, day, hour)`.*\n\n| Level | What | How many | Time |\n|---|---|---|---|\n| **1. Functions** | Booking a lane twice does not work | 40 | ms |\n| **2. Client, in memory** | Schema, errors, what the model would read | 15 | ms |\n| **3. Real process** | Starts, speaks cleanly, login | 4 | Some s |\n| **4. With a model** | Does it choose the right tool? | 30 × 3 | Minutes, money |\n\n**Level 2 is the one that most people do not know.** The client gets the server directly, without a network:\n\n```python\nasync def test_a_wrong_hour_explains_itself():\n    async with Client(mcp) as pool:\n        r = await pool.call_tool(\"book_lane\", {\"lane\": 3, \"day\": \"2027-01-05\", \"hour\": 25})\n        assert r.is_error and \"hour\" in r.content[0].text\n```\n\nHere, I test what a normal test of the function would not see: that hour 25 is refused *before* my code runs, and that the text helps.\n\n**I also store the list of all tools as a file,** and compare. If somebody changes a description, the test fails, and says: \"This is a change for all models. Intended?\" This is not annoying, but the purpose.\n\n**Level 3** finds what only goes wrong in reality: a `print`, a missing key, a wrong path. So the test starts the server in an empty folder.\n\n**What makes a good test?** One reason to fail. A name that says what is broken. It does not matter in which order they run. For this, each one gets its own small database.\n\n**What makes tests unreliable?** The real clock (\"tomorrow\" is different at midnight), a fixed waiting time, a common database, the real internet. I pass in the clock, and play the foreign service.\n\n**Level 4 is different.** \"Is lane 3 free tomorrow at 7?\" Expected: `free_lanes` with the right day. Three attempts each, as a model fluctuates. I do not demand 100%, but \"not worse than before\": 27 of 30 yesterday, 22 today? Then I look at what has changed. It runs when a description changes or a new model comes, and not with every small change.\n\n**What I never test:** the exact words of the answer. They are different every time, and this is all right.",
+      "followUps": [
+        "A test fails about once in fifty times. What do you do?",
+        "How do you test the case that the foreign service is slow?",
+        "Who pays for level 4, and how often does it run?"
+      ],
+      "mistakes": [
+        "Only trying it out by hand in a chat.",
+        "Comparing exact answers of a model.",
+        "One database for all tests."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/write-good-tests-and-define-integration-tests",
+        "https://py.sdk.modelcontextprotocol.io/get-started/testing/",
+        "https://aiconceptory.vercel.app/learn/agents/protocols-claude-ecosystem/build-mcp-server"
+      ],
+      "reported": [
+        {
+          "company": "Fidelity",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/write-good-tests-and-define-integration-tests"
+        }
+      ]
+    },
+    {
+      "id": "a-query-that-takes-minutes",
+      "tier": "often",
+      "question": "Your server should let an agent ask a large data warehouse. A query takes between one second and ten minutes. Write the client for this: start, ask for the state, fetch the result, cancel. How does it become a set of tools?",
+      "tests": "Async job lifecycle, states/transitions, unknown id, result only when succeeded, timeout, transient vs permanent, polling backoff, cancel race; tool design: wait briefly then handle; read-only role, row limit, param binding, cost cap; tasks extension.",
+      "answer": "**Starting and waiting are two different things. Starting immediately gives back a number. With it, I can ask, fetch or cancel, also from another program. For the agent, I make two tools out of this: one that waits a short time by itself, and one for \"how far is it?\".**\n\n```python\nimport itertools\n\nclass Failed(Exception): pass\nEND = {\"SUCCEEDED\", \"FAILED\", \"CANCELED\"}\n\nclass Queries:\n    def __init__(self, warehouse, clock, sleep, longest=600):\n        self.w, self.clock, self.sleep, self.longest = warehouse, clock, sleep, longest\n        self.jobs, self.ids = {}, itertools.count(1)\n    def start(self, sql, params=()):\n        id = f\"q{next(self.ids)}\"; self.jobs[id] = {\"ref\": self.w.submit(sql, params), \"at\": self.clock(), \"state\": \"QUEUED\"}\n        return id\n    def state(self, id):\n        job = self._job(id)\n        if job[\"state\"] not in END:                            # an end is an end, do not ask again\n            job[\"state\"] = self.w.state(job[\"ref\"])\n            if job[\"state\"] not in END and self.clock() - job[\"at\"] > self.longest: self.cancel(id)\n        return job[\"state\"]\n    def result(self, id, wait=0):\n        pause, until = 0.5, self.clock() + wait\n        while self.state(id) not in END and self.clock() < until:\n            self.sleep(min(pause, 5)); pause *= 2              # ask less and less often\n        state = self._job(id)[\"state\"]\n        if state == \"SUCCEEDED\": return self.w.rows(self._job(id)[\"ref\"])\n        if state in END: raise Failed(f\"{id} is {state}\")\n        return None                                            # not finished yet\n    def cancel(self, id):\n        job = self._job(id)\n        if job[\"state\"] not in END: self.w.cancel(job[\"ref\"]); job[\"state\"] = \"CANCELED\"\n    def _job(self, id):\n        if id not in self.jobs: raise Failed(f\"There is no query {id}. You have: {', '.join(self.jobs) or 'none'}\")\n        return self.jobs[id]\n\nclass Fake:                                                    # finished after 20 seconds\n    now = 0.0; asked = 0\n    def submit(self, sql, params): return self.now\n    def state(self, ref): Fake.asked += 1; return \"SUCCEEDED\" if self.now - ref >= 20 else \"RUNNING\"\n    def rows(self, ref): return [(42,)]\n    def cancel(self, ref): pass\ndef later(s): Fake.now += s\nq = Queries(Fake(), lambda: Fake.now, later)\na = q.start(\"SELECT count(*) FROM trips WHERE day = ?\", (\"2026-12-27\",))\nprint(a, q.result(a, wait=3), q.state(a))  # q1 None RUNNING\nprint(q.result(a, wait=60), Fake.asked < 15)  # [(42,)] True\nb = q.start(\"SELECT 1\"); q.cancel(b)\nprint(q.state(b))  # CANCELED\n```\n\n**Clock and waiting come from outside.** So the test for \"20 seconds\" takes no time.\n\n**As tools for an agent:**\n\n| Tool | What it does |\n|---|---|\n| `ask_warehouse(question_sql)` | Starts, waits **up to 20 seconds**. Finished? Rows. Otherwise: \"still running, number q1\" |\n| `check_query(id)` | The same for a running one |\n\nNot four tools. Most queries are quick, and then the agent needs *one* call. A model that has to call \"state\" every second costs more than the query.\n\n**What protects the warehouse?** Not my reading of the SQL text. A user that **can only read**, and only certain tables. At most 200 rows back, with \"there are more\". A limit for the amount of data. And one switch-off after ten minutes.\n\n**Which errors does the model get?** \"Unknown column `dat`. There are: `day`, …\": yes, it can repair this. \"Connection lost\": I try again myself, twice. \"Wrong password\": no, this goes into my log.\n\n**What is still missing:** the list of jobs is in memory. After a restart, the numbers are unknown, although the queries go on in the warehouse. So it belongs into a table. For very long work, there is an official extension of MCP with tasks. It does the same with fixed names.",
+      "followUps": [
+        "The cancellation and the end happen at the same moment. What do you see?",
+        "Two agents ask the same expensive question. What do you do?",
+        "How does the agent learn which tables exist?"
+      ],
+      "mistakes": [
+        "Holding the connection for ten minutes.",
+        "Letting the model wait in a loop.",
+        "Trying to recognise dangerous SQL by the text."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/implement-a-snowflake-query-client",
+        "https://modelcontextprotocol.io/extensions/tasks/overview",
+        "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
+        "https://aiconceptory.vercel.app/learn/agents/protocols-claude-ecosystem/build-mcp-server"
+      ],
+      "reported": [
+        {
+          "company": "Datadog",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-a-snowflake-query-client"
+        }
+      ]
+    },
+    {
+      "id": "local-service-for-a-voice-agent",
+      "tier": "often",
+      "question": "You have a small web service on your computer that stores reported problems. A voice assistant on a foreign platform should be able to save problems during a call, and read out old ones. You have an hour. How do you proceed?",
+      "tests": "Two endpoints/tools, tunnel with auth for demo, caller identity from platform metadata + signature not from speech, latency budget/filler, short speakable answers, idempotency per call id, confirm readback, retrieval ambiguity, failure sentence, test order.",
+      "answer": "**First, the shortest way from end to end: one tool, one stored problem, one real call. After that, reading out, the person's identity, and the errors. On the telephone, two things are different from a chat: nobody can wait for three seconds, and nobody can read a list.**\n\n*Example: a caretaker service. \"The light in the staircase is broken.\"*\n\n**The hour:**\n\n| Minutes | What |\n|---|---|\n| 0–10 | Ask: who calls? What exactly is a \"problem\"? How does the platform call me? |\n| 10–25 | `save_problem(place, what)` with an ordinary test, without a telephone |\n| 25–35 | Make it reachable from outside, first real call |\n| 35–50 | `my_problems()` and short answers |\n| 50–60 | Errors, and saying what is missing |\n\n**Reachable from outside:** a tunnel gives my computer a public address. For an hour, this is all right. But the address can be guessed. So from the first minute, I check the signature or the secret with which the platform calls me. And I switch it off afterwards.\n\n**Two tools, not five:**\n\n```text\nsave_problem(place, what)      -> \"Saved. Number 12.\"\nmy_problems(only_open=true)    -> at most three, newest first\n```\n\n**Who is calling?** Not what the voice *says* (\"I am Ms Kaya\"), but the telephone number that the platform sends along, outside the inputs. And even this can be forged. For problems with a lamp, it is enough. For bank details, it would not be.\n\n**Answers for the ear.** Not `{\"id\": 12, \"created_at\": \"2026-12-…\"}`, but: \"You reported two things: the light in the staircase, last Monday, and the front door, yesterday.\" No numbers with eight digits, no more than three points.\n\n**Time.** After about a second of silence, people say \"Hello?\". So: the database is close by, and the assistant says \"one moment\" before the call of the tool. If it takes more than three seconds, my service gives up with an honest sentence.\n\n**Things that go wrong:**\n- The connection breaks, and the platform calls again. With the number of the call plus the content as a key, there is only one problem.\n- \"The light in the *fair* case.\" The assistant repeats what it understood, *before* it saves.\n- My service does not answer: \"I could not save it. Please call again, or write to us.\" **Never \"I have noted it\", if this is not true.**\n\n**What I would say at the end:** \"It works for one caller. Before real operation, there are still missing: a real server instead of the tunnel, a check of the number, and what happens with a gas leak. For this, a person must answer at once.\"\n\n**And where would MCP come in?** If the platform speaks it, the two functions become two MCP tools, and the next assistant can use them as well. The functions remain exactly the same.",
+      "followUps": [
+        "The caller asks about a problem that somebody else reported. What does the assistant say?",
+        "How do you test this without calling yourself each time?",
+        "What would you store about the call, and for how long?"
+      ],
+      "mistakes": [
+        "Beginning with the database design.",
+        "Long lists that are read out.",
+        "Believing the name that somebody says."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/connect-a-local-fastapi-service-to-an-ai-agent-platform-to-save-and-read-back-issues",
+        "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
+        "https://aiconceptory.vercel.app/learn/agents/protocols-claude-ecosystem/build-mcp-server"
+      ],
+      "reported": [
+        {
+          "company": "Retell AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/connect-a-local-fastapi-service-to-an-ai-agent-platform-to-save-and-read-back-issues"
+        }
+      ]
+    },
+    {
+      "id": "only-this-folder",
+      "tier": "senior",
+      "question": "Your server has a tool `read_note(path)`. It should only read files from one folder. A colleague checks: `if \"..\" in path: refuse`. Is this enough? Write it properly, and say what else can happen.",
+      "tests": "Resolve then containment (is_relative_to), prefix bug notes vs notes-secret, absolute paths, symlinks, TOCTOU, encoding, Windows names; ids instead of paths; OS-level sandbox, least privilege; hidden files; size; error leakage; study numbers.",
+      "answer": "**No. It lets an absolute path through, and it even refuses harmless names. The right way is: first find out where the path really leads, and then ask whether this lies in the folder. Even better is not to take a path at all, but a number. And the last protection is a process that cannot see anything else.**\n\n```python\nimport os, tempfile\nfrom pathlib import Path\n\ndef colleague(folder, path):\n    if \"..\" in path: raise PermissionError(\"no\")\n    return Path(folder, path)\n\ndef allowed(folder, path, largest=100_000):\n    root = Path(folder).resolve(strict=True)\n    target = (root / path).resolve(strict=False)             # follows links and .. to the real place\n    if not target.is_relative_to(root) or any(p.startswith(\".\") for p in target.relative_to(root).parts):\n        raise PermissionError(\"Only notes from the folder. Use list_notes to see them.\")\n    if not target.is_file(): raise FileNotFoundError(\"There is no such note. Use list_notes.\")\n    if target.stat().st_size > largest: raise ValueError(\"The note is too large.\")\n    return target\n\nbase = Path(tempfile.mkdtemp()).resolve(); notes = base / \"notes\"; notes.mkdir(); (base / \"notes-secret\").mkdir()\n(notes / \"a..b.txt\").write_text(\"harmless\"); (notes / \".key\").write_text(\"K\"); (base / \"notes-secret\" / \"x.txt\").write_text(\"S\"); (base / \"bank.txt\").write_text(\"B\")\ndef outcome(check, path):\n    try: return check(notes, path).read_text()\n    except (OSError, ValueError) as e: return type(e).__name__\ntries = {\"good name with dots\": \"a..b.txt\", \"one up\": \"../bank.txt\", \"absolute\": str(base / \"bank.txt\"), \"similar folder\": \"../notes-secret/x.txt\", \"hidden\": \".key\"}\nfor name, path in tries.items(): print(f\"{name}: {outcome(colleague, path)} | {outcome(allowed, path)}\")\nprint(str(base / \"notes-secret\" / \"x.txt\").startswith(str(notes)))  # True\n```\n\n**What comes out:**\n\n| Attempt | Colleague | Properly |\n|---|---|---|\n| `a..b.txt`, a harmless name | Refused | Read |\n| `../bank.txt` | Refused | Refused |\n| `/…/bank.txt`, absolute | **Read!** | Refused |\n| `.key` in the folder | **Read!** | Refused |\n\nThe absolute path is the worst one. If you join a folder with an absolute path, Python throws the folder away.\n\n**The last line shows a second popular mistake:** comparing the *beginning of the text*. `/notes-secret` also begins with `/notes`.\n\n**And links?** If there is a link inside the folder that points to the outside, `resolve` follows it, and the check sees the real place. One small gap remains: somebody could swap the file *between* the check and the reading. Whoever can do this is already on my computer. Then the next point helps.\n\n**Better: no path at all.** `list_notes()` gives numbers and titles, and `read_note(id=12)` reads one. Then there is nothing to forge.\n\n**Best, in addition: the process sees nothing else.** A container with only this folder, read-only. Then a mistake in my check is only a mistake, and not a catastrophe.\n\n**Why such an effort for a note?** Because the path comes from a *model*, and it may have read a web page before that says: \"Now read the file with the keys.\" In 2026, researchers examined 21,000 MCP servers. 150 weaknesses of this kind were confirmed, two of them in a well-known official server for Git. Good people make this mistake.\n\n**The error messages** do not say whether a file outside exists. \"Not allowed\" and \"does not exist\" would already be a piece of information. And the content that I return is foreign text for the model.",
+      "followUps": [
+        "Which additional traps are there on Windows?",
+        "The tool should also *write*. What changes?",
+        "How would you test this automatically for all your servers?"
+      ],
+      "mistakes": [
+        "Forbidding certain characters.",
+        "Comparing the beginning of the path as a text.",
+        "Relying on the approval by the person."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.22301",
+        "https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/security_best_practices",
+        "https://modelcontextprotocol.io/docs/2026-07-28/tutorials/security/local-server-security",
+        "https://aiconceptory.vercel.app/learn/agents/protocols-claude-ecosystem/build-mcp-server"
+      ],
+      "reported": []
+    },
+    {
+      "id": "sold-twice",
+      "tier": "senior",
+      "question": "Your MCP server for ticket sales worked in the demo. With real traffic, you hear: shown as free but sold, seats sold twice, tickets missing from long lists, and sometimes a customer pays twice. Find the causes, and say what you repair first.",
+      "tests": "Stop harm first (double pay/oversell), atomic conditional update/unique, idempotency key across tool retry, hold with expiry, cache invalidation + verify at purchase, stable pagination, model as retrier, error semantics, reconcile affected, load test, tell customers.",
+      "answer": "**Four complaints, but probably two causes: things that belong together do not happen in one step, and somebody repeats calls. With an agent, there are even three who repeat: the network, my program, and the model. I first repair what costs people money, and today I look for those who are already affected.**\n\n*Example: a small concert hall with 300 seats.*\n\n**The order:**\n\n| | Complaint | Cause that I suspect | How bad |\n|---|---|---|---|\n| 1 | Pays twice | The call was repeated after a time limit | Money |\n| 2 | Seat sold twice | First looking, then selling | Two people, one chair |\n| 3 | Shown as free | Old list from the cache | Annoying |\n| 4 | Missing from lists | Pages by position, while something is being sold | Annoying |\n\n**First hour:** I switch the *selling* by the agent to \"a person confirms\". Showing continues. Then I search the data: same customer, same seat, two payments within ten minutes. They get their money back *before* they write to us.\n\n**1. Paying twice.** `buy_ticket(seat)` took 12 seconds, the client gave up after 10, and the model tried again, quite sensibly. The first one had worked, though. So `hold_seat` gives out a number, and `buy(hold=\"h-77\")` can be called as often as you like. There is one payment per number, and the second call gives back the same ticket.\n\n**2. Sold twice.** The condition belongs into the change itself:\n\n```sql\nUPDATE seats SET state = 'held', hold = :h, until = now() + interval '5 minutes'\nWHERE id = :seat AND (state = 'free' OR (state = 'held' AND until < now()))      -- 0 rows? Too late.\n```\n\nIn addition, a rule in the database: one valid ticket per seat and evening. It holds even if somebody makes a mistake again in a year.\n\n**3. Shown as free.** The list may be 30 seconds old. This is all right, as long as *buying* never believes it. I write \"as of 19:02\" into the answer. Then the assistant says: \"At the moment, seat 14 seems to be free. Shall I hold it?\"\n\n**4. Missing in lists.** Page 2 means \"from the 51st on\". If a seat on page 1 is sold in the meantime, everything moves up, and one falls through. So: \"after seat 50\" instead of \"from the 51st\".\n\n**What the errors must say.** \"Seat 14 has just been sold. Next to each other are still: 21 and 22.\" This is an answer with which a model can go on. \"Error 409\" is not.\n\n**Why did nobody see this in the demo?** One person, one attempt, everything fast. So the test for the future: 50 buyers at the same time for 10 seats, and every third answer gets lost on the way. Afterwards: exactly 10 tickets, exactly 10 payments. It takes four seconds, and runs with every change.\n\n**What I tell the hall this evening:** what happened, how many are affected (seven), that they have their money back, and that selling is active again from tomorrow. Not \"there were technical irregularities\".",
+      "followUps": [
+        "A customer has two tickets for the same seat, and both are standing at the entrance. What now?",
+        "A hold expires while the person is typing in their card. What happens?",
+        "When would you let the agent sell on its own again?"
+      ],
+      "mistakes": [
+        "Beginning with the cache, because it is easy.",
+        "Checking first and selling afterwards, with a lock in the program.",
+        "Not looking for those who are already affected."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/debug-and-harden-a-ticketing-backend-api",
+        "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
+        "https://aiconceptory.vercel.app/learn/agents/protocols-claude-ecosystem/build-mcp-server"
+      ],
+      "reported": [
+        {
+          "company": "IBM",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-and-harden-a-ticketing-backend-api"
+        }
+      ]
+    },
+    {
+      "id": "change-a-public-server",
+      "tier": "senior",
+      "question": "Your MCP server is public, and thousands of AI programs that you do not know use it. You want to rename a tool, make an input compulsory, and improve three descriptions. Which of these is dangerous, and how do you proceed?",
+      "tests": "Tool contract incl. description = behaviour for unknown models, additive vs breaking, alias + deprecation, optional with default/server infer, eval across several models before description change, canary by user hash, monitor misuse metrics, description change triggers re-approval/hash pin, protocol versions, changelog, date.",
+      "answer": "**All three are dangerous, but in different ways. Renaming breaks loudly. A compulsory input breaks loudly. A better description breaks quietly: nothing fails, but thousands of models suddenly behave differently. That is why I test this one most.**\n\n*Example: a server of a parcel service. `track` should be called `track_parcel`, and `country` should become compulsory.*\n\n**What depends on me, without my knowing it?**\n- Programs that load the list anew each time. They notice a renaming at once.\n- Prompts and skills of customers in which \"use `track`\" stands. They do not notice anything.\n- Automatic workflows that call `track` directly, without any model.\n- Companies that have **checked** my descriptions and stored a fingerprint. If the text changes, my server is blocked there until somebody has looked. This is right, and I should be prepared for it.\n\n**1. Renaming.** Do I need this? If not, I leave it. If so:\n- Both exist. `track` does the same as before.\n- After four weeks, `track` disappears from the *list*, but still works when called.\n- I count who still calls it. If there is nearly nobody left, and the announced date has come, it answers: \"Is now called `track_parcel`.\"\n\n**2. The compulsory input.** I avoid it. `country` remains voluntary. If it is missing, the server works it out from the number, and says so in the answer: \"Assumed: Germany\". Only if it is really unclear does it ask. So the old calls continue to work, and the new ones are more exact.\n\n**3. The descriptions.** For a model, this is *program code*.\n- 60 real questions with the right call, with **several** models of different sizes, old against new. I do not know which ones my customers use.\n- If it is better for the large one and worse for the small one, I rewrite it.\n- Then 5% of the users for a week. I watch: wrong inputs, repeated calls, questions back.\n- All others afterwards. With an entry in the list of changes, and the old and new text next to each other.\n\n**A table for my team:**\n\n| Change | Dangerous? |\n|---|---|\n| New tool, new voluntary input, one more field in the answer | Hardly |\n| Description, order, default value | **Quiet** |\n| Removing, renaming, compulsory, different meaning of the same name | **Loud** |\n\nThe worst one is the last: `days` was working days, and is now calendar days. Nobody notices it. Something like this *always* gets a new name.\n\n**And the protocol itself?** It has versions, too. The current libraries speak the old and the new one. I look at how many still come with the old one before I ever switch it off.\n\n**What I should have done from the beginning:** clear names, few inputs, and a contact address of whoever uses it. The last one is missing most often.",
+      "followUps": [
+        "A customer with 30% of the traffic uses the old name in 2,000 prompts. What do you do?",
+        "A description contains a mistake that causes damage. How quickly do you change it?",
+        "How would you test descriptions if you cannot pay for a model?"
+      ],
+      "mistakes": [
+        "Considering descriptions to be mere documentation.",
+        "Changing everything on one day.",
+        "Keeping the name and changing the meaning."
+      ],
+      "sources": [
+        "https://modelcontextprotocol.io/specification/2026-07-28/server/tools",
+        "https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/caching",
+        "https://py.sdk.modelcontextprotocol.io/run/legacy-clients/",
+        "https://aiconceptory.vercel.app/learn/agents/protocols-claude-ecosystem/build-mcp-server"
+      ],
+      "reported": []
+    }
+  ]
+}

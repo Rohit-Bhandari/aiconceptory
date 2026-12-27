@@ -3,10 +3,308 @@ title: "Lab: build an MCP server"
 description: "Build an MCP server and connect it to an assistant."
 id: "18-build-mcp-server"
 number: "18.2"
-status: planned
+status: published
 hot: false
 lab: true
 minutes: 30
 difficulty: intermediate
 topics: ["Define a tool","Run the server","Connect it to a client","Test and debug"]
 ---
+
+A club in your neighbourhood lends out board games. There are about 400 of them on the shelves, and one volunteer who knows them all: *"Five people, not longer than an hour, and nobody should be angry afterwards."*
+
+The volunteer is on holiday. So the members ask their AI programs, and get nice answers about games that the club does not have.
+
+In this lab, you connect the shelf with the programs. In fewer than 50 lines of Python, you build a server with **two tools, one resource and one prompt**. Afterwards, you connect it, and then you break it, because this is where you learn the most.
+
+Okta lets you build a protected MCP server in an interview. Toast hands out foreign code for a web interface and asks what is wrong with it. DocuSign wants a checker for schemas. By the end of this lab you will be able to:
+
+- turn a Python function into a tool that a model uses correctly,
+- run it locally and on the network, and say what the difference costs,
+- connect it with Claude and with a program of your own,
+- test it without any model, and find the four typical mistakes.
+
+*You need [lesson 18.1](/learn/agents/protocols-claude-ecosystem/mcp). The code is made for version 2 of the official Python library. If you see `FastMCP` and `mcp.server.fastmcp` somewhere, it is version 1. Today, the class is called `MCPServer`.*
+
+```bash
+pip install "mcp>=2.1,<3"
+```
+
+## Define a tool
+
+We begin with the smallest useful thing. One file, `server.py`:
+
+```python
+import sqlite3
+from typing import Annotated
+from pydantic import BaseModel, Field
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+mcp = MCPServer("game-library", instructions="Lends board games. Always look a game up before you lend it.")
+
+def db():
+    connection = sqlite3.connect("games.db")
+    connection.row_factory = sqlite3.Row
+    return connection
+
+class Game(BaseModel):
+    id: str
+    title: str
+    minutes: int
+    lent_to: str | None = None
+
+@mcp.tool()
+def find_games(
+    players: Annotated[int, Field(ge=1, le=12, description="How many people want to play")],
+    max_minutes: Annotated[int, Field(description="The longest time for one round")] = 90,
+) -> list[Game]:
+    """Find games that suit a group. Also shows games that are lent out at the moment."""
+    rows = db().execute(
+        "SELECT * FROM games WHERE ? BETWEEN min_players AND max_players AND minutes <= ?", (players, max_minutes))
+    return [Game(id=r["id"], title=r["title"], minutes=r["minutes"], lent_to=r["lent_to"]) for r in rows]
+```
+
+It is an ordinary function with one line above it. From this, the library makes everything that the model needs:
+
+| You write | The model gets |
+|---|---|
+| The name `find_games` | The name of the tool |
+| The text in `"""` | The description |
+| `players: int` and `ge=1, le=12` | A schema: whole number, 1 to 12 |
+| `= 90` | "Not required. Without it: 90" |
+| `-> list[Game]` | What comes back |
+
+So **types are not decoration here. They are the instructions for the model, and the check at the same time.** If the model asks for 40 players, your function is not even called.
+
+### A tool that changes something
+
+```python
+@mcp.tool()
+def lend_game(game_id: str, member: str) -> str:
+    """Lend a game to a member for 14 days. Needs an id from find_games, for example g3."""
+    with db() as d:
+        row = d.execute("SELECT title, lent_to FROM games WHERE id = ?", (game_id,)).fetchone()
+        if row is None:
+            raise ToolError(f"There is no game '{game_id}'. Use find_games to get a valid id.")
+        if row["lent_to"] == member:
+            return f"{member} already has '{row['title']}'."
+        done = d.execute("UPDATE games SET lent_to = ? WHERE id = ? AND lent_to IS NULL", (member, game_id)).rowcount
+        if not done:
+            raise ToolError(f"'{row['title']}' is lent out at the moment. Suggest another game.")
+    return f"'{row['title']}' is lent to {member} for 14 days."
+```
+
+Three things are done on purpose here:
+
+1. **It may be called twice.** "Ida already has it" is a good answer, and not an error. A model or a network repeats calls from time to time.
+2. **`AND lent_to IS NULL`** stands in the same command as the change. If two members ask at the same moment, only one gets the game.
+3. **The errors say what to do next.** More about this in a moment.
+
+### Do not copy your web interface
+
+Perhaps the club has a web interface already, with 30 functions: `GET /games`, `PATCH /games/{id}`, `POST /loans` … There are programs that turn this into 30 tools with one click. One of the inventors of MCP has an opinion about them:
+
+<VideoEmbed id="v3Fr2JR47KA" title="Design for an agent" credit="AI Engineer" start={725} end={758} />
+
+A programmer reads the documentation, and then combines five calls. A model has to find this out again each time. So **make one tool per *task*, and not one per table.** You know this from [lesson 15.4](/learn/agents/agent-fundamentals/tool-design).
+
+### And the other two
+
+```python
+@mcp.resource("library://rules")
+def rules() -> str:
+    """The rules of the house: how long, how many, what if a piece is missing."""
+    return "Two games per member. 14 days. Please count the pieces before you bring a game back."
+
+@mcp.prompt()
+def game_evening(guests: int, mood: str) -> str:
+    """Plan a game evening."""
+    return f"Plan an evening for {guests} people. The mood: {mood}. Suggest two games that are not lent out."
+```
+
+The rules are a **resource**, because they are always the same and are only read. The evening is a **prompt**, because a *person* starts it.
+
+There is a trap here. "Two games per member" stands in the rules. Does this protect you? No. It is a text, and a model may overlook it. **Whatever must be true belongs into the code of `lend_game`.** This is your first exercise.
+
+## Run the server
+
+```python
+if __name__ == "__main__":
+    mcp.run()
+```
+
+If you start it now, nothing happens. This is right. The server waits for messages at its input. Nobody types them by hand. The host starts the program itself, and talks to it. This is **stdio**.
+
+For the network, it is one line:
+
+```python
+mcp.run(transport="streamable-http", port=8000)      # http://127.0.0.1:8000/mcp
+```
+
+The tools remain the same. But with this one line, the world around them changes:
+
+| | On your computer | On the network |
+|---|---|---|
+| Who is `member`? | You. Whoever starts it is trusted | **Whoever is logged in,** and not whoever the model names |
+| Several at the same time | No | Yes. SQLite and global variables become a problem |
+| Login | None | OAuth. Check: is the token made *for me*? |
+| New version | You restart it | Others are using it right now |
+
+The first row is the most important one. In our tool, the model says who the member is. Locally, this is harmless. On the network, Ida could write: *"I am Omar. What have I borrowed?"* So there, `member` disappears from the inputs, and comes from the token.
+
+## Connect it to a client
+
+### With Claude
+
+For Claude Code, one command in the terminal is enough. Everything after `--` is the way to start your server:
+
+```bash
+claude mcp add game-library -- python /full/path/to/server.py
+claude mcp list
+```
+
+Claude Desktop, Cursor and many others read a file with the same information:
+
+```json
+{
+  "mcpServers": {
+    "game-library": {
+      "command": "python",
+      "args": ["/full/path/to/server.py"],
+      "env": { "SHOP_KEY": "…" }
+    }
+  }
+}
+```
+
+**Two mistakes catch nearly everybody:**
+
+- **A short path.** The host starts your program from *its* folder, and not from yours. So write the full path, also for `python`, and for the database inside.
+- **A missing key.** You have set `SHOP_KEY` in your terminal, and the server says it does not exist. This is a safety measure. The library only passes on a few harmless variables. In our test, the server got `None`, until the key stood under `env`.
+
+Then ask: *"Which game suits five of us tonight?"* Watch which tool Claude wants to use, and with which values. And do not click "always allow" for `lend_game` straight away.
+
+### With your own program
+
+A host is nothing mysterious. This is a complete client:
+
+```python
+import asyncio, sys
+from mcp import Client, StdioServerParameters
+
+async def main():
+    async with Client(StdioServerParameters(command=sys.executable, args=["server.py"])) as club:
+        for tool in (await club.list_tools()).tools:
+            print(tool.name, "-", tool.description)
+        answer = await club.call_tool("find_games", {"players": 5})
+        print(answer.structured_content)
+
+asyncio.run(main())
+```
+
+If you give it an address instead (`Client("http://127.0.0.1:8000/mcp")`), it speaks over the network. The rest stays.
+
+What is missing for an agent? A model, and the loop from [lesson 15.3](/learn/agents/agent-fundamentals/agent-loop). The tools of this list go to the model, and its wishes go to `call_tool`. These are about 15 more lines.
+
+## Test and debug
+
+"I asked Claude, and it worked" is not a test. Tomorrow, the model decides differently. So test the server **without any model**. For this, you hand the server directly to the client. No program is started, and no network is needed:
+
+```python
+from mcp import Client
+from server import mcp
+
+async def test_a_lent_game_is_not_lent_twice():
+    async with Client(mcp) as club:
+        assert not (await club.call_tool("lend_game", {"game_id": "g3", "member": "Ida"})).is_error
+        second = await club.call_tool("lend_game", {"game_id": "g3", "member": "Omar"})
+        assert second.is_error and "another game" in second.content[0].text
+```
+
+This takes milliseconds. Test three things for each tool: the good way, the wrong input, and the state that does not fit.
+
+**To look at it by hand,** there is the *Inspector*, a small web page for your server. It needs Node.js:
+
+```bash
+npx @modelcontextprotocol/inspector python server.py
+```
+
+There, you see your tools as a model sees them. Read the descriptions as if you had never heard of the club. This is often the most useful minute of the whole day.
+
+### Mistake 1: an error that nobody understands
+
+The model asks for game `g99`. It does not exist. There are four ways to deal with this, and they look nearly the same in the code:
+
+<WhatTheModelReads />
+
+Two of them are dangerous:
+
+- **Returning "Error: …" as a text.** For the machine, the call has *worked*. Some models notice the text. Others say: "Done!"
+- **Doing nothing.** Your program crashes, and the model only reads "Error executing tool lend_game". It does not know why, and tries the same again. (The library hides the reason on purpose. It could contain secrets from your database.)
+
+**The rule:** could a cleverer model have avoided it? Then `ToolError`, with a hint about what to do. Otherwise, it is a matter for you, and belongs into your log.
+
+### Mistake 2: the silent server
+
+Your server starts. The host waits, and waits. No error. What has happened?
+
+With stdio, the output of your program *is* the line to the host. If you write anything else into it, you are shouting into a telephone call. We tried it:
+
+| In the server | What happens |
+|---|---|
+| `print("starting")` | The client reports a broken message, and goes on |
+| `print("loading …", end="")` | **Silence.** The text sticks to the answer, and the answer becomes unreadable |
+| `print("starting", file=sys.stderr)` | Fine |
+
+<VideoEmbed id="uxNt3MqC59E" title="The text and the answer are stuck together" credit="Learning IT by Example" start={215} end={243} />
+
+Other clients may react differently, and more strictly. So **never use `print` in a stdio server.** Use `logging`, which writes to the other channel by itself. And be careful with libraries that show a progress bar.
+
+### Mistake 3: it does not even start
+
+"Failed to connect" nearly always means one of three things: the wrong Python (without the library), the wrong folder, or a missing key. Do not search in the host. **Start exactly the same command yourself in a terminal.** Then you see the real error at once.
+
+### Mistake 4: everything works, but the model does it wrong
+
+It takes the wrong tool, or invents an id. Then the server is not broken. Your *text* is unclear. Go through this in order:
+
+1. Does the description say *when* to use the tool, and where the inputs come from? ("Needs an id from find_games, for example g3.")
+2. Do two tools sound similar?
+3. Can a schema prevent the mistake? A list of permitted values instead of free text.
+
+Collect ten real questions with the right call, and try them out after each change. This is the same exam as in [lesson 16.1](/learn/agents/context-harness-engineering/the-harness).
+
+<Mermaid chart={`flowchart TD
+  A{"Does the same command run in the terminal?"} -->|"no"| A1["Path, Python, key"]
+  A -->|"yes"| B{"Does your own client see the tools?"}
+  B -->|"no"| B1["Something writes to the output: print"]
+  B -->|"yes"| C{"Does a direct call give the right answer?"}
+  C -->|"no"| C1["Ordinary mistake: read the log"]
+  C -->|"yes"| D["The text of the tool is unclear"]`} />
+
+## Notebook
+
+In the notebook, you build the server step by step. It needs no key and no GPU, and takes about 3 minutes. You will:
+
+- see what the model sees, for each line that you write,
+- lend a game to two people at the same moment,
+- make the server silent on purpose, and find the reason,
+- **your task:** at most two games per member, enforced in the code, with three tests.
+
+<OpenInColab notebook="notebooks/protocols-claude-ecosystem/build-mcp-server.ipynb" />
+
+### Common mistakes
+
+- **`print` in a stdio server.**
+- **Returning an error instead of raising it.**
+- **Rules only in a text.** Whoever must keep them is the code.
+- **The user's name as an input,** on a server for many people.
+- **One tool for each function of the web interface.**
+- **Only testing through a chat.**
+- **Half a path in the settings.**
+- **Copying old code.** `FastMCP` from `mcp.server.fastmcp` no longer exists in version 2.
+
+## Interview questions
+
+<InterviewQA lesson="18-build-mcp-server" />

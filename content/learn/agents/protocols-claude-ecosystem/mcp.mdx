@@ -3,10 +3,257 @@ title: "Model Context Protocol (MCP)"
 description: "Explain MCP hosts, clients, servers and what they expose."
 id: "18-mcp"
 number: "18.1"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 15
+minutes: 26
 difficulty: intermediate
 topics: ["Hosts, clients and servers","Tools, resources and prompts","Transports and auth","Why MCP exists"]
 ---
+
+A veterinary practice has four systems: the calendar, the patient files, the laboratory and the shop for medicine. And in the last year, three AI programs have come along: a chat on the website, an assistant on the telephone, and a helper for the vets at the desk.
+
+Each program should be able to use each system. So somebody writes a connection. And another one. After twelve of them, the laboratory changes its interface, and three programs stop working on the same morning.
+
+The *Model Context Protocol* is the answer to this morning. Each system gets **one** server that speaks MCP. Each program can speak MCP. Then everything fits together, like a charger with the same plug.
+
+It is by far the most widespread standard in this field. The Python library alone is downloaded about 413 million times a month. So nearly every interview for agents touches it. One of the best-known lists of questions asks how it differs from ordinary function calling. LinkedIn lets you explain how a login works without giving away the password. Okta even has you build a protected MCP server. By the end of this lesson you will be able to:
+
+- say who talks to whom, and what each side sees,
+- decide between a tool, a resource and a prompt,
+- explain what changed in 2026, and why,
+- judge when MCP is worth it, and what can go wrong.
+
+*You should know how a tool call works ([lesson 11.3](/learn/llms/prompting-context/structured-outputs-tools)) and what makes a tool good ([lesson 15.4](/learn/agents/agent-fundamentals/tool-design)).*
+
+**Careful with old instructions.** MCP got a new version on **28 July 2026**, and it is very different inside. Most articles and videos still describe the old one. You recognise them by the words `initialize`, *session* and *SSE*. This lesson describes the new one, and shows you the difference.
+
+## Hosts, clients and servers
+
+Three words, and people mix them up all the time:
+
+| | What it is | At the vet's |
+|---|---|---|
+| **Host** | The program that people use. The model lives here | The helper at the desk |
+| **Client** | A small part *inside* the host. One for each server | Four of them, one per system |
+| **Server** | A program that offers something | "Calendar", "Laboratory", … |
+
+<Mermaid chart={`flowchart TD
+  P(["Person"]) --> H["Host: helper at the desk"]
+  M["Model"] <--> H
+  H --> C1["Client 1"]
+  H --> C2["Client 2"]
+  C1 <--> S1["Server: calendar"]
+  C2 <--> S2["Server: laboratory"]`} />
+
+**The most important line in this picture is one that is missing.** There is none between the model and a server. The model never talks to a server. It only writes: "I would like to use `next_visit` with `Bruno`." The *host* decides whether this happens.
+
+So this is the way of a question:
+
+1. The host asks each server: *what do you have?* It gets a list of tools.
+2. The person asks: "When is Bruno's next visit?"
+3. The host gives the question *and* the list to the model.
+4. The model wants `next_visit(pet="Bruno")`.
+5. The host checks: is this allowed? Does somebody have to agree?
+6. The client sends the call to the server, and gets "Tuesday, 10:00".
+7. The host gives this to the model, and the model answers.
+
+Steps 3, 4 and 7 are ordinary function calling. You know them already. **MCP is only steps 1 and 6.** It standardises the way between the host and the server, and nothing else.
+
+### What does the server see?
+
+Only what is in the call: `next_visit`, `Bruno`. Not the conversation, and not the other servers. This is intended. The laboratory has no business knowing what the owner wrote about their divorce.
+
+But remember the other direction: everything that a server answers goes to the model. We will come back to this.
+
+### What does such a message look like?
+
+It is JSON. You will hardly ever write it by hand, but you should have seen it once:
+
+```json
+{
+  "jsonrpc": "2.0", "id": 7,
+  "method": "tools/call",
+  "params": {
+    "name": "next_visit",
+    "arguments": { "pet": "Bruno" },
+    "_meta": {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientCapabilities": {}
+    }
+  }
+}
+```
+
+There are only a few methods: `server/discover` (who are you?), `tools/list` and `tools/call`, and the same for the two others that come now.
+
+## Tools, resources and prompts
+
+A server can offer three kinds of things. The difference is not what they *are*, but **who decides when they are used**:
+
+| | Who decides | At the vet's |
+|---|---|---|
+| **Tool** | The **model** | Look up a visit, order a medicine |
+| **Resource** | The **program** (host) | The list of doses, the opening hours |
+| **Prompt** | The **person** | "Write a letter about the vaccination" |
+
+Watch how the three work together in one single request:
+
+<VideoEmbed id="5h4N2Is_uGo" title="One request, three deciders" credit="FlashGenius" start={132} end={163} />
+
+- A **tool** has a name, a description, and a schema for its inputs. The model reads all three.
+- A **resource** has an address, for example `vet://doses/dogs`. It is only read, and never changes anything. The host puts it into the context, or lets people choose it from a list.
+- A **prompt** is a prepared text with gaps. In many programs, it appears as a command with a slash: `/vaccination-letter`.
+
+**A simple test:** ask "who should be in control?" If the answer is "the model, when it needs it", it is a tool. A list of doses that *must always* be there should not be a tool, because then the model may forget to look.
+
+In practice, most servers only have tools, because every host can use them. Support for resources and prompts differs. So check what your host can do before you rely on it.
+
+### When the server has a question
+
+Sometimes a server needs something from the *person*. "Bruno is booked for two visits. Which one shall I cancel?" For this, there is **elicitation**. The server does not answer with a result, but with `input_required` and a small form. The host shows it to the person, and then sends *the same call again*, now with the answer.
+
+This is worth remembering, because a model may never fill in such an answer. Otherwise, the machine confirms its own question.
+
+## Transports and auth
+
+### Two ways
+
+| | **stdio** | **Streamable HTTP** |
+|---|---|---|
+| Where is the server? | On your computer. The host starts it | Somewhere on the network |
+| How do they talk? | Through input and output of the program | Through ordinary web requests |
+| Who uses it? | One person | Many |
+| Login | Not needed. Keys come from the settings | Yes, usually OAuth |
+| Good for | Files, own scripts | A service for a team or for customers |
+
+The messages are the same in both. An older third way called *HTTP+SSE* is on its way out.
+
+### What changed in 2026
+
+In the old version, everything began with a greeting. After that, the server *remembered* the client. This sounds harmless, but listen to what it means for a large service:
+
+<VideoEmbed id="KL9vVHgo-nA" title="Every request had to find its way back" credit="Tokens of Knowledge" start={37} end={71} />
+
+Large services run several copies of a server, and a distributor in front of them. We built this: two real copies, one distributor. Try it out, and restart a copy in between:
+
+<WhichCopy />
+
+What you should notice:
+
+1. **Old, without help:** every second request goes to a copy that does not know the client. The answer is *404, session not found*.
+2. **Old, "always to the same copy":** works. But if this copy is restarted, its memory is gone. And with every delivery of a new version, copies are restarted.
+3. **New:** every request brings along everything that is needed. Any copy can answer. This is called **stateless**.
+
+"Stateless" does not mean that nothing may be remembered. If the vet wants to collect several medicines, the server makes an order, and gives back a number: `order-88`. The next call says: "add this to `order-88`". So the memory has a *name*, and lies in the database. The model can see it, and pass it on.
+
+The new version has some more changes. You will meet them if you read older code:
+
+| Old | New |
+|---|---|
+| `initialize`, then a session | No greeting. If you like: `server/discover` |
+| The server asks in the middle of a call | It answers "I need something", and the call is repeated |
+| *Sampling* (the server uses the model of the host), *roots*, *logging* | Still work, but are being phased out |
+| Tool lists had no expiry date | `ttlMs` says how long a list may be kept |
+
+Servers made with the current library understand **both** versions. So you do not have to throw anything away.
+
+### Who are you?
+
+A server on the network must know who is asking. Otherwise anybody could read patient files. This is not a theoretical danger. In 2026, researchers found nearly 8,000 live MCP servers on the internet. **41% of them showed their tools to everybody, without any login.**
+
+MCP uses **OAuth** for this. You know it from "Log in with …":
+
+1. The client calls the server without a login. The answer is `401`, and says where the login is.
+2. The host opens a browser. The person logs in *there*. The host never sees the password.
+3. The person agrees: "This helper may read the calendar."
+4. The host gets a **token**: a key card for this server, for these rights, for a short time.
+5. It sends the token along with every call.
+
+Think of the key card in a hotel. It opens room 214 until Sunday, and not the safe. If you lose it, the hotel blocks this one card, and not your whole identity.
+
+**The rule that is broken most often:** a server must check that the card was made *for it*. And it must never pass it on to the next system. If the calendar server hands your card to the laboratory, the laboratory no longer knows who is really asking. For this, it gets a card of its own.
+
+### A server is a stranger
+
+With a server, you let somebody into your house. Two things are often forgotten.
+
+**A local server is an ordinary program.** It can read everything that *you* can read: your files, your keys, your browser data. The word "protocol" does not protect you from it. So only install servers whose origin you know, pin the version, and give away only the keys that they need.
+
+**The description of a tool is text that the model reads.** So it can contain an instruction:
+
+<VideoEmbed id="8MUW3PqaOa8" title="The word banana" credit="The Vibe Engineer" start={57} end={103} />
+
+This is called **tool poisoning**. A study tried it with 12 frameworks and 18 models. In 23% of the attempts, the attack worked. The models differed enormously: from 0.4% to nearly 50%. The frameworks hardly differed at all, because none of them protected against it.
+
+What helps:
+
+- Few servers, and known ones.
+- Whoever changes the description later must be checked again. The approval of yesterday was for yesterday's text.
+- **A stranger and a secret should not be in the same conversation.** A server that reads web pages next to one that reads patient files is a bad idea.
+- The last word is with *code* and with people, and never with the model. You know this from [lesson 16.4](/learn/agents/context-harness-engineering/permissions-sandboxing).
+
+## Why MCP exists
+
+Back to the practice. Three programs and four systems:
+
+| | Connections to write | A system changes |
+|---|---|---|
+| Without a standard | 3 × 4 = **12** | Three programs are repaired |
+| With MCP | 3 + 4 = **7** | One server is repaired |
+
+With two more programs, it is 20 against 9. This is the whole idea, and it is not new. Editors for programmers had the same problem with languages, and solved it in the same way.
+
+"But all these systems have an interface already. Why something new?" Here is the reason:
+
+<VideoEmbed id="cGuyrANVi4A" title="Who is it made for?" credit="Google Cloud Tech" start={93} end={126} />
+
+An ordinary interface is made for a programmer who reads the instructions *beforehand*. An MCP server explains itself *while it is running*, to somebody who has never seen it. Behind it, it often calls the same old interface.
+
+### Do you need it?
+
+In February 2026, an article went round the world: *"MCP is dead. Long live the command line."* The argument was a good one. A model can use a terminal. It knows `git` and `gh` from its training. Why a server?
+
+And there was a second one: the lists of tools cost space. The server for GitHub needed about 18,000 tokens before anybody had asked anything.
+
+The second argument is mostly out of date. Many hosts only load the descriptions when they are needed ([lesson 16.2](/learn/agents/context-harness-engineering/context-budgets)). In July, somebody repeated a comparison between the server and the command line version of the same tool: 48,000 to 50,000 tokens against 45,000 to 48,000. This was a small test, but the big difference was gone.
+
+The first one still holds. So decide like this:
+
+| Your situation | Take |
+|---|---|
+| One program, one system, both are yours | **A normal function.** No protocol |
+| A coding agent on your computer, and a good tool for the terminal exists | **The command line** |
+| Several programs should use the same thing | **MCP** |
+| Customers should connect it to *their* AI program | **MCP** |
+| Everybody should only see what they may see, with a login | **MCP** over HTTP |
+| You want to explain *how* something is done | A **skill** (comes in [18.3](/learn/agents/protocols-claude-ecosystem/agent-skills)) |
+
+These are not enemies. A good agent uses several of them at the same time.
+
+**What MCP does *not* do** is worth just as much in an interview: it does not make an agent more intelligent. It does not decide what is allowed. It does not check whether a server is honest. And a bad tool remains a bad tool, also with a standard plug.
+
+## Notebook
+
+In the notebook, you look at the real messages. It needs no key and no GPU, and takes about 2 minutes. You will:
+
+- ask a server who it is and what it can do, with nothing but web requests,
+- let a server ask a question back, and answer it,
+- start two copies, and see why the old version failed,
+- write the check of a key card yourself, and try to get in with a wrong one.
+
+<OpenInColab notebook="notebooks/protocols-claude-ecosystem/mcp.ipynb" />
+
+### Common mistakes
+
+- **"The model calls the server."** The host does. This is exactly where you can say no.
+- **"MCP replaces function calling."** It needs it.
+- **Learning from old instructions.** If you see `initialize`, look at the date.
+- **Making everything a tool.** What must always be there is a resource, or belongs into the prompt.
+- **Passing the user's token on** to the next system.
+- **Trusting a description,** because it comes from a "server".
+- **A protocol for one function in one program.**
+
+## Interview questions
+
+<InterviewQA lesson="18-mcp" />
