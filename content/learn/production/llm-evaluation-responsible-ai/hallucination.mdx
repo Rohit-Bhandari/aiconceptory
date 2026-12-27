@@ -3,10 +3,226 @@ title: "Hallucination"
 description: "Detect and reduce hallucination in LLM output."
 id: "20-hallucination"
 number: "20.3"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 13
+minutes: 24
 difficulty: intermediate
 topics: ["Why models hallucinate","Detection methods","Mitigation by design","Measuring hallucination rates"]
 ---
+
+A blood donation service has a chat. Somebody asks: *"I got a tattoo three weeks ago. Can I donate on Friday?"*
+
+*"Yes!"* writes the assistant. *"After a new tattoo, you have to wait two weeks. We look forward to seeing you on Friday."*
+
+The real waiting time in this country is **four months**. Two weeks is written nowhere. Not on the website, not in the rules, not in any old version. The assistant made it up, in a friendly tone and a perfect sentence.
+
+The strange part: the same assistant explains without a mistake how blood groups work. It knows hundreds of facts about blood. **And when it knows something, it sounds exactly the same as when it does not.**
+
+This is called a **hallucination**: the model says something false or unproved, and it sounds as if it knew. In this lesson, you will learn where this comes from, and why larger models have not simply solved it.
+
+It is one of the most frequently asked topics of all. OpenAI wants a definition that you can build on. Zillow asks for the reasons, Google for a plan for a product that is already live. And Abridge asks: a medical note contains a medicine that nobody mentioned. What now? By the end of this lesson you will be able to:
+
+- explain why models guess instead of saying "I don't know",
+- choose a method that notices invented things, and name its blind spot,
+- build a product in which a guess does as little harm as possible,
+- measure how often it happens, without fooling yourself.
+
+*For answers from your own documents, [grounding and citations](/learn/rag/enterprise-rag/grounding-citations) has the details. Invented tool calls are in [failure modes](/learn/agents/agent-reliability/failure-modes). Here, it is about the model itself. The donation service is invented. Numbers from studies and companies are real, as of December 2026.*
+
+## Why models hallucinate
+
+First a clean definition, as the word is used for everything. "Made up" always means: *compared with something.* So say what you compare with:
+
+| Compared with | Example |
+|---|---|
+| **The world** | "Two weeks after a tattoo" |
+| **The source** that it was given | The leaflet says 4 months, the summary says 4 weeks |
+
+A wrong *calculation* from right facts is a different problem. So is an *old* fact that was once right. If you mix everything up, you will repair the wrong thing.
+
+### Reason 1: some facts cannot be learnt from patterns
+
+A model learns by predicting the next word, billions of times. How to spell "donation" is seen a million times. It always follows the same pattern. So it hardly ever makes a mistake there.
+
+Now think of the birthday of an unknown nurse. It stands *once* on the internet. There is no pattern from which you could work it out. Nevertheless, the model has learnt what a birthday *looks* like. So it produces a beautiful, wrong date.
+
+There is even a rule of thumb for this from a paper by OpenAI. If 20% of the birthdays in the training data occur exactly **once**, you must expect that the model, before any further training, gets at least 20% of the birthdays wrong. Not because it is stupid. But because it has no way of telling this one time from noise.
+
+Rare and exact things are therefore dangerous: names, numbers, dates, sources, rules of a single town.
+
+<VideoEmbed id="005JLRt3gXI" title="Why the model would rather guess" credit="Claude" start={94} end={145} />
+
+### Reason 2: we have trained it to guess
+
+But why does it not simply say "I don't know"? Remember your last exam. One question was left, and you had no idea. Did you leave it empty?
+
+<VideoEmbed id="LrZLBzCFOsY" title="Always in exam mode" credit="Simons Institute" start={216} end={262} />
+
+Most tests for language models count only the right answers. An empty line gives zero points, a wrong one as well. So whoever guesses can only win. A model that is trained and selected with such tests learns to guess.
+
+Two models from OpenAI show how much this hides:
+
+| Same test, two models | o4-mini | gpt-5-thinking-mini |
+|---|---|---|
+| Right | **24%** | 22% |
+| **Wrong** | **75%** | 26% |
+| "I don't know" | 1% | 52% |
+
+On a ranking list that only counts right answers, the left one *wins*. Which one would you let answer questions about blood donation?
+
+Now you are the examiner. Set the price of a wrong answer, and watch what a clever model does:
+
+<GuessOrPass />
+
+The knowledge never changes. Only the marks do. If a wrong answer costs nothing, 32 of the answers are wrong. If it costs 3 points, only 6 are.
+
+**Then tick the box.** The model now overestimates itself. The same rule, "only answer if you are 75% sure", suddenly lets through twice as many mistakes. A limit is only worth as much as the model's feeling for its own knowledge. This is called **calibration**: if it says "80% sure", is it right in 80 of 100 such cases?
+
+### Reason 3: it cannot take anything back
+
+The model writes one word after the other. Once it has written "After a new tattoo, you have to wait", a number *has to* follow. It will not stop in the middle and say: "Oh, I don't actually know this." The sentence has already promised a number.
+
+And reason 2 becomes worse with practice in helpfulness. In a study with five model families, the versions that had been trained to be good assistants gave 10 to 35 times more answers that were *wrong and very sure* than the raw versions before.
+
+**Can it be solved with larger models?** They know more, so they make fewer mistakes overall. But among the mistakes that remain, a growing part is made with full confidence. So hallucinations become rarer, *and harder to notice*.
+
+## Detection methods
+
+You have an answer. Is it invented? There are five ways, from strong to weak:
+
+| Way | Idea | Weak point |
+|---|---|---|
+| **Look it up** | Compare with a source | You need a source |
+| **Ask a second model** | One from another company | Has often read the same wrong things |
+| **Ask several times** | Invented things differ each time | Costs 5 to 10 times as much |
+| **Token probabilities** | Was it unsure about the words? | Not every provider shows them |
+| **Listen to the tone** | "I think", "probably" | Hardly works at all |
+
+Let us look at the interesting ones.
+
+### Ask several times
+
+You ask the same question five times, with a little randomness:
+
+| "Waiting time after a tattoo?" | "Which blood group can give to everybody?" |
+|---|---|
+| 2 weeks | O negative |
+| 6 months | O negative |
+| 4 weeks | Group 0, Rh negative |
+| 3 months | O negative |
+| 2 weeks | O− |
+
+On the left, it is rolling dice. On the right, it always says the same, only in different words. This is the idea behind **semantic entropy**: you do not count different *sentences*, but different *meanings*. Many meanings: do not trust it.
+
+Note the third line on the right. "Group 0, Rh negative" is the same as "O negative". So you need a small model that says which answers mean the same.
+
+### The blind spot
+
+What if it always gives *the same wrong* answer? Perhaps because a mistake is repeated on thousands of websites. Then all five answers agree. The model is sure. Both methods say: "Looks good."
+
+Researchers have sorted this into four boxes, and checked which method finds what:
+
+| | Unsure about the words | Sure about the words |
+|---|---|---|
+| **Different answers** | Both methods notice it | Asking again notices it |
+| **Always the same** | Probabilities notice it | **Nobody notices it** |
+
+For the box at the bottom right, you need something from *outside*: a source, or a judge that has learnt differently. **No model can find a mistake in itself that it firmly believes.**
+
+### Do not rely on the tone
+
+"But it says when it is unsure!" Sometimes. Five open models were asked 142 questions in different forms. Of the *wrong* answers, **75% did not contain any sign of doubt**. No "perhaps", no "as far as I know". So a careful tone is nice, but its absence means nothing.
+
+The same goes for "Are you sure?" A model asked in this way often changes its answer, whether it was right or wrong.
+
+## Mitigation by design
+
+You cannot train the model yourself. But you decide *what it is asked*, *what it gets* and *what happens with the answer*. Here is what the donation service did, in the order of effect.
+
+**1. Do not ask the model for facts.** The waiting times are in a table with 60 lines. The model now only recognises: *topic = tattoo, date = three weeks ago*. Code looks into the table and calculates. The model writes the friendly sentence around it. **What it does not have to know, it cannot invent.**
+
+**2. Give it the source and a way out.** For everything without a table, it gets the right page of the rules and the sentence: "If the answer is not in here, say so and give the phone number." Without this way out, it will find *something*.
+
+But be careful: a page in the hand alone is not enough. Test this with questions whose answer is *not* in the source. More about this below.
+
+**3. Let it ask back.** *"Can I donate after my operation?"* Which operation? When? In the study with the 142 questions, the models asked back in only a third of the unclear cases. For the rest, they simply assumed something, and the share of wrong answers rose from 39% to 52%. A single question back is often the cheapest medicine.
+
+**4. Separate thinking from writing.** First, it lists the facts it wants to use, each with its source. Code checks the list. Then it writes the text, *only* from this list. Most invented details creep in when something is supposed to sound nice.
+
+**5. Show where it comes from.** Not "AI can make mistakes" in small grey letters. Nobody reads that. But next to the answer: *"From the donor rules, section 4.2, as of November."* With a link. Then a person can check it in five seconds.
+
+**6. The more harm, the earlier you stop.** "What biscuits are there after donating?" may be guessed. "Can I donate with this medicine?" may not. There, the rule is: from a table, or to a doctor.
+
+### How sure is sure enough?
+
+You can even calculate this. Suppose a wrong answer costs you 200 euros (somebody travels for nothing, a donation has to be thrown away). "Please call us" costs 5 euros for the call.
+
+Answering is worth it only if the expected damage is smaller than 5 euros. So if the danger of being wrong is below 5 / 200 = **2.5%**. The model has to be right in 97.5% of such cases.
+
+For the question about biscuits, a mistake costs perhaps 1 euro. There, answering is always better than a call. **So there is not one limit for the whole chat, but one for each kind of question.**
+
+### What does not help much
+
+- **"Do not hallucinate."** It does not know when it does. "Say so if it is not in the text" is something that it can follow.
+- **Temperature 0.** Then it always gives *the same* answer. If it is wrong, it is now reliably wrong.
+- **"Are you sure?"** See above.
+- **Fine-tuning with new facts.** This teaches it above all to state things confidently.
+
+## Measuring hallucination rates
+
+"Our rate is 3%." Of what? This number is worth nothing without three details.
+
+**1. Per statement or per answer?** An answer about donation has 12 statements on average. If each one is right in 97% of the cases, how many *answers* are completely right? 0.97¹² = **69%**. Both numbers are correct. "3%" sounds harmless, "a third of our answers contain a mistake" does not.
+
+**2. What about "I don't know"?** Always give three numbers that add up to 100: right, wrong, no answer. A system that never answers has a rate of 0%. If you only want one number, take "wrong *of those that were answered*", and write next to it how many that was.
+
+**3. With which questions?** If your test only contains questions that have an answer, you never see the most important mistake. So add traps:
+
+- a question whose answer is **not** in the rules ("May I bring my dog?"),
+- one with something **invented** in it ("What does section 14b say?", there is no such section),
+- one that **cannot** be answered ("Will I faint?").
+
+How much do such traps bring to light? In 2026, three paid systems for company documents were compared. When they answered, they were right in 97 to 98% of the cases. Practically the same. Then they got questions whose answer was *not* in the documents. One answered them anyway in **17%** of the cases, another one in **98%**. In a normal test, you would never have seen this difference.
+
+### Weigh it by harm
+
+Not every mistake is the same. The donation service has three levels:
+
+| Level | Example | Goal |
+|---|---|---|
+| **Dangerous** | Wrong about medicines or waiting times | 0 in 500 test questions |
+| **Annoying** | Wrong opening hours | Under 1% |
+| **Cosmetic** | "Founded in 1954" instead of 1956 | Under 3% |
+
+By the way: 0 in 500 does not mean "never". It means: probably below 0.6%, or 3 divided by 500. With 100,000 questions a year, there could still be hundreds. That is why dangerous topics come from the table.
+
+**And who decides what is wrong?** For 500 answers with 12 statements each, nobody has time. Here, you use a [judge](/learn/production/llm-evaluation-responsible-ai/llm-as-judge) that compares each statement with the source, and you check the judge with 200 cases by hand.
+
+**What became of it?** After two months: dangerous questions 0 of 500, as the table answers them. Annoying ones 0.8%. The share of "please call us" rose from 2 to 9%. The boss was not pleased at first. Then somebody showed the list of people who had come for nothing in the spring. There were 61 of them.
+
+## Notebook
+
+In the notebook, you work with a small simulated model whose knowledge you can look into. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- see why facts that occur only once are the problem,
+- unmask invented answers by asking several times, and find the blind spot,
+- choose the limit for "I don't know" from the costs,
+- calculate the same mistakes per statement and per answer.
+
+<OpenInColab notebook="notebooks/llm-evaluation-responsible-ai/hallucination.ipynb" />
+
+### Common mistakes
+
+- **Calling every wrong answer a hallucination.** Then you look for the repair in the wrong place.
+- **Ranking models only by right answers.**
+- **Taking temperature 0 for truth.**
+- **Believing in the tone,** or in "I am 95% sure".
+- **Having a model check itself** and stopping there.
+- **Testing only questions that have an answer.**
+- **One rate without saying of what.**
+- **A warning in small print** instead of a source that can be clicked.
+
+## Interview questions
+
+<InterviewQA lesson="20-hallucination" />

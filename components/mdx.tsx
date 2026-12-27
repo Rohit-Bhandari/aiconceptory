@@ -115,6 +115,8 @@ import { FirstWrongStep } from '@/components/lesson/FirstWrongStep';
 import { WhatIsSolved } from '@/components/lesson/WhatIsSolved';
 import { BestOfMany } from '@/components/lesson/BestOfMany';
 import { TrueRate } from '@/components/lesson/TrueRate';
+import { GuessOrPass } from '@/components/lesson/GuessOrPass';
+import { GuardBoard } from '@/components/lesson/GuardBoard';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -263,6 +265,8 @@ export function getMDXComponents(components?: MDXComponents) {
     WhatIsSolved,
     BestOfMany,
     TrueRate,
+    GuessOrPass,
+    GuardBoard,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,
