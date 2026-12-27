@@ -1,0 +1,318 @@
+{
+  "lesson": "21-monitoring-drift",
+  "researched": "2026-12-27",
+  "questions": [
+    {
+      "id": "which-kind-of-drift",
+      "tier": "must",
+      "question": "What is the difference between data drift and concept drift? How do you notice each of them, and what do you do?",
+      "tests": "P(x) vs P(y|x); example each; detectability with/without labels; harm not implied; prediction drift; label shift; response differs; both at once; seasonal not drift.",
+      "answer": "**With data drift, other questions are asked. With concept drift, the right answers to the same questions have changed. I can see the first one immediately, as I only need the inputs. For the second one, I need the truth, and it often comes weeks later. And only the second one nearly always does harm.**\n\n*Example: a florist predicts how many roses will be sold tomorrow.*\n\n| | Data drift | Concept drift |\n|---|---|---|\n| What changes | The inputs: P(x) | The relationship: P(y given x) |\n| Example | It is unusually warm in February | Same weather, same weekday, but a supermarket next door now sells roses |\n| Visible | Today | When the sales are in |\n| Harm | Perhaps. Has the model ever seen warm days? | Nearly always |\n| What helps | Often nothing. Otherwise more examples of this kind | Train with recent data, perhaps a new input (\"supermarket: yes/no\") |\n\n**How do I notice it?**\n- *Data drift:* compare the distribution of each input with the usual one.\n- *Concept drift:* the error rises although the inputs look the same. If I look at the same group (\"Friday, 15 degrees\"), different numbers come out than before.\n- In between, there is *prediction drift*: the model suddenly says something different from usual. It is quick to measure and often the best first sign, because it covers all the inputs at once.\n\n**The mistake that many people make:** \"Drift found, so the model is bad.\" Not necessarily. If more simple cases arrive, it even gets *better*. In a study at two hospitals, models remained stable during the pandemic, of all times. So an alarm for data drift means: \"Have a look.\" Not: \"Train again.\"\n\n**And vice versa:** if the inputs are quiet, everything may still be wrong. The supermarket does not appear in any of my columns.\n\n**In practice, both usually come together.** And the most frequent \"drift\" is neither: a sensor supplies Fahrenheit instead of Celsius. That is why the first thing I always do is look at ten real cases.\n\n**What I do not call drift:** Mother's Day. It comes every year, and the model should know it. I would compare with the same week last year, and not with last month.",
+      "followUps": [
+        "The share of sold-out days doubles. Which kind of drift is this?",
+        "Can there be concept drift without the error rising?",
+        "How do you find out which group is affected?"
+      ],
+      "mistakes": [
+        "Only giving definitions.",
+        "\"Drift means training again.\"",
+        "Not mentioning that you need the truth for one of them."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/what-is-the-difference-between-concept-drift-and-covariate-shift",
+        "https://gitgood.dev/blog/mlops-interview-questions-2026",
+        "https://pmc.ncbi.nlm.nih.gov/articles/PMC11681292/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/monitoring-drift"
+      ],
+      "reported": []
+    },
+    {
+      "id": "arrival-times",
+      "tier": "must",
+      "question": "Your model for arrival times at a taxi company has been live since yesterday. How do you monitor it?",
+      "tests": "Layers: system, inputs, outputs, quality (labels quickly here), business; slices; baseline compare; signed error (late worse than early); censored: cancelled rides; alert rules; dashboard; canary compare; feedback effect.",
+      "answer": "**In four layers, from quick to slow: is it answering? Are the inputs all right? Does it say something plausible? Is it right? With arrival times, I am lucky: I know the truth after 10 minutes. So I look at the error directly, but by group, and I treat \"too late\" differently from \"too early\".**\n\n| Layer | What | Alarm |\n|---|---|---|\n| **1. Running** | Errors, slowest 1% | Wake somebody |\n| **2. Inputs** | Is there GPS? Is the traffic information up to date? | Wake somebody |\n| **3. Answers** | Average prediction, share above 60 minutes, *negative numbers?* | Today |\n| **4. Truth** | Difference between predicted and real | Today |\n| **5. Company** | Cancellations, complaints | Weekly |\n\n**For layer 4, one number is not enough:**\n- *Average error in minutes.* And with a sign: do we tend to be too early or too late? Three minutes too late annoys people much more than three minutes too early.\n- *Share that is off by more than 5 minutes.* The average hides the bad cases.\n- *By group:* city, time of day, airport, rain, short and long journeys. \"3.1 minutes\" overall can mean 2.5 in the centre and 9 at the airport.\n\n**A trap:** I only know the arrival time of journeys that *took place*. Whoever had to wait too long cancelled. So exactly the worst cases are missing, and my error looks too good. So I look at cancellations along with it: how long had they already been waiting?\n\n**What do I compare with?** Not with a fixed number. On a rainy Friday, everything is worse. But with a simple rule that calculates along at the same time (\"distance ÷ usual speed at this hour\"). If *both* get worse, it is the weather. If only the model gets worse, it is the model.\n\n**In the first few days,** I look at it differently from later: the new one only gets 10% of the journeys, and I compare it with the old one at the same time. After two weeks, the four alarms remain.\n\n**One more thing,** because it affects what drivers do: if we say \"4 minutes\", some of them hurry. So the prediction influences the truth. I would not do anything about it straight away, but I would know it before I train with these data.",
+      "followUps": [
+        "The error rises, but only in one city. What do you do?",
+        "GPS fails in tunnels. How do you notice this in the numbers?",
+        "How would you do it if the truth only came after a month?"
+      ],
+      "mistakes": [
+        "Only watching the server.",
+        "Only an average.",
+        "Not noticing that cancelled journeys are missing."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/production-model-monitoring",
+        "https://www.knoweaseai.com/interview-questions/mlops/mlops-001",
+        "https://sre.google/workbook/alerting-on-slos/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/monitoring-drift"
+      ],
+      "reported": []
+    },
+    {
+      "id": "clicks-have-halved",
+      "tier": "must",
+      "question": "Two months after the launch, the click rate of your recommendations has fallen from 12% to 7%. How do you find the cause?",
+      "tests": "Is it real: definition/logging; sudden vs gradual; overall vs slice; mix shift; product change (position/UI); novelty effect; compare baseline/holdout; inputs; catalogue; model; decision; fix; comms.",
+      "answer": "**First I ask whether the measurement is right, then when it fell, and then for whom. The shape of the curve already rules out half of the causes: a step comes from a release, a slope from the world. Training again is the last thing I think of, not the first.**\n\n*Example: a shop for spare bicycle parts.*\n\n**1. Is it real?** Has anything changed about how clicks are counted? Is each scroll now counted as \"seen\"? Then the bottom of the fraction has grown, and nothing is worse. I check this against sales: if they have remained the same, this is my first suspicion.\n\n**2. What does the curve look like?**\n\n| Shape | Points to |\n|---|---|\n| A step on one day | Release, new page layout, broken data |\n| Slowly downwards | Novelty has worn off, products are out of date, taste changes |\n| Up and down with the season | It is winter. Nobody is buying mudguards |\n\n**3. Is it really the recommendations?** What about the click rate *without* the model, such as \"most popular\", for 5% of the visitors? If it has fallen too, it is not the model. If I do not have such a group, I will set one up today. It is the cheapest insurance.\n\n**4. For whom?** By device, country, new and old customers, position on the page. A frequent find: *nothing* has got worse. There are just twice as many visitors from an advertising campaign, and they click less. In each group, the rate has stayed the same!\n\n**5. Only now the model:** are the inputs complete? How many of the recommended products are sold out? When were the products last updated? With a shop, the most frequent answer is boring: the nightly job for new products has been failing for six weeks, and nobody noticed.\n\n**What do I do?**\n\n| Cause | Remedy |\n|---|---|\n| Counted differently | Correct the report, tell everybody |\n| Job failed | Repair it, *and* an alarm \"newest product is older than 2 days\" |\n| Other visitors | Something separate for new visitors |\n| Taste has changed | Train with recent data, test against the old one |\n| Novelty worn off | Nothing. 7% was the truth, 12% was curiosity |\n\n**The last row is important.** I would not promise to get back to 12% before I know the reason. And I would ask whether clicks are the right goal at all: 7% who buy are better than 12% who only look.",
+      "followUps": [
+        "You have found nothing after two days. What do you tell your boss?",
+        "The click rate has fallen, but sales are rising. What do you do?",
+        "How would you have noticed it earlier?"
+      ],
+      "mistakes": [
+        "Training again straight away.",
+        "Only looking at the overall number.",
+        "Not questioning the measurement."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/model-product-performance-degradation",
+        "https://www.knoweaseai.com/interview-questions/mlops/mlops-001",
+        "https://fortune.com/2020/06/09/instacart-coronavirus-artificial-intelligence/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/monitoring-drift"
+      ],
+      "reported": []
+    },
+    {
+      "id": "first-labels-lie",
+      "tier": "must",
+      "question": "You only find out weeks later whether your model was right. What does this mean for monitoring, and what do you do until then?",
+      "tests": "Label delay types; early labels biased (selective maturity) example calc; cohort by age; proxies; random audits w/ CI; selective labels never; matured metrics; estimated performance; retraining window hole; alert on proxies.",
+      "answer": "**Three things. First, today's score describes the model from weeks ago. Second, the first labels are not a fair sample: some results arrive more quickly than others. Third, until then I need substitutes, and the best one is a small random sample that people check straight away.**\n\n*Example: a clinic predicts whether a dental implant will hold for at least three months.*\n\n**The trap with the first labels, with numbers.** 100 implants from last week, 5 of which will fail:\n\n| | Known after 1 week | Known after 3 months |\n|---|---|---|\n| Failed | 3 | 5 |\n| Holds | **0** (nobody knows this yet!) | 95 |\n| \"Failure rate\" | **100%** | 5% |\n\nFailure is reported at once, success only at the end. So I may *never* simply calculate with \"what is already known\".\n\n**How do I do it right?**\n1. **Compare the same age.** \"3 of 100 failed after one week. And with the implants from March after *one week*? Also 3.\" So all is well.\n2. **A final score only for complete groups:** implants that are over three months old. Next to it, the date: \"as of September\".\n\n**What do I look at until then?**\n\n| Substitute | Quality |\n|---|---|\n| Are the inputs complete, do they look as usual? | Finds broken things, not wrong ones |\n| Does the model say \"will hold\" as often as usual? | Good first sign |\n| Early signs: patient calls because of pain | Closely connected, comes after days |\n| **30 random cases a week, checked by a dentist** | The best. Expensive |\n\nI check beforehand on old data how well an early sign really predicts the result. Otherwise, I am watching something that has nothing to do with it.\n\n**What is even worse than late: never.** Whoever was advised against an implant did not get one. Whether it would have held, nobody will ever know. So I only see the mistakes in one direction. If it is justifiable, a few of the borderline cases are treated anyway. If not, I at least write this limitation next to every score.\n\n**And for training:** the last three months are missing or misleading. Whoever trains with \"failed = known so far\" teaches the model that new implants nearly always fail. So the most recent data have to stay out, or be treated specially.",
+      "followUps": [
+        "How many random cases do you need to notice a fall from 95 to 90%?",
+        "An early sign gets worse, but the truth remains good. What do you do?",
+        "How do you explain to your boss that you do not know today's score?"
+      ],
+      "mistakes": [
+        "Calculating with the labels that are already there.",
+        "\"We wait for three months.\"",
+        "Not mentioning the cases without any label."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/how-do-delayed-labels-impact-continuous-model-evaluation-in-production",
+        "https://gitgood.dev/blog/mlops-interview-questions-2026",
+        "https://aiconceptory.vercel.app/learn/production/mlops/monitoring-drift"
+      ],
+      "reported": []
+    },
+    {
+      "id": "a-promise-with-a-budget",
+      "tier": "often",
+      "question": "Explain SLI, SLO and SLA with an example. How do you calculate the error budget, and how do you raise alarms with it?",
+      "tests": "Definitions; numeric budget calc per window; burn rate 14.4/6/1 w/ derivation; short+long window; page vs ticket; low traffic caveat; model quality SLO; policy when exhausted; not 100%.",
+      "answer": "**SLI is what I measure. SLO is the goal that we set ourselves. SLA is what we have promised customers, with a penalty. The error budget is what is left between the goal and 100%. And I raise an alarm when it is running out too quickly, not with each mistake.**\n\n*Example: a service that recognises car number plates in car parks.*\n\n| | Example |\n|---|---|\n| **SLI** | Share of requests answered correctly within 300 ms |\n| **SLO** | 99.9% of them, over 30 days |\n| **SLA** | Contract: under 99.5%, the customer gets 10% back |\n\nThe SLA is deliberately looser than the SLO. That way, I notice it before it becomes expensive.\n\n**The budget:** with 10 million requests a month, 0.1% = **10,000** may fail. Or, if everything is down at once: 30 days × 24 × 60 × 0.001 = **43 minutes**.\n\n**The alarm.** \"More than 0.1% errors in the last minute\" would ring all the time. Instead I ask: *how quickly are we using it up?* A speed of 1 means that it is used up exactly at the end of the month.\n\n```python\ndef speed(share_of_budget, hours, days=30):          # how many times too fast?\n    return share_of_budget * days * 24 / hours\nfor share, hours, what in ((.02, 1, \"wake somebody\"), (.05, 6, \"wake somebody\"), (.10, 72, \"note for tomorrow\")):\n    s = speed(share, hours); print(f\"{share:.0%} in {hours} h -> speed {s:.1f} -> errors above {s * .1:.2f}% -> {what}\")\n# 2% in 1 h -> speed 14.4 -> errors above 1.44% -> wake somebody\n# 5% in 6 h -> speed 6.0 -> errors above 0.60% -> wake somebody\n# 10% in 72 h -> speed 1.0 -> errors above 0.10% -> note for tomorrow\n```\n\nThese three levels are recommended by Google. In addition, there is a second, short window: \"and in the last 5 minutes too\". Otherwise it still rings an hour after everything has been repaired.\n\n**If the budget is used up:** no new releases until it has recovered, only repairs. This rule is agreed *beforehand*, with the people who want new features. Without it, an SLO is only a number on a wall.\n\n**Why not 100%?** Because each additional nine costs about ten times as much, and because the customer's mobile network fails more often anyway.\n\n**And for the model itself?** This works too, but more slowly: \"at least 97% of the number plates correct, measured on 200 random photos a day\". Here, I take a week as the window. With 200 photos, 95 and 97% can hardly be told apart on a single day.\n\n**A limitation:** with little traffic, it does not work. With 100 requests a day, a single mistake uses up the budget for ten days. Then I would rather look at each mistake individually.",
+      "followUps": [
+        "The budget has not been touched for six months. What do you do?",
+        "How do you divide the budget among three services that depend on each other?",
+        "The model answers quickly but wrongly. Does your SLI notice this?"
+      ],
+      "mistakes": [
+        "Confusing SLO and SLA.",
+        "An alarm for each mistake.",
+        "100% as the goal."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/explain-sli-slo-sla-and-design-monitoring",
+        "https://sre.google/workbook/alerting-on-slos/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/monitoring-drift"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-sli-slo-sla-and-design-monitoring"
+        }
+      ]
+    },
+    {
+      "id": "nobody-listens-any-more",
+      "tier": "often",
+      "question": "A team gets 400 alarms a day and hardly looks at them any more. How do you change this?",
+      "tests": "Measure: per rule volume & action rate; classify noise/duplicate/no context/low priority; delete/tune; group into incidents; route; enrich; feedback loop; safeguard misses: sampled audits; model ranking; metrics: precision, time to handle, missed; people.",
+      "answer": "**I first count which rules cause the noise. Usually, a tenth of them is responsible for most of it. Then I ask of each one: what did somebody do the last 20 times it rang? If the answer is \"nothing\", it is deleted or becomes an entry in a report. Only when that has been done do I think about AI.**\n\n*Example: a security team in a hospital group, 6 people, 400 alarms a day.*\n\n**1. Do the sums:** 400 × 10 minutes = 67 hours. The team has 48 a day. So it *cannot* work, no matter how hard they try. This is my argument to the management.\n\n**2. Where do they come from?** I look at 200 of them with the team and sort them:\n\n| Kind | Share | Remedy |\n|---|---|---|\n| Harmless, always the same (\"backup accesses many files\") | 45% | Exception, with a reason and an expiry date |\n| The same incident reported 12 times | 25% | Combine: one entry, 12 pieces of evidence |\n| Unclear, 15 minutes of looking things up each time | 15% | Supply it: who is this, which device, is this normal for them? |\n| Interesting, but not urgent | 10% | Collect for the morning |\n| **Important** | 5% | At the top, and at once |\n\n*(Example numbers.)* After that, perhaps 60 remain out of 400. *Without* any AI.\n\n**3. Order.** Now a model can help to *sort* the rest: what would an analyst look at first? It learns from what they did in the past. But: it sorts, it does not close anything by itself. Closing automatically only comes later, for a few kinds in which nobody has decided differently for months.\n\n**4. The danger:** whoever reduces noise can also throw out the real one. So:\n- Of everything that has been hidden, somebody checks 10 random ones every day.\n- All real incidents from the last two years are played through the new rules. Not one may be missing.\n- Every exception expires after 90 days.\n\n**5. So that it does not come back:**\n- Whoever writes a new rule looks after it for the first four weeks *themselves*.\n- Each rule has a line: \"What do you have to do when it rings?\" No answer, no rule.\n- Once a month: the ten loudest rules on the table.\n\n**How do I measure success?** Share of alarms after which somebody did something (today 5%, goal 50%). Time until an important one is looked at. And how many were *overlooked*. The number of alarms alone is not a goal: zero is easily achieved, I just switch everything off.\n\n**The same applies to models.** 40 columns, each with a drift test at 5%: that is two false alarms a day, for nothing.",
+      "followUps": [
+        "An analyst says: \"I'd rather have too many than overlook one.\" What do you answer?",
+        "How do you make sure that attackers do not use the exceptions?",
+        "Which alarms may a machine close by itself?"
+      ],
+      "mistakes": [
+        "Immediately suggesting AI.",
+        "Only raising the limits.",
+        "Not checking what is hidden."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/helping-soc-analysts-handle-fewer-higher-value-security-alerts-at-microsoft",
+        "https://sre.google/workbook/alerting-on-slos/",
+        "https://arxiv.org/abs/2607.17336",
+        "https://aiconceptory.vercel.app/learn/production/mlops/monitoring-drift"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/helping-soc-analysts-handle-fewer-higher-value-security-alerts-at-microsoft"
+        }
+      ]
+    },
+    {
+      "id": "old-or-new",
+      "tier": "often",
+      "question": "How do you check whether today's data look different from the training data, for all columns at once? Write it.",
+      "tests": "Domain classifier/adversarial validation: label old/new, CV AUC .5 = same; which column; joint shifts; caveat big data; id/time columns trivially separate; permutation baseline; not harm; code small stdlib or sklearn.",
+      "answer": "**I mix old and new rows, and have a small model guess which are which. If it can only guess (0.5), they look the same. If it is right nearly every time (1.0), they are easy to tell apart. The advantage over a test per column: it also notices when only the combination has changed.**\n\n*Example: orders in a canteen. Each column on its own looks the same as before. But suddenly it is the large portions that are vegetarian.*\n\n```python\nimport random\ndef auc(old, new):                                           # how often is a new one ranked above an old one?\n    return sum((n > o) + .5 * (n == o) for n in new for o in old) / len(new) / len(old)\n\ndef tell_apart(old, new, k=5, folds=4):\n    rows = [(x, 0) for x in old] + [(x, 1) for x in new]; random.Random(0).shuffle(rows)\n    scores = {0: [], 1: []}\n    for f in range(folds):                                   # never judge a row with a model that knows it\n        train = [r for i, r in enumerate(rows) if i % folds != f]\n        for x, y in (r for i, r in enumerate(rows) if i % folds == f):\n            near = sorted(train, key=lambda r: sum((a - b) ** 2 for a, b in zip(r[0], x)))[:k]\n            scores[y].append(sum(l for _, l in near) / k)\n    return auc(scores[0], scores[1])\n\nr = random.Random(1)\ndef orders(n, linked):                                       # (size, share of vegetables), both between 0 and 1\n    out = []\n    for _ in range(n):\n        size = r.random(); out.append((size, size if linked else r.random()))\n    return out\nold = orders(300, linked=False)\nprint(f\"nothing changed:   {tell_apart(old, orders(300, False)):.2f}\")\nprint(f\"only the link:     {tell_apart(old, orders(300, True)):.2f}\")\nprint(f\"one column alone:  {tell_apart([x[:1] for x in old], [x[:1] for x in orders(300, True)]):.2f}\")\n# nothing changed:   0.52\n# only the link:     0.94\n# one column alone:  0.48\n```\n\nThe last row shows it: looking at a single column, nothing is noticeable.\n\n**What do I have to watch out for?**\n1. **Leave out columns that give it away:** date, running number, version of the app. With them, you *always* get 1.0, and it means nothing.\n2. **Really judge with unseen rows.** Otherwise, the model remembers each row and always finds a difference.\n3. **Which column is it?** I leave out one at a time. If the value falls to 0.5, I have found it.\n4. **With a million rows,** it finds the tiniest difference. 0.52 is then real, and does not matter. So I look at the size of the value, and compare it with what comes out for two ordinary weeks.\n\n**In practice,** I would take gradient-boosted trees instead of neighbours. They can deal with many columns, and say straight away which one was important.\n\n**And what does the result mean?** Only: \"different\". Not: \"worse\". Afterwards, I look at whether the model is worse for those rows that look *particularly* new. These are the ones I would have labelled first.",
+      "followUps": [
+        "The result is 0.98. What do you do first?",
+        "How would you use the result to choose better training data?",
+        "Would you raise an alarm with this every night?"
+      ],
+      "mistakes": [
+        "Forgetting to leave out the date.",
+        "Judging with the rows it has learned.",
+        "\"0.52 means drift.\""
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/adversarial-validation-pipeline-with-drift-report",
+        "https://github.com/evidentlyai/evidently",
+        "https://arxiv.org/abs/2607.17336",
+        "https://aiconceptory.vercel.app/learn/production/mlops/monitoring-drift"
+      ],
+      "reported": []
+    },
+    {
+      "id": "only-the-frequency",
+      "tier": "often",
+      "question": "Your classifier has learned with 10% positive cases. Now, there are 30%, but the cases themselves look the same as before. Do you have to train again?",
+      "tests": "Label shift; Bayes odds correction formula; code; estimating new prior w/o labels (EM / confusion matrix); assumption check; calibrated needed; threshold; when not valid; validation.",
+      "answer": "**No. If only the frequency has changed and not what the cases look like, I can convert the probabilities. It is one line: multiply the odds by the ratio of new to old odds. It is quicker than training, needs no labels, and can be undone at any time.**\n\n*Example: a model recognises from a photo whether a mushroom is poisonous. Trained in summer (10%), now it is autumn in a different forest (30%).*\n\n**The idea:** a photo provides evidence. The evidence is the same as before. Only what I believed *before looking* at it is different.\n\n```python\ndef convert(p, old, new):\n    odds = p / (1 - p) * (new / (1 - new)) / (old / (1 - old)); return odds / (1 + odds)\n\nfor p in (.05, .20, .50, .90): print(f\"{p:.2f} -> {convert(p, .10, .30):.2f}\")\n\ndef estimate_share(ps, old, rounds=200):                    # the new frequency, without a single label\n    new = old\n    for _ in range(rounds): new = sum(convert(p, old, new) for p in ps) / len(ps)\n    return new\n\nimport random, math\nr = random.Random(0); photos = []\nfor _ in range(20_000):                                     # 30% poisonous; one measurement per photo\n    x = r.gauss(1.5 if r.random() < .30 else 0, 1)\n    evidence = math.exp(1.5 * x - 1.125); photos.append(convert(evidence / (1 + evidence), .5, .10))\nprint(f\"model says on average {sum(photos) / len(photos):.2f}, estimated share {estimate_share(photos, .10):.2f}\")\n# 0.05 -> 0.17\n# 0.20 -> 0.49\n# 0.50 -> 0.79\n# 0.90 -> 0.97\n# model says on average 0.15, estimated share 0.30\n```\n\nLook at 0.20: with a limit of 0.4, this mushroom would have been called harmless. After converting, it is above it.\n\n**Where do I get the 30% from if nobody labels anything?** `estimate_share` does it: guess, convert, take the average as the new guess, repeat. The model's plain average (first number) is wrong, as it is still pulled towards the old 10%.\n\n**What has to be true for this to be allowed?**\n1. **The cases look the same as before.** In autumn, are there *other* poisonous mushrooms that did not exist in summer? Then no conversion helps, only new examples. This is the most important question, and I would check it with 50 labelled photos.\n2. **The probabilities are honest:** when the model said 20%, 20% were poisonous in summer. If not, correct that first.\n\n**When does this fit in general?** When the *truth causes the inputs*: illness → symptoms, species → appearance. In a flu epidemic, there are more ill people, but the flu looks the same.\n\n**When not?** When the inputs cause the truth: income, debts → loan repaid. There, \"more defaults\" usually means that something about the *relationship* has changed.\n\n**With mushrooms, one more thing:** converting is one step, the limit is the other. As a mistake can be fatal, I would set it extremely low anyway, or not answer \"harmless\" at all.",
+      "followUps": [
+        "The estimated share jumps between 5 and 60% from day to day. What do you do?",
+        "The model was trained with artificially balanced data (50:50). What does this mean?",
+        "How do you check your conversion after a month?"
+      ],
+      "mistakes": [
+        "Training again without thinking.",
+        "Only moving the limit without a reason.",
+        "Not checking the assumption."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/how-would-you-adjust-a-deployed-classifiers-probabilities-when-class-priors-shift-but-p-x-y-stays-the-same",
+        "https://prachub.com/interview-questions/what-is-the-difference-between-covariate-shift-and-label-shift",
+        "https://aiconceptory.vercel.app/learn/production/mlops/monitoring-drift"
+      ],
+      "reported": []
+    },
+    {
+      "id": "no-right-answer-exists",
+      "tier": "often",
+      "question": "Your model divides customers into groups, without there being right or wrong. How do you notice that it is no longer any good?",
+      "tests": "Unsupervised: inputs, assignment shares, distance to centre/ reconstruction error, stability under refit (ARI), usefulness downstream; human look; alert effect size not p; refit → label mapping; versioning; response.",
+      "answer": "**There is no accuracy here, so I ask three other questions. Do the customers still fit into the groups? Would today's data result in the same groups? And do the groups still help the people who work with them? The third one is the most important, and is asked the least.**\n\n*Example: a pet shop has five groups, such as \"new puppy\" and \"saves money, buys in bulk\".*\n\n| Question | How do I measure it? | Alarm |\n|---|---|---|\n| Do they still fit? | Distance of each customer from the centre of their group | Average 20% above normal |\n| Has the distribution changed? | Size of each group | One doubles |\n| Are there people who fit nowhere? | Share that is further away than 99% used to be | 1% → 5% |\n| Would the same groups come out today? | Calculate again on recent data, compare: do the same pairs of customers end up together? | Under 80% agreement |\n| **Are they any good?** | Do the groups react differently to the same offer? | No difference any more |\n\n**The third row is my favourite.** If 5% suddenly fit nowhere, I look at them. Perhaps it is a new group: \"keeps chickens\". The model cannot say this. It pushes them into the nearest group.\n\n**How often and how strictly?** Weekly is enough. And no significance tests: with 2 million customers, *every* difference is significant. I look at how large it is.\n\n**What do I do when an alarm goes off?**\n1. Is something broken? If the \"purchases\" column is empty, everybody ends up in \"new\".\n2. Only the sizes have changed, but the groups still fit: do nothing. There simply are more puppies.\n3. They no longer fit: calculate again.\n\n**Calculating again has a catch** that many people forget: the numbers get mixed up. Group 3 was \"new puppy\", and now it is group 1. The marketing department sends puppy food to bulk buyers. So I assign the new groups to the old ones (the one with the greatest overlap keeps the name), and show the people who use them what has changed *before* it goes live.\n\n**And once every three months,** I take ten customers from each group and go through them with somebody from the shop. \"Is this still a new puppy?\" That takes an hour and finds things for which there is no number.",
+      "followUps": [
+        "Somebody wants seven groups instead of five. How do you decide?",
+        "How do you notice that a group is only a result of broken data?",
+        "How would you do this for a model that detects unusual payments?"
+      ],
+      "mistakes": [
+        "\"You can't check that.\"",
+        "Only looking at the inputs.",
+        "Swapping the groups without telling anybody."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/how-do-you-monitor-for-drift-in-an-unsupervised-model-running-in-production",
+        "https://github.com/evidentlyai/evidently",
+        "https://aiconceptory.vercel.app/learn/production/mlops/monitoring-drift"
+      ],
+      "reported": []
+    },
+    {
+      "id": "loans-for-a-year",
+      "tier": "senior",
+      "question": "A model estimates who will not pay back a loan. Only 1% do not. You find out after a year. How do you check it before the start, how do you release it, and how do you monitor it?",
+      "tests": "Metric: cost expected, calibration, stability; threshold by cost: 60/(60+1200)=4.76%; constraint decline rate; out-of-time; early indicators; reject inference; champion/challenger; PSI by segment; calibration drift with ranking stable → recalibrate; runbook; fairness; regulator doc.",
+      "answer": "**Three things matter most to me: are the probabilities honest? Is it stable over time and in every group? And what does it cost in euros? The order alone is not enough, as decisions and prices are based on the number itself. And as the truth takes a year, I need early signs on which I have agreed beforehand.**\n\n*Assumption: a default costs 1,200, a wrongly rejected good customer 60. At most 4% may be rejected.*\n\n**1. The limit follows from the costs.** Reject if the expected loss is higher than the lost profit: p × 1,200 > (1 − p) × 60, so from **p = 4.8%**. That is far below 50%! Then I look: how many are above that? If it is 6%, the limit rises until only 4% are left. The rule costs money, and I say how much.\n\n**2. Before the start:**\n\n| Check | How |\n|---|---|\n| Time | Train up to 2023, test on 2024. Never mix at random |\n| Hard times | Extra test on the months of the last crisis |\n| Honest? | Of those with \"3%\", did 3% default? In ten groups |\n| Costs | Euros per 1,000 applications, against today's rule |\n| Groups | Age, region, new customers: the same tables again |\n\n\"99% right\" says nothing here: whoever approves everybody gets 99% too.\n\n**3. The release:** new and old get customers by chance, 90 to 10. Upper limit for the total amount lent by the new one. After three months, I look at early signs, and decide finally only after a year.\n\n**4. Monitoring, by how soon it says something:**\n\n| After | What | Limit |\n|---|---|---|\n| Day | Inputs complete? Share rejected | 4% ± 0.5 |\n| Week | Distribution of the scores (PSI), also per group | 0.1 look, 0.25 stop |\n| 1–3 months | **First instalment missed**, compared with earlier customers of the same age | 20% above |\n| 12 months | Truth: honest? Order? Costs? | |\n\n**5. The question that usually comes:** \"The order is still right, but everybody defaults twice as often as predicted. What now?\" Then I do *not* need a new model. The ranking is good, only the level is wrong, probably because the economy is worse. I adjust the level (one or two numbers, from recent early signs), check it by group, and have it approved. That takes days instead of months. Training again only becomes necessary when the *order* suffers.\n\n**6. What I will never see:** what would have become of the rejected applicants. Whoever trains only with the approved ones learns from a selection that the model made itself. A small, limited number of approvals just above the limit helps, if the supervisory authority and the ethics department agree.\n\n**7. The page for emergencies:** who decides, how to go back to the old rule within an hour, who informs the authority. Each change to the limit gets a date, a reason and two signatures.",
+      "followUps": [
+        "The PSI is 0.3, but the early signs are good. Do you stop?",
+        "One group is rejected twice as often as the others. What do you check?",
+        "How do you explain a rejection to the customer?"
+      ],
+      "mistakes": [
+        "Accuracy with 1% defaults.",
+        "Waiting for a year.",
+        "Training again if only the level is off."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/evaluate-and-monitor-a-credit-risk-model",
+        "https://pmc.ncbi.nlm.nih.gov/articles/PMC11681292/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/monitoring-drift"
+      ],
+      "reported": [
+        {
+          "company": "Capital One",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/evaluate-and-monitor-a-credit-risk-model"
+        }
+      ]
+    },
+    {
+      "id": "still-to-come",
+      "tier": "senior",
+      "question": "After an ad, people buy up to 14 days later. How do you estimate today how many from the last few days will still buy? Without assuming a shape for the delay.",
+      "tests": "Right-censoring; Kaplan-Meier/chain ladder on delay; code; divide observed by maturity; per cohort; very young unstable; pooled estimator sum/sum; CI bootstrap by day; stationarity check; bounds; pitfalls: only converters.",
+      "answer": "**I learn from older, complete days what share of the purchases usually arrives by day 1, 2, 3 and so on. If 40% of them normally arrive within two days, and I see 20 purchases for the ads from the day before yesterday, I expect about 50 in the end. The younger the day, the shakier this is, so I add the days up before dividing.**\n\n*Example: a mail-order company for seeds.*\n\n```python\nimport random\nr = random.Random(4); DAYS = 40; TODAY = 40; RATE = .05\ndef delay(): return min(14, int(r.expovariate(1 / 3)))                      # nobody tells me this shape\nads = [(d, 4000) for d in range(DAYS)]\nbuys = [(d, delay()) for d, n in ads for _ in range(n) if r.random() < RATE]\nseen = [(d, w) for d, w in buys if d + w < TODAY]                           # everything else is still to come\n\ndef arrived_by(seen, today, longest=14):\n    old = [w for d, w in seen if d + longest < today]                       # only days that are complete\n    return [sum(w <= k for w in old) / len(old) for k in range(longest + 1)]\nshare = arrived_by(seen, TODAY)\n\ndef estimate(days):\n    got = sum(1 for d, _ in seen if d in days)\n    could = sum(n * share[min(14, TODAY - 1 - d)] for d, n in ads if d in days)     # ads, weighted by maturity\n    return got / could\nweek = range(33, 40)\nnaive = sum(1 for d, _ in seen if d in week) / (4000 * 7)\ntrue = sum(1 for d, _ in buys if d in week) / (4000 * 7)\nprint(\"arrived by day 0, 2, 6:\", [round(share[k], 2) for k in (0, 2, 6)])\nprint(f\"simply counted {naive:.3f}, estimated {estimate(week):.3f}, truth (in 14 days) {true:.3f}\")\nprint(\"only yesterday:\", round(estimate([39]), 3), \" truth:\", round(sum(1 for d, _ in buys if d == 39) / 4000, 3))\n# arrived by day 0, 2, 6: [0.28, 0.64, 0.9]\n# simply counted 0.032, estimated 0.047, truth (in 14 days) 0.049\n# only yesterday: 0.055  truth: 0.052\n```\n\n**Why weight the ads?** An ad from yesterday has only had one day. I count it as a fraction of an ad. This way, old days with much information carry more weight than yesterday, automatically.\n\n**How certain is it?** I repeat the whole calculation 1,000 times with days drawn by chance (whole days, not single purchases, as purchases on the same day are connected). The middle 95% of the results are my range. For \"only yesterday\", it is enormous, and I would say: \"We do not know that yet.\"\n\n**If I do not want to assume anything at all,** there are hard limits. At least: what is already there. At most: what is there, plus *all* the others still buy. This is useless as an estimate, but it shows how much depends on the assumption.\n\n**The assumption that remains:** people are taking as long as they used to. This is wrong exactly when it matters: before Christmas, everybody buys quickly. Then I overestimate greatly. So I check it: does the share by day 2 look the same for last week's ads as for those from last month? For this, I only need days that are at least three days old, and look at purchases on day 0 compared with day 2.\n\n**Two mistakes that would be easy to make:**\n- Learning the delay from *all* the purchases seen so far. For young days, only the quick ones are there. The delay then looks too short.\n- Simply leaving out the last 14 days. That is right, but then I only notice a broken campaign after two weeks.\n\n**What do I use it for?** For the alarm \"the campaign is going badly\", but only from day 3 on. For paying the agency, I wait for all 14 days.",
+      "followUps": [
+        "The delay is different for phones and computers. What do you change?",
+        "How do you train a model with such unfinished data?",
+        "The estimate for yesterday is three times as high as usual. Do you celebrate?"
+      ],
+      "mistakes": [
+        "Simply counting what is there.",
+        "Learning the delay from unfinished days.",
+        "No range."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/estimate-delayed-cvr-nonparametrically-with-censored-data",
+        "https://prachub.com/interview-questions/how-do-delayed-labels-impact-continuous-model-evaluation-in-production",
+        "https://aiconceptory.vercel.app/learn/production/mlops/monitoring-drift"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/estimate-delayed-cvr-nonparametrically-with-censored-data"
+        }
+      ]
+    },
+    {
+      "id": "fraud-keeps-changing",
+      "tier": "senior",
+      "question": "Build the fraud detection for an online payment service. Fraud is rare, you hear about it weeks later, and the fraudsters keep changing their methods.",
+      "tests": "E2E: decision tiers; features velocity; labels chargebacks+investigations, mature; imbalance: weights, PR/cost; time split; model GBDT+rules; drift: fast layer; monitoring by leading signals; exploration sample; retrain cadence; adversarial; friction metric; incident.",
+      "answer": "**The opponent reads along: as soon as we block something, they do something else. So I do not build one model but two speeds. A thorough model, renewed every two weeks, for everything that is known. And quick rules and warnings, changed within an hour, for what is new. In between are people who look at strange cases every day.**\n\n*Example: a payment service with 3 million payments a day, 0.1% of them fraud.*\n\n**1. The decision has three levels:** let it through, ask (\"please confirm in the app\"), hold. Asking is worth its weight in gold: it hardly bothers honest people, stops many fraudsters, *and gives me a label straight away*.\n\n**2. Data and labels:**\n- A complaint comes after 2 to 8 weeks. So \"no complaint\" for payments from last week does not mean \"honest\". I train up to 8 weeks ago, plus the *confirmed* cases since then.\n- What we have blocked is never confirmed. So 0.5% of the suspicious, small payments are let through on purpose. This costs a fixed amount per month, and is the only way to find out whether we are too strict.\n\n**3. Rare:** 3,000 cases a day is not few in absolute terms. I keep all the fraud cases and every 20th honest one, and convert the probabilities back. I measure in euros prevented and in honest people bothered per 1,000, never in \"percent right\".\n\n**4. Test:** always train on the past and test on the weeks after. And an extra test: leave out *one* method of fraud completely. Does the model find it anyway? This tells me what will happen with the next new one.\n\n**5. What changes, and how quickly do I notice it?**\n\n| Sign | After |\n|---|---|\n| Many payments with the same strange pattern (new recipient, same amount, 200 times in an hour) | Minutes |\n| Share that fails or breaks off when asked rises | Hours |\n| 50 random \"honest\" ones a day, checked by a person | Days |\n| Complaints per week *of the payment*, compared at the same age | Weeks |\n\nI would not wake anybody because of drift in 200 columns. The first row, however, day and night.\n\n**6. When something new is found:**\n1. Within an hour: a rule by hand. Rough, with an expiry date of 14 days.\n2. Within days: look for similar ones in the past, label them, train.\n3. When the model has learned it, the rule goes. Otherwise, there will be 900 rules after three years that nobody understands.\n\n**7. Training every two weeks,** automatically up to the comparison with the old one. A person presses the button. In between, I check whether the *old* fraud is still found. Models that only learn the last few weeks forget, and the fraudsters come back with last year's method.\n\n**8. What the fraudster sees:** not the reason for a refusal. \"Please contact us\", instead of \"too many payments per hour\". Otherwise, we are training *them*.\n\n**First version, 6 weeks:** 15 rules, one model with trees, the question in the app, and the 50 checks a day. I would introduce the checks first, even before the model. Without them, I do not know whether anything I build is any good.",
+      "followUps": [
+        "Fraud suddenly falls by half. Is this good news?",
+        "An honest group is blocked particularly often. How do you notice this?",
+        "How do you defend yourself against fraudsters who try things out with small amounts?"
+      ],
+      "mistakes": [
+        "Only naming a model and SMOTE.",
+        "Counting recent payments as honest.",
+        "No quick way for new methods."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/address-fraud-detection-with-imbalance-and-concept-drift-solutions",
+        "https://arxiv.org/abs/2608.19488",
+        "https://arxiv.org/abs/2611.02251",
+        "https://aiconceptory.vercel.app/learn/production/mlops/monitoring-drift"
+      ],
+      "reported": [
+        {
+          "company": "Netflix",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/address-fraud-detection-with-imbalance-and-concept-drift-solutions"
+        }
+      ]
+    }
+  ]
+}

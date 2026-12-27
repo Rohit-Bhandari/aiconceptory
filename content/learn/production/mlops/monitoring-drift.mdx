@@ -3,10 +3,197 @@ title: "Monitoring and drift"
 description: "Monitor a live model for drift and decay."
 id: "21-monitoring-drift"
 number: "21.10"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 12
+minutes: 25
 difficulty: advanced
 topics: ["Data, concept and prediction drift","Delayed labels","Alerting and SLOs","What to do when drift hits"]
 ---
+
+In March 2020, a model at **Instacart** had a simple job: predict whether a product is on the shelf in a certain shop. A check of how many products were really found there usually came to 93%. Within a short time, it fell to **61%**. Overnight, everybody was buying toilet paper.
+
+At two hospitals, researchers later checked models that warn of dangerous illnesses. It was the same pandemic, and daily life there was turned upside down as well. But these models *held up*: no clear deterioration, and no flood of alarms.
+
+So the world had changed for both. One model broke, the other did not. That is the subject of this lesson: how do you notice that something has changed, and how do you find out whether it *matters*?
+
+An ML model does not break like a machine. There is no error message. It goes on answering, quickly and politely, only wrongly. And when you find out for certain, weeks have often passed.
+
+In interviews, this comes up nearly every time. Google wants to know how you raise alarms without everybody getting tired of them. Capital One asks how you watch a model for loans when the truth only comes after a year. By the end of this lesson you will be able to:
+
+- tell three kinds of drift apart, and say which one you cannot see,
+- judge a model although nobody knows the right answers yet,
+- raise few alarms, but the right ones,
+- decide what to do when one goes off.
+
+*The repair service in the examples is invented. Versions and studies are as of December 2026.*
+
+## Data, concept and prediction drift
+
+A repair service picks up washing machines. A model says beforehand whether a repair is worth it, mainly from the age of the machine. It has learned: under 8 years, yes. Over 8, no.
+
+**Drift** means that something is different now from what it was in training. There are three places where you can look:
+
+| | What has changed? | Example |
+|---|---|---|
+| **Data drift** | The *questions* | More old machines are brought in |
+| **Concept drift** | The *right answers* to the same questions | Spare parts get cheaper, so a repair is worth it for longer |
+| **Prediction drift** | What the *model* says | It says "yes" much more often than usual |
+
+<VideoEmbed id="0J9NsCPM16o" title="The same people, but they behave differently" credit="Evidently AI" start={199} end={241} />
+
+Data drift and prediction drift can be seen *today*, as you only need questions and answers. For concept drift, you need the *truth*. And that comes later.
+
+Many teams build an alarm for data drift, and feel safe. Try out whether that is right:
+
+<WhichAlarm />
+
+Compare the second case with the third one. The alarm is *equally loud* for both. In one, the model has got better, as very old machines are easy cases. In the other one, it has got much worse, as only the difficult ones are left. And in the fourth case, *nothing* rings at all, although the damage is just as great.
+
+So:
+
+- **An alarm for data drift means "look here",** not "the model is bad".
+- **Silence does not mean that everything is fine.**
+
+### How do you measure drift?
+
+You divide the old values into ten equally large groups. Then you count how many of today's values fall into each. If it is about a tenth everywhere, nothing has changed. The **PSI** (*population stability index*) turns this into one number:
+
+```python
+from bisect import bisect_right
+from math import log
+
+def psi(old, new, groups=10):
+    s = sorted(old)
+    edges = [s[len(s) * i // groups] for i in range(1, groups)]
+    count = [0] * groups
+    for x in new: count[bisect_right(edges, x)] += 1
+    share = [max(c / len(new), 1e-4) for c in count]            # never exactly 0
+    return sum((q - 1 / groups) * log(q * groups) for q in share)
+
+print(round(psi(range(1000), range(1000)), 2))                  # 0.0
+print(round(psi(range(1000), range(300, 1300)), 2))             # 2.49
+```
+
+The usual rule of thumb: under 0.1 is calm, over 0.25 is a lot. It comes from banking, and is not a law of nature.
+
+You do not have to write this yourself. **Evidently** is a free library that does it for all columns and draws reports.
+
+A trap: with few values, such tests ring all the time. In a study from 2026, *nothing at all* had changed in the data. Still, the PSI raised an alarm on nearly every one of 30 days, as long as fewer than 200 values came in per day.
+
+## Delayed labels
+
+Was the repair worth it? You know that after six weeks, when the machine is still running, or not. The right answer is called a **label**, and it comes late nearly everywhere:
+
+| Model | The truth comes after |
+|---|---|
+| Will this ad be clicked? | Minutes |
+| When will the parcel arrive? | A day |
+| Is this payment a fraud? | Weeks, when the customer complains |
+| Will this loan be paid back? | A year |
+| Would the rejected applicant have paid? | **Never** |
+
+What can you do in the meantime?
+
+**1. Look at what is there today.** Do inputs arrive at all? Are there strange values? Does the model say "yes" as often as usual? This does not find everything, but it finds the most frequent cause at once: *something is broken*. An empty field, a different unit, a form that has been changed.
+
+**2. Buy the truth for a few.** Every day, a technician looks at 20 machines chosen by chance. That costs money, and is still the best investment in the whole of monitoring. With 20 a day, you have 600 in a month, and know your score to within about 3 points.
+
+**3. Take an early sign.** Six weeks is long. But if the customer calls again after three days, that is a bad sign. It is not the truth, but it comes sooner.
+
+### The trap with the first labels
+
+It is Monday. You look at last week's machines. For some, the result is already there: 40% of the repairs have failed! Panic?
+
+No. *Failures report themselves immediately. Successes only after six weeks.* So whoever looks at the first labels sees almost only the bad ones.
+
+Always compare the same age: last week's machines after one week with *last month's machines after one week*. Or wait until all of them are ready.
+
+## Alerting and SLOs
+
+A team sets up an alarm for each of 40 columns. If nothing has changed, each one rings by chance in 1 of 20 cases. That makes **two false alarms a day**. After three weeks, nobody looks any more. Then the real one comes.
+
+This is called *alarm fatigue*, and it is more dangerous than having no alarm, because everybody believes that somebody is watching.
+
+An **SLO** (*service level objective*) helps. It is a promise in one sentence:
+
+> 95% of the answers come within 200 ms, measured over 30 days.
+
+So 5% may go wrong! This is your **error budget**:
+
+<VideoEmbed id="LkuunG_GBfs" title="How much may go wrong before you stop?" credit="Harness" start={9} end={57} />
+
+Now you do not raise an alarm for each mistake, but when the budget *runs out too quickly*. Google recommends two levels for this, and they work well:
+
+| How quickly? | What happens |
+|---|---|
+| 2% of the month's budget in *one hour* | Wake somebody up |
+| 10% in *three days* | A note for tomorrow |
+| Slower | Nothing. That is what the budget is for |
+
+### What does this look like for a model?
+
+With four alarms, you get very far:
+
+| Alarm | Example | Who? |
+|---|---|---|
+| **Is it running?** | Errors, speed | Wake somebody |
+| **Are the inputs complete?** | A column is empty in 30% instead of 2% | Wake somebody |
+| **Are the answers strange?** | "Yes" in 65% instead of 50% | Look at it today |
+| **Is it still right?** | The 20 machines per day: under 75% | Look at it today |
+
+Everything else, such as the drift of 40 columns, goes onto a page that you *look at* when one of the four rings. Then it is worth a lot, because it tells you *where* to look.
+
+And a rule for each alarm: **if nobody knows what to do when it rings, delete it.**
+
+## What to do when drift hits
+
+Tuesday, 9 o'clock. "Yes" has risen from 50 to 65%. What now? The reflex is: *train again!* Please don't. First three questions:
+
+**1. Is something broken?** Look at ten cases. Really look at them. Here: three of the ten machines have the age 0. Somebody has changed the form, and the field is no longer required. *If you train now, the model learns that machines aged 0 exist.* So: repair the form, take the wrong days out of the data, done.
+
+**2. Does it matter at all?** Look at the machines by age group. If only the easy cases have become more, the model is fine. Write down why, and adjust the alarm.
+
+**3. Has the world changed?** Only now is training an option. But is there enough new truth yet?
+
+| Situation | What helps |
+|---|---|
+| Sudden, hardly any new labels | Be careful: simple rule, more people, lower the limit |
+| Sudden, some labels | Train with only the most recent data |
+| Slow | Train regularly, see the [next lesson](/learn/production/mlops/continuous-training) |
+| Only one group affected | Only treat this group differently for now |
+| Only the frequency has changed | Often it is enough to move the limit |
+
+That is just how Instacart did it. Instead of several weeks, the model only learned from the last **ten days**. Fewer examples, but the right ones. It got back to 85%. Not to 93%, because the world remained restless.
+
+### A plan before it happens
+
+Write one page. Who decides? What is the simple rule if the model has to be switched off? Where is the switch? Whoever thinks about this for the first time on Tuesday at 9 will be finished on Thursday.
+
+**The repair service** now has four alarms instead of 40. In the first month, two of them rang. The first one was the form. The second one was the technician with the 20 machines: suddenly, repairs were worth it for longer. No input had changed. The spare parts had simply become cheaper, and nobody had told the team.
+
+## Notebook
+
+In the notebook, you watch a model for a year. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- build three alarms, and see which one notices what,
+- count how often they ring although nothing is wrong,
+- fall for the first labels, and then do it right,
+- calculate how many samples per day you need.
+
+<OpenInColab notebook="notebooks/mlops/monitoring-drift.ipynb" />
+
+### Common mistakes
+
+- **Only watching the server.** Quick and without errors is not the same as right.
+- **"Drift, so train again."** First look at whether something is broken.
+- **Taking silence as proof.** Concept drift does not ring.
+- **An alarm for each column.**
+- **Judging by the first labels.**
+- **Comparing with the training data for ever.** Christmas is different every year, and still normal.
+- **Only looking at the average.** One group can fall while everything looks fine.
+- **An alarm without a plan.**
+
+## Interview questions
+
+<InterviewQA lesson="21-monitoring-drift" />

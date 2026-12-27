@@ -3,10 +3,183 @@ title: "Continuous training"
 description: "Set up retraining triggers and champion-challenger models."
 id: "21-continuous-training"
 number: "21.11"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 11
+minutes: 25
 difficulty: intermediate
 topics: ["Retraining triggers","Feedback loops","Champion-challenger","Avoiding silent degradation"]
 ---
+
+A model in an intensive care unit warns when a patient is likely to die. The doctors react, and more people survive. A year later, somebody trains it again with the fresh data. That can only make it better, can't it?
+
+Researchers worked through this on the computer in 2023, with 130,000 real admissions to two hospital groups in the USA. The result: after *one* new training, the model raised many more false alarms. At the same level of caution, its specificity fell by **9 to 39 points**.
+
+Why? *Because it had worked.* The patients it had warned about were treated, and survived. In the new data, it said: "These signs? Harmless, they all survived." The model had learned from its own success, and learned the wrong thing.
+
+Training again is the usual answer to a model that is getting old. In this lesson, you will learn when it helps, when it does harm, and how to let it run automatically without ruining something at night.
+
+In interviews, the question often sounds harmless: "How often do you train your model again?" Whoever answers "every night" is asked: "And who notices when the new one is worse?" By the end of this lesson you will be able to:
+
+- choose a trigger for new training, and give reasons for it,
+- recognise when a model is learning from itself,
+- let old and new compete against each other fairly,
+- find the slow deterioration that no alarm shows.
+
+*The water company in the examples is invented. Versions and studies are as of December 2026.*
+
+## Retraining triggers
+
+A water company has a model that says which pipes will probably burst. When should it be trained again? There are four possible triggers:
+
+| Trigger | Advantage | Disadvantage |
+|---|---|---|
+| **By the calendar:** every month | Simple, easy to plan | Sometimes for nothing, sometimes too late |
+| **Enough new data:** 5,000 new cases | Always worth it | Says nothing about whether it is necessary |
+| **It is getting worse:** score under 80% | Hits the core | Needs the truth, so it comes late |
+| **The inputs are changing** | Early | Often a false alarm, see the [last lesson](/learn/production/mlops/monitoring-drift) |
+
+Which one is the best? In 2026, researchers compared the calendar with two clever triggers in almost 4,000 runs. When the world changed suddenly or slowly, the **boring calendar** won. The clever ones reacted too late, or had already used up their budget on false alarms. Only when old conditions kept coming *back* were they ahead.
+
+So start with the calendar. In addition, an emergency trigger: "clearly worse → train now".
+
+**How often?** Less often than you think. A study of sales forecasts in retail from 2025 found that those who train more rarely are nearly always just as good, and save a lot of computing. You can find this out for your own model in an afternoon: take old data, pretend that it is January, train once, and look at how it gets worse from month to month.
+
+### With which data?
+
+"With all of it, of course, more is better." Not if the rules have changed:
+
+<VideoEmbed id="OeySGAorp84" title="More data, and the model gets worse" credit="SyntaxPilot" start={207} end={251} />
+
+| Which data? | Good if | Danger |
+|---|---|---|
+| **Everything** | The rules stay the same | Teaches old rules |
+| **Only the last few months** | The rules change | Forgets rare things: last winter's frost |
+| **Everything, recent counts more** | In between | One more dial that you have to set |
+
+For the water company: pipes age slowly, so everything. But frost only comes once a year. If the model only knows the last six months, it is surprised every winter.
+
+## Feedback loops
+
+Now back to the intensive care unit. There, the model has changed *what happens*, and later learned from what happened. This is called a **feedback loop**: the output of the model comes back as input.
+
+It has two forms. In the first, the model is **too successful**. In the second, it **proves itself right**:
+
+<VideoEmbed id="fq4gVY7-DAk" title="More police, more reported crimes, more police" credit="Quartic" start={206} end={268} />
+
+Where nobody looks, nothing is found. So the model learns: nothing happens there.
+
+Try out the first form. The water company inspects pipes that the model thinks are risky. An inspected pipe hardly bursts. What does the model learn from this next year?
+
+<OwnSuccess />
+
+Training every year is the *worst* of the three ways here. Worse than never training at all! The model swings: inspected → does not burst → "safe" → not inspected → bursts → "dangerous" → …
+
+And in no single year does anything look wrong. The model describes the data of the last year *perfectly*.
+
+### What helps?
+
+**1. Write down what you have done.** "Pipe 4711: inspected in March." Without this line, nobody can ever tell whether it was safe or was *made* safe. It costs nothing, and you cannot make up for it later.
+
+**2. Leave a small part to chance.** 50 of 1,000 pipes are not inspected, although the model warns. This is a yardstick: what would happen *without* the model? With pipes, that is all right. With patients, it is *not*. Then only number 1 helps, and people who know their way around this kind of statistics.
+
+**3. Look where the model does not look.** The other way round: now and then, inspect pipes that it thinks are safe. Reject a few fewer applicants for a loan than it suggests. Show a few products that it would not have chosen.
+
+A quick test for your own project: **"Would these data look different if the model did not exist?"** If yes, you have a loop.
+
+## Champion-challenger
+
+It is Sunday night, and the pipeline has trained a new model. Should it go live? Not just because it is newer.
+
+The current one is the **champion**. The new one is the **challenger**. It has to *earn* its place:
+
+<VideoEmbed id="OeySGAorp84" title="The new one has to win first" credit="SyntaxPilot" start={522} end={566} />
+
+Four rules make the fight fair:
+
+**1. The same exam for both,** with cases that *neither* of them has seen in training. Careful: the champion was trained in March. If March is in the exam, it knows the answers.
+
+**2. Fresh cases.** An exam from two years ago checks whether the model was good two years ago.
+
+**3. Clearly better, not a hair's breadth.** Each measurement fluctuates. If 0.1 points are enough, chance decides every Sunday, and the behaviour changes every week for nothing.
+
+**4. No group may lose.** Better overall, but worse for old cast-iron pipes: no.
+
+```python
+def challenger_wins(old, new, by_group, margin=0.02, loss=0.03):
+    """Errors: smaller is better. by_group: name -> (old, new)"""
+    if new > old * (1 - margin): return False, "not clearly better"
+    worse = [g for g, (o, n) in by_group.items() if n > o * (1 + loss)]
+    return (False, f"worse for {worse}") if worse else (True, "wins")
+
+print(challenger_wins(10.0, 9.9, {}))                                       # (False, 'not clearly better')
+print(challenger_wins(10.0, 9.0, {"iron": (12, 14), "plastic": (8, 6)}))    # (False, "worse for ['iron']")
+print(challenger_wins(10.0, 9.0, {"iron": (12, 11), "plastic": (8, 7)}))    # (True, 'wins')
+```
+
+If it wins, it still does not go live at once, but in small steps: [21.9](/learn/production/mlops/safe-deployment). A new model is a release, even if it came about automatically.
+
+**What if the challenger loses?** Then the champion stays. This is a completely normal result. But if it loses for the fourth time in a row, somebody should look: something is probably wrong with the data.
+
+## Avoiding silent degradation
+
+The most dangerous thing about an automatic pipeline is that it *always* delivers something. Broken data come in, a broken model comes out, and all the lights are green.
+
+So a pipeline needs places at which it **stops**:
+
+| Before what? | Stops if |
+|---|---|
+| Training | 30% fewer rows than usual, a column empty, labels implausible |
+| The fight | The training looks strange: error suddenly half as large. *Too good is suspicious too!* |
+| Going live | Not clearly better, one group worse |
+| After going live | Alarm in the first few days → back by itself |
+
+"Stop" means: *the old model carries on*, and a person gets a message. The old one is a few weeks old, but it was all right yesterday.
+
+### The slow slide
+
+There is one more trap that none of these checks finds. Each new model is a tiny bit worse than the last one, within what is allowed. After ten rounds, it is a lot, and nobody has done anything wrong.
+
+It is like a copy of a copy of a copy. The remedy: do not only compare with the *last* model. Also keep:
+
+- **A fixed old one.** The very first model, or the one from a year ago. Every challenger has to beat it too.
+- **A simple rule.** "Everything over 60 years old." If the clever model is hardly better any more, something is wrong, or you no longer need it.
+- **A curve over all versions,** and not only the last two points.
+
+### How much should run by itself?
+
+| Level | What happens automatically |
+|---|---|
+| **1** | Nothing. Somebody trains by hand when they think of it |
+| **2** | Training and comparing. *A person* presses the button |
+| **3** | Everything, with small steps and an automatic way back |
+
+Start with **2**. Look at ten reports. Would you have pressed "yes" every time the machine wanted to? Then go to 3. With loans, health or safety, 2 is often the right place for ever.
+
+**The water company** now trains twice a year, and not every night. Each inspection is recorded. 50 pipes remain without one. And on the wall there is a curve with all the models since 2021. Last autumn, the challenger lost for the first time. The reason was a file in which all the dates had slipped by a month. The old model carried on, and nobody noticed anything. Which is the nicest thing you can say about a pipeline.
+
+## Notebook
+
+In the notebook, you let a pipeline run for three years. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- compare calendar and alarm as triggers,
+- build a loop, and break it,
+- let champion and challenger compete, fairly and unfairly,
+- see how a model gets a little bit worse 20 times without any alarm.
+
+<OpenInColab notebook="notebooks/mlops/continuous-training.ipynb" />
+
+### Common mistakes
+
+- **Training every night,** because it is possible.
+- **Newer = better.**
+- **Always with all the data,** although the rules have changed.
+- **Not writing down what the model has caused.**
+- **An exam that the champion already knows.**
+- **Only comparing with the last model.**
+- **A pipeline that never stops.**
+- **Training with broken data,** because an alarm went off.
+
+## Interview questions
+
+<InterviewQA lesson="21-continuous-training" />
