@@ -1,0 +1,316 @@
+{
+  "lesson": "19-failure-modes",
+  "researched": "2026-12-27",
+  "questions": [
+    {
+      "id": "common-failures",
+      "tier": "must",
+      "question": "What are the most common ways in which agents fail? How do you recognise each one, and where do you repair it?",
+      "tests": "Loops/stalls, invented calls, silent tool errors, context rot, false completion; symptom vs origin; early decisive error; test before repair; layer of fix: code > tool > context > prompt > model.",
+      "answer": "**I divide them into five groups: it does not get anywhere, it invents something, it believes a wrong tool, it forgets, and it says \"done\" although it is not. For each group, there is a quick test. And I repair as far away from the model as possible: first in the code, then in the tool, and only at the end with a larger model.**\n\n*Example: an agent that takes stock in a hospital pharmacy.*\n\n| What I see | Quick test | Repair |\n|---|---|---|\n| Same query 30 times | Does the answer say *why* it is empty? | Better message of the tool |\n| Orders article `M-7731`, which does not exist | Is the number in an earlier answer? | Code only accepts numbers that were seen |\n| Counts 212 packs, there are 21 | Ask the tool something whose answer I know | The tool refuses unknown filters |\n| Suddenly orders from a blocked supplier | Is the rule still in the text it read? | Rule into the order tool |\n| \"Everything counted\" | Compare with the record | Accept only a finished list |\n\n**The most important experience: the place where it hurts is not the place where it began.** A study followed failed runs of coding agents step by step. The decisive mistake was typically in step 7, and in two thirds of the cases it was not visible when the agent stopped correcting it. So I read the record from the *front*.\n\n**And the second one: it is seldom a lack of ability.** In the same study, 58% of the decisive mistakes were not about \"cannot\". The agent had assumed something without checking, or had overlooked a requirement. A larger model does help a little. A check before the first expensive step helps more.\n\n**My order for repairs:**\n1. *Code* makes it impossible.\n2. *The tool* says clearly what went wrong.\n3. *The context* contains the right thing.\n4. *The prompt* asks for it.\n5. *A larger model* hopefully does it.\n\n**How do I know that it is repaired?** I let the old and the new version run ten times each from the recorded beginning. If the old one does not fail there, I have not reproduced the mistake, and know nothing.",
+      "followUps": [
+        "Which group is the most expensive one in your experience?",
+        "How do you find out which failures you should repair first?",
+        "What changes if a stronger model comes out?"
+      ],
+      "mistakes": [
+        "Listing names without tests.",
+        "Repairing the last step.",
+        "A stricter prompt for everything."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2607.09510",
+        "https://arxiv.org/abs/2607.28802",
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/failure-modes"
+      ],
+      "reported": []
+    },
+    {
+      "id": "invented-calls",
+      "tier": "must",
+      "question": "Your agent calls a tool that does not exist, or invents an order number. Why does this happen, and what do you do about it?",
+      "tests": "Token prediction w/ plausible names; raw JSON vs constrained; four forms; closed-world check; ids from seen set / pick from list; error message as repair; name collisions; when to stop; measure.",
+      "answer": "**The model writes the most probable next text. If a tool called `cancel_order` would make sense, it is probable, no matter whether it exists. So I check each call in code before it runs: does the tool exist, do the fields exist, and has this number appeared before? If not, a helpful message goes back.**\n\n*Example: an agent for a theatre's tickets.*\n\n| Invented | Who notices? | Protection |\n|---|---|---|\n| Tool `cancel_order` | Code, always | List of tools |\n| Field `seat_row` | Code, always | Schema |\n| Order `T-5520` | Code, nearly always | Must be in an earlier answer, or from the customer |\n| \"I have cancelled it\" | Only a look into the system | Check in the world |\n\n**The message decides whether it helps.** \"Error\" leads to the next guess. This leads to the goal: *\"There is no tool 'cancel_order'. There are: find_order, change_order, refund. For a cancellation: change_order with status 'cancelled'.\"*\n\n**Better than checking: do not let it type at all.** If the customer has three orders, the model gets three to choose from: 1, 2 or 3. Then it cannot invent one. A large marketplace did this, and the share of actions with an invented target fell from about 2% to 0 in the test.\n\n**What influences how often it happens?**\n- *How the call is written.* With the provider's tool interface, it is rare. If the model writes the call as free text, it happens much more often. In a test: 3 cases against 34.\n- *Size* of the model: hardly, for invented tools. This surprises many people.\n- *Similar names.* Two servers that both have `search`. I put the name of the server in front.\n- *A tool that is missing.* If an action is asked for all the time and does not exist, the model is not wrong. **I have forgotten a tool.** So I count the invented names. This is a free wish list.\n\n**And how often may it try?** Twice. After the third invalid call in a row, something fundamental is wrong. Then it asks a person.\n\n**What the check cannot do:** an order number that exists and belongs to *somebody else*. For this, the tool itself has to check whether the order belongs to this customer. This is not about hallucination, but about rights.",
+      "followUps": [
+        "A field is optional, and the model guesses its value. How do you notice?",
+        "How do you check a number that the customer has misspelled?",
+        "What do you do with values that the model has calculated itself?"
+      ],
+      "mistakes": [
+        "\"A larger model solves this.\"",
+        "Only answering with \"Error\".",
+        "Forgetting whether the number belongs to this customer."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2609.19425",
+        "https://arxiv.org/abs/2609.05758",
+        "https://github.com/pallavi-shekhar/ai-engineering-interview-questions-company-wise",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/failure-modes"
+      ],
+      "reported": []
+    },
+    {
+      "id": "prove-context-rot",
+      "tier": "must",
+      "question": "Your agent works well for 20 steps and badly after 80. A colleague says: \"That is context rot.\" How do you find out whether this is true, and what do you do then?",
+      "tests": "Alternatives: compounding, harder late steps, lost info by summary/harness; experiment: fresh context same facts; check what was read; baseline p^n; repairs; hard rules in code; restart.",
+      "answer": "**Perhaps. But there are three other explanations, and each one needs a different repair. I take the step in which it fails and give it to a fresh agent, with the same facts and without the long history. If it works there, the length was to blame. If not, the step is simply difficult.**\n\n*Example: an agent that transfers 200 patient files into a new system.*\n\n**What could it be?**\n\n| Explanation | Sign |\n|---|---|\n| Context rot | A fresh agent can do the same step |\n| Many steps, many chances | Mistakes are spread evenly over all steps |\n| Late steps are harder | A fresh agent fails, too |\n| Something got lost | The rule is no longer in the text at all |\n\n**First the calculation.** If each step works with 99%, 20 steps are without a mistake in 82% of the runs, and 80 steps in only **45%**. So \"bad after 80\" can be completely normal, without any rot. I compare: is the share of mistakes *per step* higher at the end than at the beginning?\n\n**Then I look at what the model really read** in step 74. Very often, the answer is there: the history was summarised in step 60, and the summary said \"transfer the files\" but not \"leave out patients who have objected\". Then the model has not forgotten anything. *We* have deleted it.\n\n**Then the experiment.** Step 74 with a fresh agent, ten times: right in 10. With the long history: right in 4. *Now* I say context rot, too.\n\n**What I do then:**\n1. **Hard rules out of the text.** Whether a patient has objected is checked by the tool. This never rots.\n2. **Cut the work.** 200 files are not one task but 200. Each file gets a fresh agent with half a page of instructions. This is by far the best solution here.\n3. **A list outside.** Done, open, problems. In a file, not in the conversation.\n4. If it has to be one long run: keep rules word for word, repeat the goal at the end of the text, throw away old answers of tools.\n\n**What I would not do:** buy a model with a larger window. More space does not mean that it reads better.",
+      "followUps": [
+        "The tasks depend on one another. Can you still cut them?",
+        "How do you measure the share of mistakes per step?",
+        "From which length on do you shorten?"
+      ],
+      "mistakes": [
+        "Calling everything context rot.",
+        "Not calculating how mistakes add up.",
+        "Only shortening, without looking at what is lost."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2607.27283",
+        "https://arxiv.org/abs/2602.07962",
+        "https://arxiv.org/abs/2607.09510",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/failure-modes"
+      ],
+      "reported": []
+    },
+    {
+      "id": "silent-200",
+      "tier": "must",
+      "question": "A tool answers with 200 OK, but the data are wrong or incomplete. The agent passes them on with full confidence. How do you prevent this?",
+      "tests": "Silent failures; examples ignored filter, truncation; tool contract strictness; invariants (change filter → count changes; sum; known answer; total vs returned); withhold vs warn; provenance; abstain; monitoring.",
+      "answer": "**The agent cannot see that something is missing. So the check must not be left to it. My code asks questions to which a correct answer must fit, and withholds wrong data instead of adding a warning. And I make my own tools strict: an unknown field is an error, and never something that is ignored.**\n\n*Example: an agent that writes reports about air quality for a city. It asks an official database for values \"in May, station North\".*\n\n**How does it go wrong?**\n- The field is called `station_name`, and the agent wrote `station`. The database ignores it and returns *all* stations.\n- There are 5,000 values, and 1,000 come. Nowhere does it say that there are more.\n- A station was switched off and reports 0. Zero is not \"clean air\".\n\nThis is not rare. In a test with 15 public databases, 11 answered at least one mistake in the question silently, once with a number 691 times too large.\n\n**Checks that need no knowledge of the topic:**\n\n| Question | Finds |\n|---|---|\n| Does the number change if I change the filter? | Ignored filters |\n| Did as many rows come as the total says? | Cut-off answers |\n| Is each row in May, at station North? | Wrong selection |\n| Does a question with a known answer still work? | Broken service |\n\nThe third one is the simplest and the strongest: I check the *answer* against the *question*. Four lines of code.\n\n**What happens if a check fails?** Here is the surprising part. In the same study, a warning to the model hardly helped: 70% of the answers stayed wrong. When the data were held back, it was under 2%. So the agent gets: *\"The answer did not fit your question and was discarded. The field 'station' does not exist. Allowed: station_name.\"* With this, it usually manages by itself.\n\n**If it stays wrong,** the report says: \"No reliable values for station North.\" An honest gap is better than a beautiful wrong number.\n\n**And at the source:** for our own tools, unknown fields are an error from today on. Each answer says how many entries there are in total. And \"nothing found\" is something different from \"no access\" and \"station switched off\".",
+      "followUps": [
+        "Checking with a second query doubles the calls. Is it worth it?",
+        "What do you do with a service that you cannot change?",
+        "How do you find such mistakes that have already happened?"
+      ],
+      "mistakes": [
+        "Writing \"check the data\" in the prompt.",
+        "Only looking at the status code.",
+        "A warning instead of a stop."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.20595",
+        "https://arxiv.org/abs/2611.28341",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/failure-modes"
+      ],
+      "reported": []
+    },
+    {
+      "id": "hanging-jobs",
+      "tier": "often",
+      "question": "You get a job queue in Python. Users report: failed jobs stay on \"waiting\" forever, and jobs with async never run. How do you find the mistakes, and how do you prove the repair?",
+      "tests": "Reproduce first; state machine; exception swallowed in worker thread; missing finally; coroutine never awaited; thread dies silently; tests per fix with events not sleep; terminal states; timeouts.",
+      "answer": "**I first write a small test for each complaint that fails. Then I read the way of one job from start to finish, and ask at each place: what happens here if an error is raised? Both complaints usually have the same root: somebody has thrown away a signal.**\n\n```python\nimport asyncio, inspect\n\nclass Queue:\n    def __init__(self):\n        self.jobs, self.state, self.error = [], {}, {}\n    def add(self, name, fn):\n        self.jobs.append((name, fn)); self.state[name] = \"waiting\"\n\n    def run_old(self):\n        for name, fn in self.jobs:\n            try:\n                fn()                               # 1: a coroutine is created, and never started\n                self.state[name] = \"done\"\n            except Exception:\n                pass                               # 2: the error disappears, the state stays\n\n    def run(self):\n        for name, fn in self.jobs:\n            self.state[name] = \"running\"\n            try:\n                result = fn()\n                if inspect.isawaitable(result):\n                    asyncio.run(asyncio.wait_for(result, timeout=5))\n                self.state[name] = \"done\"\n            except Exception as e:\n                self.state[name], self.error[name] = \"failed\", repr(e)\n\ndef make():\n    q, ran = Queue(), []\n    async def report(): ran.append(\"report\")\n    def broken(): raise ValueError(\"no paper\")\n    q.add(\"print\", broken); q.add(\"report\", report)\n    return q, ran\n\nimport warnings; warnings.simplefilter(\"ignore\")\nq, ran = make(); q.run_old()\nprint(q.state, ran)  # {'print': 'waiting', 'report': 'done'} []\nq, ran = make(); q.run()\nprint(q.state, ran)  # {'print': 'failed', 'report': 'done'} ['report']\n```\n\n**The second mistake is the worse one.** \"Waiting\" at least looks strange. The async job says *\"done\"*, and nothing happened. Python only gives a quiet warning: *coroutine was never awaited*. I turn such warnings into errors in the tests.\n\n**How do I find this in an unfamiliar project?** I draw the states: waiting → running → done or failed. Then I ask two questions for each arrow: who sets it, and what happens if it is not reached? Each state that can be entered and never left is a mistake.\n\n**What I check in addition:**\n- *The worker thread itself.* If an error leaves its loop, the thread dies silently. From then on, **all** jobs are waiting. So there is a `try` around the whole loop as well, and a sign of life.\n- *Restart.* After a crash, jobs are on \"running\", and nobody is working on them. They need an expiry time.\n- *Errors that are not `Exception`,* such as a cancelled task.\n\n**The tests:** one for each complaint, which was red before. Without `sleep`: I wait for a signal that the job sets itself. A test with `sleep(1)` is slow, and fails at some point on a busy computer.\n\n**What does this have to do with agents?** Everything. \"Waiting\" forever is the frozen agent. And \"done\" without having done anything is the agent that says \"I have sent the email\".",
+      "followUps": [
+        "A job blocks without raising an error. What do you do?",
+        "Two workers take the same job. How do you prevent this?",
+        "How do you test the crash of a worker?"
+      ],
+      "mistakes": [
+        "Changing something before the mistake is reproduced.",
+        "`except: pass`.",
+        "Tests with sleep."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/debug-a-python-job-scheduler-failed-jobs-stuck-in-pending-and-async-jobs-never-run",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/failure-modes"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-a-python-job-scheduler-failed-jobs-stuck-in-pending-and-async-jobs-never-run"
+        }
+      ]
+    },
+    {
+      "id": "half-json",
+      "tier": "often",
+      "question": "The answer of a model arrives piece by piece as JSON, only with texts and nested lists. Write a function that turns the unfinished beginning into the value so far. When may you act on it?",
+      "tests": "Recursive descent with end-of-input as valid; escapes incl. partial; comma then end; empty; never act on partial args; complexity; tests: every prefix; streaming UI vs tool calls.",
+      "answer": "**I read it like a normal JSON reader, with one difference: \"the text ends here\" is allowed everywhere, and then returns what is there so far. For the display, I use this. For actions, never: a half amount is a wrong amount.**\n\n```python\nimport json\n\ndef partial(text):\n    i = 0\n    def value():\n        nonlocal i\n        while i < len(text) and text[i] in \" \\n\\t,\":\n            i += 1\n        if i == len(text):\n            return None\n        if text[i] == '\"':\n            i += 1\n            out = []\n            while i < len(text) and text[i] != '\"':\n                if text[i] == \"\\\\\":\n                    size = 6 if text[i + 1:i + 2] == \"u\" else 2\n                    if i + size > len(text):               # the escape is cut off: leave it out\n                        i = len(text)\n                        break\n                    out.append(json.loads('\"' + text[i:i + size] + '\"'))\n                    i += size\n                else:\n                    out.append(text[i])\n                    i += 1\n            i += 1\n            return \"\".join(out)\n        i += 1                                             # it is \"[\"\n        items = []\n        while i < len(text) and text[i] != \"]\":\n            item = value()\n            if item is not None:\n                items.append(item)\n        i += 1\n        return items\n    return value()\n\nprint(partial('[\"milk\", [\"bread\", \"bu'))  # ['milk', ['bread', 'bu']]\nprint(partial('[\"milk\", '))  # ['milk']\nwhole = '[\"a\\\\n\\\\u00e9\", [], [\"x\", [\"y\"]]]'\nprint(partial(whole) == json.loads(whole))  # True\nprint(all(partial(whole[:n]) is not None for n in range(1, len(whole))))  # True\n```\n\n**The last line is my favourite test:** for *every* cut, from the first character to the last but one, it must return something and not crash. It finds the nasty places by itself: in the middle of `\\\\n`, directly after a comma, directly after `[`.\n\n**Effort:** each character once, so O(n). But be careful: if I start from the beginning after each new piece, it becomes O(n²) in total. For a chat, this does not matter. For 2 MB, I would keep the state and only read what is new.\n\n**When may I act on it?**\n\n| Use | Half value allowed? |\n|---|---|\n| Show text while it is being written | Yes |\n| Fill a list on the screen | Yes, mark the last entry as unfinished |\n| **Call a tool** | **No** |\n\n`\"amount\": \"15` can become 15, 150 or 1,500. `\"delete\": [\"old` can become \"old_backup\" or \"old\". So a tool only runs when the text is complete **and** the check of all fields was successful.\n\n**And if it never becomes complete?** The connection breaks, or the length limit is reached. Then the reason for the end says so. A cut-off call is thrown away and requested again. *Repairing* it by adding brackets is tempting, and wrong: then the text is valid, but the content is incomplete.",
+      "followUps": [
+        "How do you extend this to numbers? What is special about them?",
+        "How do you show the user that something is unfinished?",
+        "The model writes a sentence before the JSON. What do you do?"
+      ],
+      "mistakes": [
+        "Adding brackets and running the tool.",
+        "Not testing cuts inside an escape.",
+        "Reading everything again for each new piece."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/parse-a-truncated-streaming-json-prefix-of-strings-and-nested-arrays",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/failure-modes"
+      ],
+      "reported": [
+        {
+          "company": "Listen Labs",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/parse-a-truncated-streaming-json-prefix-of-strings-and-nested-arrays"
+        }
+      ]
+    },
+    {
+      "id": "guardrails-fallback",
+      "tier": "often",
+      "question": "Your product depends on a language model. Design what happens when it fails, answers slowly, or writes something that must not go out.",
+      "tests": "Failure classes; checks before/after; order cheap→expensive; fallback ladder; timeouts/circuit breaker; second provider caveats; degrade gracefully; fail closed vs open by risk; tests by injection; measure trigger rate.",
+      "answer": "**I separate three cases: no answer, a late answer, and a bad answer. For each one, there is a ladder of ever simpler solutions. On the last step stands something that works without any model. And I decide beforehand for each function: if in doubt, stop or continue?**\n\n*Example: an assistant of an electricity company. It explains bills and accepts meter readings.*\n\n**1. The way of a request:**\n\n| Station | Checks | If not |\n|---|---|---|\n| Before | Length, language, is it about electricity? | Friendly fixed answer |\n| Model | Finished within 8 seconds? | Next step of the ladder |\n| After, code | Right form? Are all amounts on the bill? | One new attempt with the reason |\n| After, small model | Promises, advice, tone | Hand over to a person |\n| Before an action | Is the reading plausible? | Ask the customer |\n\nThe cheap checks come first. An amount that is not on the bill needs no second model, but a comparison.\n\n**2. The ladder for \"no answer\":**\n1. One more attempt, after a short pause.\n2. A second model, tested beforehand. Not only connected: its answers have to be checked with the *same* test set.\n3. Fixed answers for the 20 most frequent questions.\n4. A form: \"We will call you back today.\" This always works.\n\nIf the first model fails five times in a row, I do not ask it for a minute. Otherwise each customer waits for 8 seconds for nothing.\n\n**3. When in doubt, stop or go on?**\n\n| Function | In doubt |\n|---|---|\n| Explain a bill | Go on, with \"please check with us\" |\n| Accept a reading | Stop and ask |\n| Change the payment plan | **Stop.** A person |\n\nIf the *checker* itself fails, the same table applies. Many people forget this: the filter is down, and everything goes out unchecked.\n\n**4. What do people see?** Never \"Error 500\", and never an invented answer. \"I cannot look at your bill at the moment. Shall I send you the answer by email?\"\n\n**5. How do I test it?** I break it on purpose. Once a week in the test system: the model does not answer, answers after 40 seconds, returns half an answer, returns nonsense. A ladder that nobody has ever climbed does not hold.\n\n**6. What do I watch?** How often each step is used. If the second model suddenly answers 30% of the questions, I want to know, even if no customer complains. And how often a check stops something *wrongly*. A filter that blocks every tenth good answer will soon be switched off by somebody.",
+      "followUps": [
+        "The second provider has a slightly different style. Is this a problem?",
+        "How do you keep the checks from doubling the waiting time?",
+        "Who may switch off a check?"
+      ],
+      "mistakes": [
+        "Only planning for \"no answer\".",
+        "A second model that was never tested.",
+        "Not deciding what happens if the filter fails."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-guardrails-and-fallback-for-llm-reliability",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/failure-modes"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-guardrails-and-fallback-for-llm-reliability"
+        }
+      ]
+    },
+    {
+      "id": "healthy-metrics",
+      "tier": "often",
+      "question": "Tell me about a system that failed from time to time, although all the usual numbers looked healthy. How did you find the cause?",
+      "tests": "Behavioural STAR; why dashboards green; reproduce rate; group by dimension; narrow with evidence; hypotheses eliminated; root cause; time honest; prevention; what learned; own contribution.",
+      "answer": "**I tell it in five parts: what did people notice, why did the numbers not show it, how did I narrow it down, what was it, and what is different today? The interviewer mainly wants to hear the second and the third part. It is allowed to have taken a long time.**\n\n*This is an example of how such an answer can sound. Use your own story.*\n\n**What happened.** \"We had an assistant for appointments at 60 dental surgeries. About once a day, a surgery called: a patient was standing there, and there was no appointment. All numbers were good: 0.1% errors, 2 seconds.\"\n\n**Why the numbers were blind.** \"We measured whether the *calls* worked. All of them did. Nobody measured whether an appointment *existed* afterwards. So my first step was not a search, but a new number: each night, compare confirmed with really entered. It showed 9 per day, and not one. The others had simply not complained.\"\n\n**Narrowing down.** \"With 9 cases a day, I could compare. I made a table with everything I knew: surgery, time, length of the conversation, model version. Three suspicions turned out to be wrong:\"\n\n| Suspicion | What spoke against it |\n|---|---|\n| The new model | Cases existed before as well |\n| One surgery's calendar | 31 different surgeries |\n| High load | Just as frequent at night |\n\n\"Then I saw it: in all cases, the patient had *changed* the time during the conversation. The agent called 'move' for an appointment that was only reserved. The calendar answered 200, with a note in the text: 'nothing to move'. Nobody read this note.\"\n\n**The repair.** \"Three lines: if nothing was moved, it is an error. It took me four days to find, and twenty minutes to repair.\"\n\n**What stayed.** \"The nightly comparison is still running. For each new action, we ask beforehand: *how will we know that it really happened?* In addition, I looked for other calls with such a note. There were two.\"\n\n**What I would do differently.** \"On the first day, I read 40 conversations, looking for a strange answer of the model. I should have built the comparison first. Without a number, I was fishing.\"\n\n**What makes the answer good:**\n- A clear *reason* for the green lights.\n- Suspicions that were wrong. This shows that it was a search and not luck.\n- \"I\" and not only \"we\".\n- An honest number for the time.\n- Something that still works today.",
+      "followUps": [
+        "How did you convince the others that there was a problem at all?",
+        "What would you have done if you had not found it after two weeks?",
+        "Which numbers do you distrust today?"
+      ],
+      "mistakes": [
+        "Only telling about the solution.",
+        "Not explaining why nobody noticed.",
+        "A story without wrong suspicions."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/finding-the-root-cause-of-an-intermittent-failure-when-the-obvious-metrics-look-healthy",
+        "https://arxiv.org/abs/2606.09863",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/failure-modes"
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/finding-the-root-cause-of-an-intermittent-failure-when-the-obvious-metrics-look-healthy"
+        }
+      ]
+    },
+    {
+      "id": "unknown-question",
+      "tier": "often",
+      "question": "Users ask your assistant something that it cannot reliably answer. How does it notice this, and what does it do instead of inventing something?",
+      "tests": "Types of not-knowing: missing fact, outdated, ambiguous, personal, unanswerable; decision policy answer/ask/search/tool/decline; signals: retrieval evidence, consistency, classifier; costs asymmetric; metrics coverage vs accuracy; calibration; UX.",
+      "answer": "**\"I don't know\" has different reasons, and each one has its own way out: ask, look it up, use a tool, or honestly decline. I do not decide with the model's feeling, but with evidence: is there a source for the central statement? If not, it does not go out as a fact.**\n\n*Example: the assistant of a botanical garden.*\n\n| Question | Why does it not know? | What does it do? |\n|---|---|---|\n| \"Is the palm house open today?\" | Changes daily | Look into the opening times |\n| \"Is it poisonous?\" | Unclear what \"it\" is | Ask: which plant? |\n| \"What did my ticket cost?\" | Personal | Look into the order, after login |\n| \"Will the orchid bloom in May?\" | Nobody knows for sure | Say what is usual, and that it varies |\n| \"Which mushroom is this, can I eat it?\" | Dangerous | Do not answer. Refer to an expert |\n\n**How does it notice?** Three signals, from the strongest to the weakest:\n\n1. **The kind of question.** A small classifier decides before the answer: does it need current facts, personal data, or is it dangerous? This is a rule, and not a feeling.\n2. **Evidence.** For each fact in the answer, there must be a place in the sources. No place, no fact.\n3. **Agreement.** Ask three times. If the year is different each time, it is guessed. This costs three times as much, so I only do it for important questions.\n\nSimply asking the model \"How sure are you?\" helps a little, but it is often sure of wrong things.\n\n**The hard part is the balance.** An assistant that always says \"I don't know\" never makes a mistake. So I always measure *two* numbers together:\n\n| | Answers | of these right |\n|---|---|---|\n| Version A | 95% | 84% |\n| Version B | 80% | 96% |\n\nWhich one is better? For opening times, A is annoying: people stand in front of a closed door. So the limit differs for each kind of question. With poisonous plants, it is much stricter.\n\n**What does a good \"no\" look like?** Not \"I can't help you with that\". But: *\"I could not find whether the palm house is open on public holidays. The office knows: here is the number, open until 5 pm.\"* What did I look for, what did I not find, how do you go on?\n\n**And afterwards?** Each \"I don't know\" is stored. If 40 people ask about dogs, no better model is needed, but one sentence on the web page.\n\n**The test set** contains one third of questions that *cannot* be answered. Without them, a model that always answers wins every test.",
+      "followUps": [
+        "The sources contradict each other. What does it say?",
+        "How do you keep it fast for simple questions?",
+        "A user insists: \"Just guess!\" What does it do?"
+      ],
+      "mistakes": [
+        "Only asking the model for its certainty.",
+        "Only measuring how often answers are right.",
+        "An \"I don't know\" without a way on."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-chatbot-fallback-for-unknown-questions",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/failure-modes"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-chatbot-fallback-for-unknown-questions"
+        }
+      ]
+    },
+    {
+      "id": "accuracy-incident",
+      "tier": "senior",
+      "question": "It is 9 o'clock. Since midnight, wrong decisions of your system have risen from 2.0% to 3.1% for one group of users, 120,000 cases. The finance department wants a solution within 24 hours. How do you lead this?",
+      "tests": "Verify signal & significance; quantify; stop bleeding with reversible action; hypotheses by time/segment; owners; comms cadence; rollback triggers; side effects; backfill/correct harmed; all-clear criteria; postmortem prevention.",
+      "answer": "**First I check whether it is real and how many people are affected. Then I limit the damage with something that can be undone. Only then do I look for the cause. And I tell everybody at fixed times what I know and what I do not know.**\n\n*Example: an agent decides about travel expenses. It affects people under 25.*\n\n**9:00–9:30, is it real?**\n- 120,000 cases, 2.0% would be 2,400 wrong ones. It is 3,720. By chance, it varies by about ±100. So yes, it is real: **1,320 too many.**\n- Are the *cases* wrong, or the *measurement*? Has the check itself changed at midnight? I have 50 cases judged by hand.\n- One person leads, one searches, one writes. I lead, so I do not search myself.\n\n**9:30–10:30, limit it.**\n\n| Possibility | Undo? | Side effect |\n|---|---|---|\n| Back to yesterday's version | Yes | Loses last night's other changes |\n| This group goes to people | Yes | About 13,000 cases per hour. Far too many |\n| Stricter limit for this group | Yes | Good cases wait longer |\n\nI take the first one, if something was changed at midnight. If not: only the *unsure* cases of this group go to people. I write down beforehand: if the queue is longer than 2,000, we stop this.\n\n**10:30–14:00, the cause.** \"Since midnight\" and \"only under 25\" are two strong clues. What happens at midnight *and* has to do with age?\n1. A change last night. I look at the list of all changes, also those of other teams.\n2. A nightly job: a table with ages is empty or shifted. → Compare the fields of 100 cases before and after midnight.\n3. Something outside: a new youth ticket since the first of the month. → Look at the amounts.\n\nFor each suspicion, one query and one person, 45 minutes. Then we meet.\n\n**Messages:** at 9:30, 11, 14 and 17 o'clock, always in the same form. *What do we know? What are we doing? What don't we know yet? When is the next message?* The first one: \"It is real, about 1,300 people. No new wrong decisions since 10:15. We do not know the cause yet.\"\n\n**\"All clear\" only if** the rate has been below 2.2% for six hours, the cause can be reproduced, and the repair works on last night's cases.\n\n**The part that is often forgotten: the 1,320 people.** Which decisions were wrong *to their disadvantage*? They are corrected, without them having to ask. I plan this already in the morning, as it takes longer than the repair.\n\n**Afterwards:** a check per group that rings at 1 o'clock and not at 9. And nightly tables are checked for empty fields before anybody uses them.\n\n**What do I tell the finance department?** \"The damage has been stopped since 10:15. The cause: by 14:00, I'll tell you either what it is or what it is not.\" I promise the first one, and not the second.",
+      "followUps": [
+        "Yesterday's version cannot be restored. What now?",
+        "The cause has not been found after 24 hours. What do you do?",
+        "How do you prevent the check per group from ringing every day?"
+      ],
+      "mistakes": [
+        "Looking for the cause first, while it goes on.",
+        "Everybody searches, and nobody leads.",
+        "Forgetting the people who were affected."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/lead-structured-response-to-accuracy-incident",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/failure-modes"
+      ],
+      "reported": [
+        {
+          "company": "CVS Health",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/lead-structured-response-to-accuracy-incident"
+        }
+      ]
+    },
+    {
+      "id": "check-the-report",
+      "tier": "senior",
+      "question": "Your agent writes: \"I have checked all 40 files.\" Write a check that compares its final report with what it really did. What can it prove, and what not?",
+      "tests": "Overclaim evidence; transcript as ground truth; opened vs fully read; scope from code not agent; truncated reads; claims typed structure; opened ≠ understood; planted defects; feedback loop; honest gap allowed; subagents.",
+      "answer": "**The record is the truth, and the report is only a claim. My code knows which files belonged to the task, and which ones were really opened, completely or only partly. The difference goes back to the agent. But this proves that it looked. Whether it understood needs a second test: mistakes that I have hidden myself.**\n\n```python\ndef compare(wanted, record, claimed):\n    read = {}\n    for step in record:\n        if step[\"tool\"] == \"read\" and step[\"ok\"]:\n            read.setdefault(step[\"file\"], set()).update(range(step[\"start\"], step[\"end\"]))\n    full = {f for f, size in wanted.items() if len(read.get(f, ())) >= size}\n    partly = {f for f in wanted if f in read} - full\n    never = set(wanted) - full - partly\n    return {\"full\": sorted(full), \"partly\": sorted(partly), \"never\": sorted(never),\n            \"claimed too much\": sorted(set(claimed) - full)}\n\nwanted = {\"loan.py\": 120, \"fees.py\": 300, \"dates.py\": 80, \"mail.py\": 60}      # file: number of lines\nrecord = [\n    {\"tool\": \"read\", \"file\": \"loan.py\", \"start\": 0, \"end\": 120, \"ok\": True},\n    {\"tool\": \"read\", \"file\": \"fees.py\", \"start\": 0, \"end\": 200, \"ok\": True},   # cut off after 200 lines\n    {\"tool\": \"read\", \"file\": \"mail.py\", \"start\": 0, \"end\": 60, \"ok\": False},   # no access\n    {\"tool\": \"search\", \"file\": \"dates.py\", \"ok\": True},                        # only searched, not read\n]\nr = compare(wanted, record, claimed=list(wanted))\nprint(r[\"full\"], r[\"partly\"], r[\"never\"])  # ['loan.py'] ['fees.py'] ['dates.py', 'mail.py']\nprint(r[\"claimed too much\"])  # ['dates.py', 'fees.py', 'mail.py']\n```\n\n**Three things in it are on purpose:**\n- **`wanted` comes from my code,** and not from the agent. Otherwise it leaves out a file and never mentions it.\n- **\"Opened\" is not \"read\".** Many tools cut off after some lines. `fees.py` was opened, and a third is missing.\n- **A failed attempt does not count.** But it is in the report as \"never\", and I want to know why.\n\n**Is this necessary?** In a study with eight current models, at least one file was never opened in 68% of the runs. In 80% of these, the final report was misleading. Not out of malice: \"I have checked everything\" is simply the usual last sentence of such texts.\n\n**What do I do with the difference?** Not shout at the agent, but give it work: *\"Not yet read: dates.py, mail.py, fees.py from line 200 on. Continue.\"* At most three rounds. After that, the report itself contains the gap. An honest gap is a good result.\n\n**What does this check NOT prove?**\n\n| | Proven? |\n|---|---|\n| The file went through the model | Yes |\n| It paid attention | No |\n| It understood it | No |\n| Its judgement is right | No |\n\nFor this, I hide mistakes. In 5 of 40 files, I build in one that I know. If it finds four of them, I trust its \"nothing found\" in the others more. If it finds one, the review is worthless, no matter how complete it was.\n\n**With helpers,** the main agent only knows what they *say*. So their records belong in the comparison as well. Otherwise the false \"done\" only moves one level down.",
+      "followUps": [
+        "The agent reads with a command such as `cat *.py`. How do you count this?",
+        "How do you hide mistakes so that the agent does not recognise them as a test?",
+        "The task is \"look at the most important files\". What do you compare with?"
+      ],
+      "mistakes": [
+        "Asking the agent whether it is sure.",
+        "Counting \"opened\" as \"read\".",
+        "Believing that complete means good."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2609.20812",
+        "https://arxiv.org/abs/2606.09863",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/failure-modes"
+      ],
+      "reported": []
+    },
+    {
+      "id": "whose-fault",
+      "tier": "senior",
+      "question": "The model team says: \"The tools are bad.\" The tool team says: \"The model is bad.\" Both have examples. How do you settle this with facts?",
+      "tests": "Interaction taxonomy; swap experiments; perfect-tool replay; perfect-decision scripted; hop inspection what was sent vs received; ablation 2x2; label sample blind; both wrong/harness/test wrong; assign repair not blame.",
+      "answer": "**I do not discuss individual examples, but replace one side at a time by something perfect. If the failures disappear with perfect tools, it was the tools. If they stay, it was the model. And I look at a third place about which nobody in the room speaks: everything in between.**\n\n*Example: an agent of a parcel service. It fails in 200 of 1,000 deliveries that have to be moved.*\n\n**1. The experiment.** I take 100 of the failed cases, and run each one five times in three variants:\n\n| Variant | Solved |\n|---|---|\n| As now | 12% |\n| **Perfect tools**: answers written by hand, complete and clear | 61% |\n| **Perfect decisions**: a script calls the right tools in the right order | 48% |\n\nWhat do I read from this? With perfect tools, half of the failures disappear. But even perfect decisions only solve 48%, so in the other half, the *tools* cannot do it at all. Both are right, and the tools have the larger share.\n\n**2. The space in between.** Now I compare, for 30 cases, *character by character*: what did the model write, and what arrived at the tool? In between are a parser, a conversion, perhaps a queue. A study of real sessions found that the way through the program changed 12% of the more complicated commands, for example those with special characters. Usually, no error was reported. And whoever only read the record blamed the model in 95% of the cases, although it was the way in more than half of them.\n\nWith us: addresses with an apostrophe were cut off. 14 of the 30 cases! It belonged to neither team.\n\n**3. Is the test right?** I have ten \"failures\" judged by a person. In two of them, the agent had done it well, and only differently from what the test expected.\n\n**4. The result is a table for repairs, and not a verdict:**\n\n| Cause | Share | Who? |\n|---|---|---|\n| Conversion on the way | 35% | Nobody yet. From today: tool team |\n| Tool answers unclear | 25% | Tool team |\n| Wrong decision | 25% | Model team |\n| Test wrong | 10% | Test team |\n| Unclear | 5% | |\n\n**How do I keep the peace?** Both teams get the *same* 100 cases, before I start. And each one writes down its forecast. When the result is there, nobody says \"typical\". Usually, both are a little ashamed, and then it goes quickly.\n\n**What stays:** each run stores both, what was sent *and* what arrived. The next time, the discussion takes ten minutes.\n\n**A last thought:** \"whose fault\" is often the wrong question. An unclear tool answer can be repaired in the tool in one day, or with a better model in half a year. The one who can repair it more cheaply repairs it. No matter whose fault it is.",
+      "followUps": [
+        "How do you build perfect tool answers without giving away the solution?",
+        "The two shares add up to more than 100%. How is this possible?",
+        "A new model solves 80% with the old tools. Do you still repair them?"
+      ],
+      "mistakes": [
+        "Discussing single examples.",
+        "Overlooking the conversion in between.",
+        "Not checking whether the test is right."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2607.28802",
+        "https://arxiv.org/abs/2610.04375",
+        "https://aiconceptory.vercel.app/learn/agents/agent-reliability/failure-modes"
+      ],
+      "reported": []
+    }
+  ]
+}

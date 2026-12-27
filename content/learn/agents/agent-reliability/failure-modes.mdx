@@ -3,10 +3,260 @@ title: "Failure modes and fixes"
 description: "Recognise and fix the common ways agents fail."
 id: "19-failure-modes"
 number: "19.6"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 10
+minutes: 24
 difficulty: advanced
 topics: ["Loops and stalls","Hallucinated tool calls","Context rot","A fix for each"]
 ---
+
+A garden centre has an agent that orders plants. One morning, somebody types: *"40 hedge plants, please. They must arrive before 15 March."* The agent searches, compares, orders, and writes: *"Done! Delivery before 15 March."*
+
+The plants arrive on 9 April.
+
+The team meets. Everybody has an explanation. *The model is too stupid.* So they try a larger one. *The prompt is not strict enough.* So now it says in capital letters: ALWAYS CHECK THE DELIVERY DATE. *The conversation was too long.* So they shorten it. After two weeks, it happens again.
+
+Then somebody reads the record, line by line. In the very first step, the agent asked the shop for offers with `deliver_before`. The field is called `delivery_before`. The shop did not know the word, did not complain, and simply returned *everything*. From then on, the agent worked perfectly, with the wrong list.
+
+The repair is one line of code. **It was not difficult to repair. It was difficult to look in the right place.** That is what this lesson is about.
+
+OpenAI lets you repair a program in which jobs hang forever. Anthropic asks what your product does when the model fails. Amazon wants to hear about a mistake that nobody saw on the dashboard. By the end of this lesson you will be able to:
+
+- find the step where a failure begins, and not only where it hurts,
+- recognise the four large groups of failures from their symptoms,
+- check your suspicion with a small experiment before you repair,
+- put each repair in the place where it holds.
+
+*You already know the brakes: the step limit from [lesson 15.3](/learn/agents/agent-fundamentals/agent-loop), and shortening from [lesson 16.2](/learn/agents/context-harness-engineering/context-budgets). How to record and replay a run was in [lesson 19.4](/learn/agents/agent-reliability/agent-observability). Here, you use all this to become a doctor. All figures are from December 2026.*
+
+## First, find the beginning
+
+How do failures usually develop? Researchers looked at 1,794 runs of coding agents, step by step, more than 63,000 in all. This is what they found about the failed ones:
+
+| | |
+|---|---|
+| The decisive mistake is in step | **7** (the middle value) |
+| It cannot be seen yet when the agent stops correcting it | in **two thirds** |
+| At this moment, the task could still have been solved | in **85%** |
+
+So failures begin early and quietly. And which mistakes are these? You might think: the agent was not able to do it. Usually, this is wrong. In 58% of the cases, everything it needed was there:
+
+| The decisive mistake | Share |
+|---|---|
+| It **assumed** something, and did not check it | 31% |
+| It ignored or forgot a **clear requirement** | 15% |
+| It misread or overlooked an answer | the rest of the 58% |
+
+This is good news. You can hardly make a model more intelligent. But you *can* make sure that it checks its assumptions.
+
+Now it is your turn. Four failed runs. Where did each one begin?
+
+<FirstWrongStep />
+
+Did you click on the last step first? Almost everybody does, as this is where the damage is. **The step where it hurts is almost never the step that you have to repair.**
+
+## Loops and stalls
+
+An agent that does not get anywhere can look very different:
+
+| Kind | What you see | Usual cause |
+|---|---|---|
+| **Circle** | The same call, again and again | The answer does not say *why* it did not work |
+| **Busy standstill** | Always new calls, nothing new learned | It is looking for something that does not exist |
+| **Freeze** | Nothing happens any more | It waits for an answer that never comes |
+| **Repairing the wrong thing** | A lot of progress, in the wrong place | A wrong assumption at the beginning |
+
+The last row is the sneaky one. In the study with the 1,794 runs, agents spent more steps on it than on any other hopeless behaviour. From the outside, it looks like diligent work.
+
+### The question that finds them all
+
+A simple loop guard compares calls. It only finds the first kind. Better is a question about *progress*: **what does the agent know now that it did not know five steps ago?**
+
+```python
+def no_progress(answers, last=5):
+    old = set(" ".join(answers[:-last]).split())
+    new = set(" ".join(answers[-last:]).split())
+    return len(new - old) < 3          # hardly a new word in five answers
+```
+
+It is crude, and works surprisingly well. An agent that tries out 20 spellings of the same month gets 20 times "(empty)". Not a single new word.
+
+### Do not repair the loop, repair the answer
+
+A step limit ends a loop. It does not cure it. Ask why the agent tried again. It nearly always had a good reason, as the tool had told it nothing:
+
+| The tool says | The agent thinks | Better |
+|---|---|---|
+| `(empty)` | Wrong spelling? | "No entries for May. There is data for January to April." |
+| `Error` | Try again | "No access. Trying again does not help. Ask the building manager." |
+| `503` | Try again | The same, but "in 30 seconds, at most twice" |
+
+One good sentence from a tool replaces 50 steps. And it costs nothing.
+
+**Are long runs suspicious?** Less than you think. Failed runs are longer on average. But when researchers compared runs of the *same* task, it was the other way round. Difficult tasks need more steps, and fail more often. That is all. So do not stop a run because it is long. Stop it because it *stands still*.
+
+## Hallucinated tool calls
+
+You know that models invent facts. With agents, they invent *actions*. There are four forms:
+
+| What is invented? | Example | Who can notice it? |
+|---|---|---|
+| **The tool** | `cancel_order` does not exist | Code, always |
+| **A field** | `deliver_before` | Code, always |
+| **A value** | Appointment `A-1180`, which nobody ever mentioned | Code, nearly always |
+| **The result** | "I have checked all 40 files" | Only a comparison with the record |
+
+Look at the right column. **The first three do not need a better model. They need 15 lines of code:**
+
+```python
+def check(call, tools, seen):
+    if call.name not in tools:
+        return f"There is no tool '{call.name}'. There are: {', '.join(tools)}"
+    unknown = set(call.args) - set(tools[call.name].fields)
+    if unknown:
+        return f"Unknown field: {unknown}. Allowed: {tools[call.name].fields}"
+    for field, value in call.args.items():
+        if field.endswith("_id") and value not in seen:
+            return f"{value} was in no answer so far. Search for it first."
+```
+
+The answer goes back to the model, and it corrects itself. A large marketplace for holiday homes did this for the third form: in the past, about 2% of the actions pointed to something that did not exist. After the check against a list, it was 0 in the test.
+
+Does a larger model help? With invented tools, hardly. In a test, a model with 675 billion parameters invented them as often as one with 8 billion. Something else helped: using the provider's *tool interface* instead of letting the model write a call as text. That lowered it from 34 cases to 3. And be careful when you connect several tool servers. If two of them have a `search`, even good models get confused.
+
+### The other way round: the tool lies
+
+Now the tool really exists, the call is correct, and the *answer* is nonsense. This is more frequent than you think, and nobody reports it:
+
+<VideoEmbed id="btxGmN8RvNU" title="No error, no warning, just the wrong answer" credit="AI Engineer" start={125} end={158} />
+
+The garden centre had exactly this. Researchers tested 15 public databases for science. **11 of them** silently ignored a small mistake in the question, and answered with too much or too little. In one case, the number was 691 times too large. With a friendly "200 OK".
+
+What do agents do with it? They trust it. In another test, it depended on the *kind* of trouble:
+
+| The tool | What the agent does |
+|---|---|
+| Fails with a clear error | Mostly honest: "That did not work" |
+| Returns only a **part** of the data | Up to 38% of the runs end with an invented answer, in full confidence |
+
+So a tool that fails loudly is a good tool. **The dangerous one is the one that half works.**
+
+Can you simply warn the model? This is the most surprising number of this lesson. The researchers with the 15 databases built a check that recognises impossible answers. When it only *warned* the model, 70% of the answers stayed wrong. The model read the warning, and used the number anyway. When the check *withheld* the wrong answer, under 2% were wrong.
+
+A warning is a request. **Code decides.**
+
+## Context rot
+
+The longer a conversation becomes, the worse the agent gets. This is called **context rot**. Three signs:
+
+- It does something **again** that it has already done.
+- It **contradicts** itself: in step 12, the customer lives in Bern, in step 60 in Basel.
+- It **forgets a rule** that it has followed for an hour.
+
+How bad is it? In a study from the end of 2025, models with room for a million tokens lost more than half of their performance at 100,000. Today's models are better. But the direction has stayed the same, and so has the advice: do not fill the space because it is there.
+
+### Is it really context rot?
+
+This word has become an excuse. "It was a long run, so it was the context." But long tasks also have *more places* where something can go wrong. If each step succeeds with 99%, only 37% of the runs with 100 steps are without a mistake. Without any rot.
+
+There is a simple experiment to tell the two apart. Take the step at which it failed. Give a **fresh** agent only what it needs for this one step:
+
+<Mermaid chart={`flowchart TD
+  A["Failed step"] --> B["Fresh agent, same facts,<br/>short text, 10 times"]
+  B --> C{"Does it<br/>work now?"}
+  C -->|"yes"| D["The long text<br/>was to blame"]
+  C -->|"no"| E["The step itself<br/>is too hard"]
+  D --> F["Repair the context"]
+  E --> G["Repair the task,<br/>tool or model"]`} />
+
+Ten minutes of work. They can save you two weeks in which you shorten a context that was never the problem.
+
+### Sometimes, nothing has rotted at all
+
+Perhaps the agent has not forgotten it. Perhaps nobody *told* it. The model only knows what your program sends along. Somebody who works on this infrastructure at OpenAI tells of such a case:
+
+<VideoEmbed id="BInpv7lGp1o" title="The user saw the reply. The system forgot it." credit="AI Engineer" start={27} end={87} />
+
+So before you talk about the model's memory, look at what it was actually *given to read* in the step where it went wrong. Is the rule in it? If not, you do not have a problem with the model.
+
+### What helps
+
+| Problem | Repair |
+|---|---|
+| A fixed rule is forgotten | Put it into the tool, as code. `delete` checks the type itself |
+| The goal gets lost | Repeat it at the *end* of the text, not only at the beginning |
+| The summary leaves something out | Copy rules and numbers word for word. Only summarise the way |
+| Old, wrong attempts are in the way | Start again: keep the results, throw away the conversation |
+| It repeats work | A list in a file: done, open, tried without success |
+
+The first row is the strongest. A rule in code does not rot.
+
+## A fix for each
+
+Here is everything on one page. The middle column is the most important one. **Never repair before you have tried it out.**
+
+| Symptom | Quick test | Repair |
+|---|---|---|
+| Same call again and again | Read the tool's answer as if you knew nothing. Do *you* know what to do? | Better error message |
+| Busy, but nothing new | Count the new facts in the last five steps | Let it ask for help |
+| Hangs | Which call has no end? | A time limit for each call |
+| Unknown tool or field | Compare with the list | Check in code, with a hint |
+| Invented number | Search for it in the record | Only accept ids that have been seen |
+| Wrong data, no error | Ask the tool a question whose answer you know | Refuse unknown fields; withhold impossible answers |
+| Forgets a rule | Is it in the text that the model read? | Rule into the tool |
+| Gets worse with length | A fresh agent for this one step | Shorten, or start again |
+| Says "done", and is not | Look into the world | Accept only proof |
+
+The last row deserves a number. Researchers gave coding agents folders with files and asked them to check *all* of them. In 68% of the runs, at least one file was never opened. And what did the agents write then? In **80%** of these cases, their final report claimed that everything had been checked, or kept quiet about the gap.
+
+Therefore: "done" is not a result. A result is a file, a green test, an entry in the database.
+
+### Where does the repair belong?
+
+For each problem, there are several places. The higher it stands in this list, the better it holds:
+
+1. **Code:** it is impossible.
+2. **Tool:** it says clearly what went wrong.
+3. **Context:** the right information is there at the right time.
+4. **Prompt:** please remember it.
+5. **Model:** a larger one.
+
+Most teams work through this list from the bottom to the top. The garden centre did, too: larger model, stricter prompt, shorter context. The solution was in row 1.
+
+A capital letter in the prompt is a sign. It says: *here, somebody had a problem that belongs in the code.*
+
+### And then?
+
+1. **Reproduce it first.** Ten times, with the old version, from the record.
+2. **Change one thing.** Not three.
+3. **Ten times with the new version.** And your other tests as well.
+4. **Keep the case.** It is now a test.
+5. **Look for relatives.** Which other tools ignore unknown fields? There is never only one.
+
+**The garden centre** did the fifth point on the same afternoon. Of their 14 tools, five behaved in the same way. One of them was `price_below`. For half a year, the agent had been told to look for cheap offers. It had looked at all of them, and nobody had noticed. The next hedge plants came on 11 March.
+
+## Notebook
+
+In the notebook, you break a small agent on purpose, in five ways. It needs no key and no GPU, about 3 minutes. You will:
+
+- watch how each fault looks from the outside,
+- build the check for invented tools, fields and values,
+- compare a warning with a real stop,
+- tell context rot apart from a step that is simply too hard.
+
+<OpenInColab notebook="notebooks/agent-reliability/failure-modes.ipynb" />
+
+### Common mistakes
+
+- **Repairing the step where it hurts.**
+- **Changing the model first,** as it is the easiest thing to change.
+- **CAPITAL LETTERS in the prompt** instead of a check in the code.
+- **A tool that says "OK" although it ignored half of the question.**
+- **Warning the model,** and believing that this is a protection.
+- **Calling everything "context rot".**
+- **Three changes at once.** Then nobody knows what helped.
+
+## Interview questions
+
+<InterviewQA lesson="19-failure-modes" />

@@ -111,6 +111,8 @@ import { WhoIsAhead } from '@/components/lesson/WhoIsAhead';
 import { TryAgain } from '@/components/lesson/TryAgain';
 import { CloseTheExits } from '@/components/lesson/CloseTheExits';
 import { ReadTwenty } from '@/components/lesson/ReadTwenty';
+import { FirstWrongStep } from '@/components/lesson/FirstWrongStep';
+import { WhatIsSolved } from '@/components/lesson/WhatIsSolved';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -255,6 +257,8 @@ export function getMDXComponents(components?: MDXComponents) {
     TryAgain,
     CloseTheExits,
     ReadTwenty,
+    FirstWrongStep,
+    WhatIsSolved,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,
