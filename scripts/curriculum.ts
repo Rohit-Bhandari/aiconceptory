@@ -315,8 +315,8 @@ export const curriculum: Tab[] = [
         ['llm-as-judge', 'LLM-as-judge', 'h', 'Use an LLM as a judge, and know its biases.', ['Rubric design', 'Calibrating against human labels', 'Known biases', 'When not to use a judge'], 24],
         ['hallucination', 'Hallucination', 'h', 'Detect and reduce hallucination in LLM output.', ['Why models hallucinate', 'Detection methods', 'Mitigation by design', 'Measuring hallucination rates'], 24],
         ['guardrails', 'Guardrails', '', 'Add input and output guardrails around an LLM.', ['Input and output filters', 'PII redaction', 'Topic restrictions', 'Refusal design'], 24],
-        ['red-teaming', 'Red-teaming', 'a', 'Test an LLM system for failures and misuse.', ['What red-teaming covers', 'Attack categories', 'Running a red-team exercise', 'Turning findings into tests']],
-        ['responsible-ai', 'Responsible AI', '', 'Apply bias, fairness, privacy and transparency practice to a project.', ['Bias and fairness checks', 'Privacy', 'Transparency and documentation', 'Practical checklist']],
+        ['red-teaming', 'Red-teaming', 'a', 'Test an LLM system for failures and misuse.', ['What red-teaming covers', 'Attack categories', 'Running a red-team exercise', 'Turning findings into tests'], 24],
+        ['responsible-ai', 'Responsible AI', '', 'Apply bias, fairness, privacy and transparency practice to a project.', ['Bias and fairness checks', 'Privacy', 'Transparency and documentation', 'Practical checklist'], 24],
       ]),
       mod(21, 'mlops', 'MLOps', true, 'intermediate', [
         ['ml-lifecycle', 'The ML lifecycle', '', 'Describe the ML lifecycle and its maturity levels.', ['Stages from data to monitoring', 'Manual to automated pipelines', 'Maturity levels', 'Roles and hand-offs']],
