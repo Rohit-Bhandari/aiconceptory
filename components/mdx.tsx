@@ -109,6 +109,7 @@ import { WhoReadsIt } from '@/components/lesson/WhoReadsIt';
 import { WhoDecides } from '@/components/lesson/WhoDecides';
 import { WhoIsAhead } from '@/components/lesson/WhoIsAhead';
 import { TryAgain } from '@/components/lesson/TryAgain';
+import { CloseTheExits } from '@/components/lesson/CloseTheExits';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
 import { NineSeconds } from '@/components/lesson/NineSeconds';
@@ -250,6 +251,7 @@ export function getMDXComponents(components?: MDXComponents) {
     WhoDecides,
     WhoIsAhead,
     TryAgain,
+    CloseTheExits,
     RepairTheTest,
     WhatTheModelReads,
     NineSeconds,

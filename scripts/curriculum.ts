@@ -296,7 +296,7 @@ export const curriculum: Tab[] = [
       mod(19, 'agent-reliability', 'Agent reliability: evals, security & operations', true, 'advanced', [
         ['agent-evals', 'Agent evals', 'hi', 'Evaluate agents on outcomes and trajectories, with repeated trials.', ['Outcome vs trajectory evaluation', 'pass@k vs pass^k', 'Repeated trials', 'Regression task sets'], 25],
         ['agent-benchmarks', 'Agent benchmarks', 'i', 'Know what SWE-bench, tau-bench, GAIA and others measure.', ['SWE-bench and coding benchmarks', 'tau-bench and BFCL', 'GAIA, WebArena and OSWorld', 'Limits of benchmarks'], 23],
-        ['agent-security', 'Agent security', 'h', 'Defend agents against prompt injection and data exfiltration.', ['Direct and indirect prompt injection', 'Tool poisoning', 'Data exfiltration paths', 'The OWASP Top 10 for Agentic Applications']],
+        ['agent-security', 'Agent security', 'h', 'Defend agents against prompt injection and data exfiltration.', ['Direct and indirect prompt injection', 'Tool poisoning', 'Data exfiltration paths', 'The OWASP Top 10 for Agentic Applications'], 25],
         ['agent-observability', 'Observability and tracing', 'i', 'Trace agent steps and replay sessions.', ['What to trace', 'OpenTelemetry GenAI conventions', 'Replaying sessions', 'Finding bad runs']],
         ['agent-cost-latency', 'Cost and latency control', 'i', 'Keep agent cost and latency under control.', ['Caching', 'Model routing', 'Step limits', 'Budgets and alerts']],
         ['failure-modes', 'Failure modes and fixes', '', 'Recognise and fix the common ways agents fail.', ['Loops and stalls', 'Hallucinated tool calls', 'Context rot', 'A fix for each']],
