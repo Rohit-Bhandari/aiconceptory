@@ -99,6 +99,8 @@ import { SameModel } from '@/components/lesson/SameModel';
 import { HelperCost } from '@/components/lesson/HelperCost';
 import { TeamOrNot } from '@/components/lesson/TeamOrNot';
 import { WhoTalks } from '@/components/lesson/WhoTalks';
+import { PrintJob } from '@/components/lesson/PrintJob';
+import { WhenItBreaks } from '@/components/lesson/WhenItBreaks';
 import { NineSeconds } from '@/components/lesson/NineSeconds';
 import { AskFirst } from '@/components/lesson/AskFirst';
 import { CrashPoint } from '@/components/lesson/CrashPoint';
@@ -228,6 +230,8 @@ export function getMDXComponents(components?: MDXComponents) {
     HelperCost,
     TeamOrNot,
     WhoTalks,
+    PrintJob,
+    WhenItBreaks,
     NineSeconds,
     AskFirst,
     CrashPoint,

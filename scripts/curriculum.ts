@@ -280,8 +280,8 @@ export const curriculum: Tab[] = [
       mod(17, 'multi-agent-frameworks', 'Multi-agent systems & frameworks', false, 'intermediate', [
         ['single-vs-multi-agent', 'Single vs multi-agent', 'h', 'Decide when extra agents help and when they only add cost.', ['What multi-agent buys you', 'Coordination costs', 'Cases where one agent is better', 'A decision test'], 28],
         ['orchestration-patterns', 'Orchestration patterns', 'a', 'Compare supervisor, hierarchical, handoff and debate patterns.', ['Supervisor and hierarchical', 'Handoffs', 'Debate and voting', 'Choosing a pattern'], 27],
-        ['a2a-protocol', 'The A2A protocol', 'a', 'Explain how agents talk to agents across systems with A2A.', ['What A2A standardises', 'Agent cards and tasks', 'A2A vs MCP', 'Current adoption']],
-        ['frameworks-compared', 'Frameworks compared', 'h', 'Compare the main agent frameworks, and know when to use none.', ['LangGraph, OpenAI Agents SDK, Claude Agent SDK', 'Google ADK, CrewAI, PydanticAI', 'When no framework is best', 'How to choose']],
+        ['a2a-protocol', 'The A2A protocol', 'a', 'Explain how agents talk to agents across systems with A2A.', ['What A2A standardises', 'Agent cards and tasks', 'A2A vs MCP', 'Current adoption'], 26],
+        ['frameworks-compared', 'Frameworks compared', 'h', 'Compare the main agent frameworks, and know when to use none.', ['LangGraph, OpenAI Agents SDK, Claude Agent SDK', 'Google ADK, CrewAI, PydanticAI', 'When no framework is best', 'How to choose'], 28],
         ['raw-vs-langgraph', 'Lab: raw agent vs LangGraph', 'la', 'Build the same agent two ways and compare them.', ['Build it raw', 'Build it in LangGraph', 'Compare code and control', 'Compare debuggability']],
       ]),
       mod(18, 'protocols-claude-ecosystem', 'Agent protocols & the Claude ecosystem', true, 'intermediate', [
