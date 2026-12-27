@@ -290,8 +290,8 @@ export const curriculum: Tab[] = [
         ['agent-skills', 'Agent Skills', '', 'Package reusable expertise as Agent Skills.', ['What a skill contains', 'Progressive disclosure', 'Writing a good skill', 'Skills vs tools'], 24],
         ['agents-md-claude-md', 'AGENTS.md and CLAUDE.md', '', 'Write project instruction files that coding agents follow.', ['What goes in these files', 'Scope and layering', 'What to avoid', 'Keeping them current'], 23],
         ['open-standards', 'Open standards', '', 'Know which agent standards are open and who hosts them.', ['MCP, Agent Skills, AGENTS.md and A2A', 'Agentic AI Foundation', 'Why open standards matter', 'What may change'], 20],
-        ['case-study-claude-code', 'Case study: Claude Code', 'c', 'Learn agent design by taking Claude Code apart piece by piece.', ['Agent loop and CLAUDE.md', 'Sub-agents, skills and hooks', 'Plugins, MCP and permission modes', 'Lessons for your own agents']],
-        ['comparing-assistant-stacks', 'Comparing assistant stacks', 'a', 'Compare Claude, ChatGPT/Codex and Gemini agent stacks at a concept level.', ['Shared building blocks', 'Where stacks differ', 'Portability between them', 'How to choose']],
+        ['case-study-claude-code', 'Case study: Claude Code', 'c', 'Learn agent design by taking Claude Code apart piece by piece.', ['Agent loop and CLAUDE.md', 'Sub-agents, skills and hooks', 'Plugins, MCP and permission modes', 'Lessons for your own agents'], 24],
+        ['comparing-assistant-stacks', 'Comparing assistant stacks', 'a', 'Compare Claude, ChatGPT/Codex and Gemini agent stacks at a concept level.', ['Shared building blocks', 'Where stacks differ', 'Portability between them', 'How to choose'], 22],
       ]),
       mod(19, 'agent-reliability', 'Agent reliability: evals, security & operations', true, 'advanced', [
         ['agent-evals', 'Agent evals', 'hi', 'Evaluate agents on outcomes and trajectories, with repeated trials.', ['Outcome vs trajectory evaluation', 'pass@k vs pass^k', 'Repeated trials', 'Regression task sets']],

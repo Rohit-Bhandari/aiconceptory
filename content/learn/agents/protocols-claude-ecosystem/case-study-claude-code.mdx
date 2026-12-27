@@ -3,10 +3,218 @@ title: "Case study: Claude Code"
 description: "Learn agent design by taking Claude Code apart piece by piece."
 id: "18-case-study-claude-code"
 number: "18.6"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 20
+minutes: 24
 difficulty: intermediate
 topics: ["Agent loop and CLAUDE.md","Sub-agents, skills and hooks","Plugins, MCP and permission modes","Lessons for your own agents"]
 ---
+
+"The price for siblings is wrong. Please repair it."
+
+Somebody at a ski school types this sentence. Then they get a coffee. Ten minutes later, the mistake has been found, three files have been changed, a new test exists, and all the others still pass.
+
+What happened in these ten minutes? Most people say: "The model is very clever." That is true, and it is the smaller part of the story. In spring 2026, the program code of Claude Code became public by accident, and people looked at it. By a rough estimate, about **1.6%** of it decides anything together with the model. The other 98% make sure that this works: rights, memory, tools, repairs.
+
+This lesson takes Claude Code apart. Not so that you can operate it. But because it is one of the best-documented agents in the world, and you can learn from it how to build your own.
+
+Interviewers use it in the same way. Anthropic asks what matters more, the model or the program around it, and lets you design the loop. Airtable has you build "undo" for a system with many kinds of changes, which every coding agent needs. By the end of this lesson you will be able to:
+
+- follow a task from the first sentence to the finished change,
+- say which part is responsible for what, and why it exists,
+- explain in which order a decision about rights is made,
+- name what you would copy for your own agent, and what you would not.
+
+*You know the single parts already: the [loop](/learn/agents/agent-fundamentals/agent-loop), the [harness](/learn/agents/context-harness-engineering/the-harness), [skills](/learn/agents/protocols-claude-ecosystem/agent-skills) and [MCP](/learn/agents/protocols-claude-ecosystem/mcp). Here, you see them work together.*
+
+## Agent loop and CLAUDE.md
+
+The core is surprisingly small. As a sketch:
+
+```python
+while True:
+    answer = model(instructions, tools, conversation)
+    if not answer.tool_calls:
+        break                                  # the model is finished
+    for call in answer.tool_calls:
+        result = run(call) if allowed(call) else "refused, because …"
+        conversation.append(result)
+```
+
+There is no plan in the program, no flow chart, no "first search, then change". The *model* decides the next step, each time anew. If you type a question, the loop turns once. For the ski school, it turned about thirty times:
+
+| Step | What the model wanted |
+|---|---|
+| 1 | Search for "sibling" in all files |
+| 2–4 | Read three of them |
+| 5 | Run the tests: all pass! So there is no test for this case |
+| 6 | Write a test. It fails, as it should |
+| 7 | Change `prices.py` |
+| 8 | Run the tests: a different one fails now |
+| 9–12 | Read, understand, repair |
+| 13 | All tests pass. Finished |
+
+Its makers call the three phases *look around, act, check*. Look at step 8. Without the test, the agent would have reported success after step 7. **The check is what makes the loop useful.**
+
+### What does the model see before you type anything?
+
+Quite a lot. Here is an example from the official documentation:
+
+| Already there | Tokens |
+|---|---|
+| Instructions from the maker | 4,200 |
+| Your project file (`CLAUDE.md`) | 1,800 |
+| Notes that the agent has made itself | 680 |
+| Names and descriptions of skills | 450 |
+| Your personal file | 320 |
+| Date, folder, system | 280 |
+| Names of the MCP tools | 120 |
+
+Your project file is the largest part that *you* are responsible for. How to write it was the topic of [lesson 18.4](/learn/agents/protocols-claude-ecosystem/agents-md-claude-md).
+
+Notice the last row. Only the *names* of the tools are there. The exact descriptions are loaded when they are needed. This is the same idea as with the skills.
+
+### When the space runs out
+
+After an hour, the conversation is full of old files and test results. Then Claude Code writes a summary and continues with it. This is dangerous, as summaries forget things. So certain parts are not taken from the summary, but read **from the disk again**: the project file, the notes, the plan.
+
+This is a good rule for each long-running agent: *what must not be lost does not live in the conversation.*
+
+### Searching without a database
+
+One detail surprises many people. Early versions had a search with embeddings, as in [Module 12](/learn/rag/rag-foundations/vector-search). It was thrown out. The agent simply searches for words, reads, and searches again.
+
+<VideoEmbed id="81W_B4YVWoo" title="Text files and a search for words" credit="Lex Clips" start={426} end={452} />
+
+For code, this works well: names are exact, and nothing can be out of date. For 10 million documents in five languages, it would be a different matter. Learn the *question* from this, and not the answer: "Do we need this at all?"
+
+## Sub-agents, skills and hooks
+
+The core stays small, because everything else is *attached*. Three of these parts look similar at first, and each one solves a different problem:
+
+| Part | Problem | Solution |
+|---|---|---|
+| **Sub-agent** | The work would fill up the conversation | Somebody else reads 40 files, and brings back 10 lines |
+| **Skill** | The model does not know how *we* do it | A text that is opened when needed |
+| **Hook** | It must happen *every time* | Code that runs by itself at a fixed moment |
+
+**The sub-agent** at the ski school: "Find out where prices are calculated." A helper called *Explore* searches. It may read, but not change anything. The main conversation only gets its answer. Its price: it knows nothing about your conversation, and it costs tokens of its own. In an independent test with another agent, switching on sub-agents made the work three times as expensive, and *no better*. So they are for large searches, and not for everything.
+
+**The hook** is the one that people underestimate:
+
+<VideoEmbed id="IkaPHiMDazM" title="Most of the time, or every time" credit="Claude" start={9} end={37} />
+
+There are more than twenty fixed moments. Three are enough for the beginning:
+
+- **Before a tool runs** (`PreToolUse`): the only one that can *prevent* something. "Nobody writes into `season-2026/`, it is closed."
+- **After a tool has run** (`PostToolUse`): format the file, check the types.
+- **When the agent wants to stop** (`Stop`): "Do all the tests pass? No? Then go on."
+
+The last one is worth gold. It turns "I am finished" from a claim into a check.
+
+What makes hooks clever is their answer. A hook does not only say "no". It says *why*, and this text goes to the model: "`season-2026/` is closed. Write the correction into `corrections/`." Then the agent continues in the right way, without a person.
+
+### And if it goes wrong?
+
+Before each of your requests, Claude Code remembers the state of the files that it changes. With two key presses, you go back: the files, the conversation, or both. This is not a replacement for Git. It does not know what a *command* has done, for example a deleted table. But it changes how people work: whoever can go back dares more.
+
+## Plugins, MCP and permission modes
+
+**MCP** connects the agent to systems outside, such as the bookings of the ski school. **A plugin** is only a package: skills, hooks, helpers and MCP servers together, installed with one command. So a whole team gets the same equipment.
+
+Both bring something foreign into the house. This leads to the part on which most of the code is spent: *what may it do?*
+
+There are several modes. They differ in **who** looks at an action:
+
+| Mode | Who decides about commands? |
+|---|---|
+| Manual | You, each time |
+| Accept edits | You, but changes to files go through |
+| **Auto** (today's default) | A second model looks at it |
+| Don't ask | Nobody: what is not expressly allowed is refused |
+| Bypass | Nobody: nearly everything is allowed. Only for a sealed-off computer |
+
+And in addition, there are your own rules: *allow*, *deny*. And hooks. What happens if they contradict each other? Try it out:
+
+<WhoDecides />
+
+From this, you can read the order:
+
+<Mermaid chart={`flowchart TD
+  A["The model wants to do something"] --> D{"A deny rule or a hook says no?"}
+  D -- yes --> X["Refused, in every mode"]
+  D -- no --> R{"Is there an allow rule?"}
+  R -- yes --> G["It runs"]
+  R -- no --> M["The mode decides"]`} />
+
+**"No" beats everything.** Even in the mode in which all is permitted, a deny rule holds. This is the most important design decision of all. You can give more freedom without losing the few things that must never happen.
+
+**The mode is only the default** for everything that nobody thought of.
+
+**A mode is not a wall.** All this decides *whether* a command starts. What it does afterwards is another question. `npm test` is allowed, and runs code from 300 foreign packages. For this, a sandbox is needed. In Claude Code, it is **switched off** until you switch it on. Remember this for the next lesson, as others do it differently.
+
+### Does it hold?
+
+Mostly. But look at what goes wrong. Researchers read public reports about Claude Code, Codex and Gemini CLI, and reconstructed 30 incidents. In only 3 of them, a barrier failed that the person had understood correctly. In **17**, the barrier existed, but it was not visible *what it covered*. People thought that they were protected.
+
+So the lesson for your own agent is not only "build barriers", but also: **show what they do not cover.**
+
+## Lessons for your own agents
+
+What do you take with you?
+
+**1. Begin with the loop, and nothing else.** Twenty lines, three or four tools. Everything that comes later has to prove that it helps.
+
+**2. Give the agent a way to check itself.** A test, a comparison, a calculation. This brings more than any instruction.
+
+**3. Let "no" win.** In code, not in the text.
+
+**4. What must not be lost lives on the disk.**
+
+**5. Return errors as advice.** "Refused" ends the work. "Refused, do this instead" continues it.
+
+**6. Make going back easy.**
+
+**7. Throw things away.** This is the least known one. With each new model, the team deletes the instructions and adds them back line by line, only where something really goes wrong. For Opus 5, 80% of the text was dropped:
+
+<VideoEmbed id="qyPCVqFUyDo" title="Delete, then add back what is missing" credit="Y Combinator" start={360} end={396} />
+
+This is called *ablation*: take something out, and see whether it is missing. You can do this with your own agent tomorrow.
+
+### What you should not copy
+
+Claude Code is made for millions of people with very different wishes. You have one task. The developer of *Pi*, a rival with only four tools, puts it like this:
+
+<VideoEmbed id="Dli5slNaJu0" title="The dark matter of an agent" credit="Mastra" start={308} end={340} />
+
+He has a point, and it can be measured. In December 2026, researchers let the same models work in Claude Code, Codex and Pi. **The share of solved tasks seldom differed. The costs did**: typically by about a third, and in one case, Claude Code was 2.1 times as expensive as Pi. A large part of this came from instructions and tools that are sent along with *each* step, even if nobody uses them.
+
+This does not mean that the small one is always better. For a person who works with it all day, rights, going back and a good display are worth the money. For an agent that runs a thousand times a night and always does the same thing, they are ballast.
+
+So ask of each part: **which problem of *mine* does it solve?** If you find no answer, leave it out.
+
+## Notebook
+
+In the notebook, you build a small copy: a loop, rights, a hook and "back". The model is replaced by a fixed script, so everything is repeatable. No GPU, no key, about 3 minutes. You will:
+
+- let the loop repair the price for siblings, step by step,
+- build the order "no, yes, mode", and try all cases,
+- write a hook that explains itself, and see how the agent reacts,
+- go back to the state before a mistake.
+
+<OpenInColab notebook="notebooks/protocols-claude-ecosystem/case-study-claude-code.ipynb" />
+
+### Common mistakes
+
+- **"It is only the model."** Take away the tests, and the same model gets much worse.
+- **"It is only the harness."** Its own creator says: at least 80% is the model.
+- **Copying all the parts** before the first one works.
+- **A helper for each small thing.** It costs more, and knows less.
+- **Believing that auto mode is a sandbox.** It decides whether something starts, and not what it does.
+- **Important rules only in the conversation.** After the summary, they are gone.
+- **Never deleting anything.**
+
+## Interview questions
+
+<InterviewQA lesson="18-case-study-claude-code" />

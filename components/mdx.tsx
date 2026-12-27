@@ -106,6 +106,8 @@ import { WhichCopy } from '@/components/lesson/WhichCopy';
 import { WhichSkill } from '@/components/lesson/WhichSkill';
 import { WhatIsRead } from '@/components/lesson/WhatIsRead';
 import { WhoReadsIt } from '@/components/lesson/WhoReadsIt';
+import { WhoDecides } from '@/components/lesson/WhoDecides';
+import { WhoIsAhead } from '@/components/lesson/WhoIsAhead';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
 import { NineSeconds } from '@/components/lesson/NineSeconds';
 import { AskFirst } from '@/components/lesson/AskFirst';
@@ -243,6 +245,8 @@ export function getMDXComponents(components?: MDXComponents) {
     WhichSkill,
     WhatIsRead,
     WhoReadsIt,
+    WhoDecides,
+    WhoIsAhead,
     WhatTheModelReads,
     NineSeconds,
     AskFirst,

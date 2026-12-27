@@ -25,8 +25,7 @@ const Mark = ({ ok }: { ok: boolean }) => <strong style={{ color: ok ? '#15803d'
 export function WhoReadsIt() {
   const [rules, setRules] = useState<Place>('claude');
   const [skills, setSkills] = useState<Place>('claude');
-  const [setting, setSetting] = useState(false);
-  const rows = PROGRAMS.map((p) => ({ p, ...finds(p, rules, skills, setting) }));
+  const rows = PROGRAMS.map((p) => ({ p, ...finds(p, rules, skills) }));
   const good = rows.filter((r) => r.rules && r.skills).length;
 
   return (
@@ -52,10 +51,6 @@ export function WhoReadsIt() {
           ['both', 'both (one is a link)'],
         ]}
       />
-      <label className="mt-3 flex items-center gap-2 text-xs">
-        <input type="checkbox" checked={setting} onChange={(e) => setSetting(e.target.checked)} />
-        Tell Gemini CLI once to read AGENTS.md
-      </label>
       <table className="mt-3 w-full border-collapse text-left text-xs">
         <thead>
           <tr>
