@@ -3,10 +3,218 @@ title: "Data and labels"
 description: "Plan data and labels, including delayed and biased ones."
 id: "23-data-and-labels"
 number: "23.4"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 12
+minutes: 25
 difficulty: advanced
 topics: ["Explicit vs implicit labels","Delayed labels and negative sampling","Labelling strategy","Bias in logged data"]
 ---
+
+Speiche rents out 8,000 bicycles in a large city. Some of them are always broken. A van drives around and collects them. A model is supposed to say where it should go.
+
+"What is your label?" asks Imke, on the first day.
+
+"Easy. There's a button in the app: *Report a problem*."
+
+They train a model on it, and it works well on the test data. The van drives into the centre every day, just as before. After four weeks, Imke cycles to the last stop on the tram line. There are 40 bikes there. Eleven have a flat tyre. Not a single one has been reported.
+
+Of course not. People come, see the flat tyre, and take the bike next to it. Nobody presses a button for this. And if a bike has not been reported, the data say: it is fine.
+
+By the end of this lesson you will be able to:
+
+- find labels in what people *do*, and say what each one hides,
+- handle labels that arrive late, and choose negatives that really are negatives,
+- plan how to get good labels with little money,
+- notice which cases never had a chance to get into your data.
+
+*How to find wrong labels in finished data is in [lesson 21.3](/learn/production/mlops/data-quality). Here it is about the step before: where do the labels come from? Speiche is invented. The studies are as of December 2026.*
+
+## Explicit vs implicit labels
+
+An **explicit** label is an answer to a question. Somebody presses a button, gives stars, fills in a form. An **implicit** label is something that you conclude from behaviour. Nobody wanted to tell you anything.
+
+At Speiche, there are three:
+
+| Signal | How many of the broken ones it sees | What it confuses |
+|---|---|---|
+| Presses "Report a problem" | About 3 of 100 | Hardly anything. But it is mostly annoyed people |
+| **Brought back within two minutes** | About 70 of 100, if somebody tries the bike | "Forgot my helmet" |
+| Workshop finds something | All of them, if the bike gets there | Nothing |
+
+The second one is a small discovery. Nobody rents a bike for 90 seconds because they want to. Whoever brings it back at once has noticed something. The label was in the data all the time. Somebody only had to ask: *what do people do when something is wrong?*
+
+It is the same with language models. Hardly anybody presses "thumbs up": studies speak of 1 to 3 people in a hundred. But people do something all the time. They copy the answer. They ask again in other words. They delete half of it. In a study with 372 developers, one could read something from the *tone* of their messages in 8% of cases. This was more than 13 times as often as from the buttons.
+
+**Explicit is clear and rare. Implicit is plentiful and ambiguous.** So you usually take both: the implicit signals to learn from, and the explicit ones to check whether you have understood the implicit ones correctly.
+
+### Is the signal what you mean?
+
+Ask three questions about each signal, preferably out loud on the board:
+
+1. **When does it happen although nothing is wrong?** The helmet.
+2. **When does it *not* happen although something is wrong?** Old brakes. You only notice them downhill, and then you ride on carefully.
+3. **Who produces it?** Do certain people press more often than others?
+
+The second question is the most important one. A wrong label can be found. A missing one looks like a healthy bike.
+
+## Delayed labels and negative sampling
+
+### When the truth arrives late
+
+The workshop needs up to two weeks. With loans, it takes a year. With a credit card, the customer complains after two months:
+
+<VideoEmbed id="Uq4NeX3jLcY" title="Late, incomplete, and partly wrong" credit="Craqit - Crack the interview" start={919} end={952} />
+
+What do you do with yesterday's bike, about which nothing has been heard yet? It is *not* fine. It is *unknown*. Whoever writes a 0 there tells the model something wrong, and always about the newest data:
+
+```python
+import random
+r = random.Random(4); BROKEN = .10
+def delay(): return min(int(r.expovariate(1 / 4)), 13)                    # days until the workshop reports, 4 on average, 13 at most
+
+bikes = [(age, delay() if r.random() < BROKEN else None) for age in range(1, 22) for _ in range(20_000)]
+for lo, hi in ((1, 1), (2, 3), (4, 7), (8, 13), (14, 21)):
+    group = [(a, d) for a, d in bikes if lo <= a <= hi]
+    known = sum(d is not None and d < a for a, d in group) / len(group)
+    print(f"sent {lo:2d} to {hi:2d} days ago: {known:.1%} broken, as far as we know")
+# sent  1 to  1 days ago: 2.1% broken, as far as we know
+# sent  2 to  3 days ago: 4.5% broken, as far as we know
+# sent  4 to  7 days ago: 7.3% broken, as far as we know
+# sent  8 to 13 days ago: 9.1% broken, as far as we know
+# sent 14 to 21 days ago: 10.1% broken, as far as we know
+```
+
+Nothing has got better in the last few days. We just do not know it yet. There are three ways out:
+
+| Way | Good | Not good |
+|---|---|---|
+| **Wait.** Only use what is at least 14 days old | Correct, and simple | The model does not know anything new |
+| **Convert.** After one day, 22% of the reports are there, so divide by 0.22 | Fresh | Wrong as soon as the workshop gets slower |
+| **Take something quicker.** "Brought back at once" instead of the workshop | Immediately there | Does not mean exactly the same |
+
+Take the first one if you can. And mind one thing that is easily forgotten: it applies to *testing* too. In a study from December 2026, two models for buying decisions were compared one day after the clicks. The better model lost. In all eight periods. It correctly said that something was still to come, and was punished for it.
+
+So for every label, write down its **window**: "Broken means: the workshop found something within 14 days." And for every row in the training data, the date from which it counts.
+
+### What is a negative?
+
+Learning needs both: examples of "yes" and examples of "no". The "yes" are easy to find. But what is a "no"?
+
+<VideoEmbed id="mDS4tnweP_M" title="Never seen is not a no" credit="CircleCoder" start={209} end={231} />
+
+This is the most important sentence about negatives: **a "no" needs somebody who could have said "yes".** The bike at the last stop that nobody has touched for three days is not healthy. It is unknown. So it has to be left out, and not go in as a 0.
+
+The other way round, there are too many negatives. If only 1 in 50 bikes is broken, you keep all the broken ones and only every tenth healthy one. This makes training quicker. But then the model believes that the world is worse than it is. You have to convert its number back:
+
+```python
+def back(p, kept): return p / (p + (1 - p) / kept)                        # kept = share of the negatives that you have kept
+
+true_rate, kept = .02, .1
+seen = true_rate / (true_rate + (1 - true_rate) * kept)
+print(f"the model sees {seen:.1%} broken bikes, and means {back(seen, kept):.1%}")
+# the model sees 16.9% broken bikes, and means 2.0%
+```
+
+If you only *sort*, you can leave this out, as the order stays the same. As soon as somebody does calculations with the number, or compares it with a limit, it is needed. This is a favourite follow-up question.
+
+And which negatives do you take? Drawn at random, they are too easy: a new bike in the garage. The model learns nothing from it. **Hard** ones are nearly a "yes": bikes brought back after two minutes that turned out to be fine. But be careful, the hardest negatives are often simply wrong labels.
+
+## Labelling strategy
+
+Sometimes there is no signal. Then people have to look, and that costs money. A plan for this has five steps, and most people begin with the third one:
+
+1. **Write the instructions.** "Broken" is not clear. Is a missing bell broken? Two people label the same 50 bikes. Wherever they disagree, the *instructions* are missing something, and not the people.
+2. **Make a gold set.** 300 to 500 examples, checked very carefully, drawn at random. You never train on them. It is the ruler that you measure everything else with.
+3. **Get plenty of cheap ones.** From behaviour, from rules, from a language model. They may be wrong here and there, because you have the ruler.
+4. **Choose what people look at.** Not at random, but where the cheap labels contradict each other, or where the model is unsure.
+5. **Keep a little random.** Otherwise you only ever see what you already suspect.
+
+For step 3, there is a method with a fine name, *weak supervision*:
+
+<VideoEmbed id="RLevuj7oJ60" title="Many small rules vote" credit="Algorithms Animated" start={74} end={112} />
+
+At Speiche, these are rules such as: "brought back within two minutes", "has not been moved for five days although the ones next to it have", "the last three trips were short". None of them is good. Together they are not bad at all.
+
+Today, a language model often does this job. It reads 100,000 messages overnight. But it is *also* only a cheap labeller. It makes the same mistake a thousand times, and sounds confident. So the same applies: check it against the gold set first, for each kind of case ([lesson 20.2](/learn/production/llm-evaluation-responsible-ai/llm-as-judge)).
+
+### What is a label worth?
+
+Before you order 10,000, do a small sum. A mechanic needs five minutes for a bike, so about 4 euros. 10,000 bikes are 40,000 euros. With 500, you find out whether the cheap signal is good enough. That is 2,000 euros, and often it is enough.
+
+And one number is decisive: **how many of the rare ones are in it?** Among 500 random bikes, there are only about 30 broken ones. This is why step 4 is so important.
+
+## Bias in logged data
+
+All the data that you have were created because somebody did something. Somebody *decided* where the van goes. Somebody *decided* what stands at the top. So your data show the world as seen through the old decision.
+
+<VideoEmbed id="6aKxaNLver0" title="1,000 people, at a gym" credit="Beam Physics Explained" start={3} end={29} />
+
+"More of the same" does not help. This is the sentence to remember. Speiche could collect data for ten years. There would never be a report from the last stop.
+
+This has three common forms:
+
+| Form | At Speiche | Elsewhere |
+|---|---|---|
+| **We only know what we checked** | The workshop only sees bikes that we sent | Only those who got the loan can pay it back or not |
+| **What is on top gets clicked** | The first bike in the app is taken more often | Search, shop, news |
+| **Those who are gone say nothing** | Whoever was annoyed has cancelled long ago | Reviews by regular customers |
+
+What helps?
+
+- **A little chance.** The van takes along 50 bikes a week that were drawn *at random*. Most of them are fine, and it feels like a waste. But these 50 are the only ones that tell you the truth about all 8,000. Banks do the same with a few small loans.
+- **Write down the chance.** If a bike had a 10% chance of being checked, it stands for ten others. For this, you have to *save* the chance at the moment of the decision. You cannot work it out later.
+- **Ask who is missing.** Before every training: which cases had no chance of getting into this table?
+
+How much a few checks bring if you choose them cleverly was measured in a study in November 2026, with loans. Uncovering 16% of the hidden results removed 61% of the uncertainty about large losses. With random checks, 16% of them removed 16%. So: random in order to know how things *are*, and targeted where a mistake would be expensive.
+
+### Play with it
+
+You choose what "broken" means, what happens with untouched bikes, and how long you wait. Where does the van go?
+
+<BrokenBikes />
+
+What did you find?
+
+- **Counting untouched bikes as fine sends the van into the centre,** with every signal apart from the random one. One line of code decides where it goes.
+- **If you leave them out, "brought back at once" finds the edge of town.** But it never finds the old brakes. It shows 2.6% instead of 8%, and these are the dangerous ones.
+- **The workshop, as good as it is, knows nothing.** It sees what we suspect anyway. Half of it is broken, everywhere.
+- **Only the random ones show the truth, and only after 14 days.** After one day, everything looks three times as good.
+
+### How it sounds in the interview
+
+> "For the label, I'd take 'brought back within two minutes'. It's there at once, and there are thousands a day. It has two holes. Bikes that nobody touches: I leave those out, I don't count them as fine. And faults that nobody notices, like brakes.
+>
+> That's why the workshop checks 50 random bikes a week. That's my ruler. It's late, up to 14 days, so I only train on what's older.
+>
+> And I save for every bike why it was checked. Otherwise the model will only learn next year where it went this year."
+
+The label, the delay, the negatives, the bias: all of it in one minute. Hardly anybody does this without being asked. And it is worth more than any sentence about the model.
+
+**And at Speiche?** The van now drives to the edge of town first. In the 50 random bikes of the third week, a mechanic noticed something that nobody had looked for: 4 of the 50 had worn brakes, all from the same delivery. No button, no rule and no model had ever reported a single one. They called in 600 bikes. After that, nobody asked any more why one should check bikes that are "probably fine anyway".
+
+## Notebook
+
+In the notebook, you build the bikes yourself, and you know the truth. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- train the same small model on three different labels, and send the van off,
+- see how fresh data look too good, and convert them,
+- leave out negatives, and convert the probabilities back,
+- compare 50 random checks a week with 50 where you suspect something.
+
+<OpenInColab notebook="notebooks/system-design/data-and-labels.ipynb" />
+
+### Common mistakes
+
+- **"Not reported" as "fine".**
+- **Only taking the button,** because it is the obvious label.
+- **Training on data whose labels have not arrived yet.** Or testing on them.
+- **Leaving out negatives, and then calculating with the probability** as if nothing had happened.
+- **Beginning with 10,000 labels** instead of with 50 and the instructions.
+- **Labels from a language model without a gold set.**
+- **No random checks,** because they "find nothing".
+- **Not saving why something was shown or checked.**
+
+## Interview questions
+
+<InterviewQA lesson="23-data-and-labels" />

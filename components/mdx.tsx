@@ -147,6 +147,8 @@ import { WhatActAsks } from '@/components/lesson/WhatActAsks';
 import { WhoStopsIt } from '@/components/lesson/WhoStopsIt';
 import { FortyMinutes } from '@/components/lesson/FortyMinutes';
 import { NapkinMath } from '@/components/lesson/NapkinMath';
+import { WhichShips } from '@/components/lesson/WhichShips';
+import { BrokenBikes } from '@/components/lesson/BrokenBikes';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -327,6 +329,8 @@ export function getMDXComponents(components?: MDXComponents) {
     WhoStopsIt,
     FortyMinutes,
     NapkinMath,
+    WhichShips,
+    BrokenBikes,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,
