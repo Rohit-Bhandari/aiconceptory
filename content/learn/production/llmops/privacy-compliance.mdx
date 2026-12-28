@@ -3,10 +3,263 @@ title: "Privacy, compliance, EU AI Act"
 description: "Cover PII, retention, regional hosting and EU AI Act basics."
 id: "22-privacy-compliance"
 number: "22.11"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 11
+minutes: 25
 difficulty: advanced
 topics: ["PII and retention","Regional hosting","EU AI Act basics","Documentation to keep"]
 ---
+
+In the summer of 2026, a security company sends nearly two million requests to language models. Each one contains a secret that exists nowhere else in the world: a password, a web address, a key. All of them are bait. Nobody may ever use them.
+
+Many of these requests carry a note: *zero data retention*. Do not store, please.
+
+One of them goes to a provider in the United States. 24 days later, somebody posts the secret web address from it into a company chat, in China. Within two minutes, six devices open it.
+
+Nobody had hacked the sender. They had ticked the right box, and the box was not enough. "A privacy flag only binds the first hop," writes the author of the study. By the end of this lesson you will be able to:
+
+- list all the places where the text of a user ends up,
+- decide how long you keep what, even if two rules contradict each other,
+- ask a provider the right questions about "EU hosting",
+- find out what the EU AI Act asks of *your* system,
+- keep the few documents that really matter.
+
+*This is not legal advice. The Act was checked in the official texts of the European Commission on 28 December 2026. It has been changed once already, so check the date before you rely on something. How to find, mask and delete personal data is in [the lesson on multi-tenancy and PII](/learn/rag/enterprise-rag/multi-tenancy-pii). The cinema chain in the examples is invented.*
+
+## PII and retention
+
+Lumen has 30 cinemas in five countries. An assistant helps guests with bookings, refunds and lost umbrellas. Ruben runs it. One day, a guest asks: "Please delete everything you have about me." Ruben deletes the conversation from the database. Finished?
+
+He draws a picture of where one single message had gone:
+
+| Where | Who thinks of it? | Until when? |
+|---|---|---|
+| Conversation in the database | everybody | 90 days |
+| Trace with the full prompt | the developers | "for ever" |
+| Log for abuse at the provider | hardly anybody | often 30 days |
+| Test set for the evals | nobody | "for ever" |
+| Backup | nobody | 35 days |
+| Email to a colleague, "look at this" | nobody | ? |
+
+Six places, one of which he had cleaned. The most dangerous ones are those with "for ever". Nobody has ever *decided* this. It is simply the default setting.
+
+<VideoEmbed id="_lDmQAT5bWw" title="The log that belongs to nobody" credit="Crimson Hippo AI Audit" start={45} end={70} />
+
+### The trap in the test set
+
+In [lesson 22.4](/learn/production/llmops/eval-driven-development), you learned to turn real conversations into tests. That is right. But the guest wrote because of a refund, and not in order to become a test. So it is a new purpose. Three habits make this easy:
+
+1. **Rebuild instead of copying.** Keep the difficulty, exchange names, dates and places. Often, a person writes the case anew in two minutes.
+2. **If it has to be the original,** then with an end date and the number of the conversation. Otherwise you will never find it again when somebody wants it deleted.
+3. **Anybody who wants to see real conversations needs a reason,** and it is recorded.
+
+### Keep or delete? Two rules, one log
+
+Data protection says: only as long as necessary. Other rules say: keep it! For high-risk systems, the AI Act asks for logs for at least six months. Tax law wants receipts for years. And if there is a dispute in court, *nothing* that belongs to it may be deleted any more.
+
+<VideoEmbed id="_lDmQAT5bWw" title="Two periods, one decision" credit="Crimson Hippo AI Audit" start={97} end={143} />
+
+This sounds like a contradiction. It gets much easier if you do not treat a log as *one* thing. Separate **what was said** from **that something happened**:
+
+| Part | Example | How long at Lumen |
+|---|---|---|
+| **Content** | "My name is … my umbrella is …" | 30 days |
+| **Facts without a person** | Time, version, tokens, check fired | 13 months |
+| **Decision about a person** | Refund refused, with the reason | 3 years, then deleted |
+
+For errors, 30 days are nearly always enough. For the yearly comparison, you do not need any text. And the third row is small.
+
+The rules belong in a program that runs every night, and not in a PDF:
+
+```python
+from datetime import date, timedelta
+KEEP = {"content": 30, "facts": 395, "decision": 3 * 365}
+
+def tonight(records, today, on_hold=frozenset()):
+    """Sorts into: delete, keep because of a dispute, nobody has decided."""
+    out = {"delete": [], "held": [], "undecided": []}
+    for r in records:
+        if r["kind"] not in KEEP: out["undecided"].append(r["id"])
+        elif today - r["day"] > timedelta(days=KEEP[r["kind"]]):
+            out["held" if r["case"] in on_hold else "delete"].append(r["id"])
+    return out
+
+today = date(2026, 12, 28)
+records = [dict(id=1, kind="content",  day=date(2026, 10, 1), case="A"), dict(id=2, kind="content", day=date(2026, 12, 20), case="B"),
+           dict(id=3, kind="content",  day=date(2026, 9, 1),  case="C"), dict(id=4, kind="facts",   day=date(2026, 9, 1),  case="A"),
+           dict(id=5, kind="new_tool", day=date(2025, 1, 1),  case="D")]
+print(tonight(records, today, on_hold={"C"}))
+# {'delete': [1], 'held': [3], 'undecided': [5]}
+```
+
+Two details make the difference. **The hold:** a person can stop the deletion for one case, with a name and a date on which it is looked at again. And **"undecided":** somebody has installed a new tool which stores something nobody has thought about. This list should be empty. If it is not, somebody gets a message.
+
+### What "zero data retention" does
+
+By default, many providers keep requests for up to 30 days, in order to notice abuse. OpenAI, for example, writes this in its documentation. With "zero data retention" (ZDR), this is dropped. That is worth having. But know what it is:
+
+- **It applies to certain functions only.** Uploaded files, stored conversations, batch jobs: often not.
+- **It applies to the first company.** Whoever sits behind it, for example with a router that passes requests on, needs the same promise.
+- **It does not help if somebody is already inside** and reads along.
+- **It is a promise.** You cannot see whether it is kept.
+
+But you can check it a little, like the security company. Place an invented key in the instructions of a *test* system, one that sends an alarm as soon as somebody uses it. There are free services for this. If the alarm ever rings, somebody has read it.
+
+And the best protection remains the simplest: **what you do not send cannot be stored.** For "Where is my umbrella?", the model does not need a surname.
+
+## Regional hosting
+
+"Our data stays in the EU," says a sales brochure. Three different things can be meant by this:
+
+<VideoEmbed id="s6WDxXO8mE0" title="Where it lies, and what goes with it" credit="Jay Mayor" start={53} end={117} />
+
+So always ask three questions, one by one:
+
+1. **Where does the model calculate?** (*processing*)
+2. **Where is something stored?** (*storage*, including logs and backups)
+3. **Who can look at it, from where?** (*access*, for example support, and authorities)
+
+These are really separate settings. Three examples from December 2026:
+
+| Offer | Calculates | Stores |
+|---|---|---|
+| Claude API directly | "US only" or "worldwide" can be chosen | USA |
+| OpenAI API, region Europe | Europe | Europe, needs approval |
+| OpenAI API, some other regions | possibly elsewhere | in the region |
+
+The table changes quickly. That is why you read the documentation and not a blog. Whoever needs Claude with calculation in the EU, for example, takes it through a large cloud provider, where the region is chosen with the address.
+
+**Does it have to be the EU at all?** Not according to the GDPR. Data may leave the EU if certain conditions are met, for example a recognised level of protection in the other country, or special contracts. It is your customers who often want more than the law. And a server in Frankfurt does not settle everything: if it belongs to a company from another country, the authorities there may be able to demand data.
+
+### The hole at three in the morning
+
+Lumen had chosen everything well. Then the model in Frankfurt failed one night. The [gateway](/learn/production/llmops/llm-gateways) did what it was built for: it switched to the backup. The backup was in Virginia. For 40 minutes, everything worked splendidly, and every message left the EU.
+
+So the rule must be where the requests go through, and it must also apply to the backup:
+
+```python
+MAY = {"public": {"eu", "us"}, "guest": {"eu"}, "staff": {"eu"}}       # kind of data -> regions
+ROUTES = [("frankfurt", "eu", "up"), ("virginia", "us", "up"), ("paris", "eu", "up")]
+
+def choose(kind, routes=ROUTES):
+    fits = [name for name, region, state in routes if state == "up" and region in MAY.get(kind, set())]
+    return fits[0] if fits else "say no"
+
+broken = [("frankfurt", "eu", "down")] + ROUTES[1:]
+print(choose("guest"), choose("guest", broken), choose("public", broken), choose("guest", broken[:2]), choose("unknown"))
+# frankfurt paris virginia say no say no
+```
+
+Look at the last two. If no permitted route is left, the honest answer is "Not available at the moment." And data that nobody has classified goes *nowhere*.
+
+The same question applies to everything alongside: the tool for traces, the service for errors, the judge model for the evals. Each one gets the full text. Often, the model is in Frankfurt, and the traces are in Oregon.
+
+## EU AI Act basics
+
+The GDPR asks: *what do you do with personal data?* The AI Act asks something else: **what can your system do to people?** The more it can do, the more is asked of you. It does not matter where you are. If the results are used in the EU, it applies to a company in Bangalore as well.
+
+The short overview:
+
+<VideoEmbed id="p5UbKWhRYsE" title="Two roles, four groups" credit="Coding with Preet" start={52} end={143} />
+
+Two questions decide nearly everything.
+
+**First: which role do you have?** The *provider* develops the system, or has it developed, and offers it under its own name. The *deployer* uses it at work. If you build an assistant on top of a bought model, you are usually both: you did not make the model, but you did make the *system*.
+
+**Second: how risky is the use?** Not the technology. The same model can be harmless in one place and high risk in another.
+
+Try it with the five systems at Lumen:
+
+<WhatActAsks />
+
+What did you find?
+
+- **Popcorn is free.** Most systems fall into this group. The AI Act does not ask anything special of them.
+- **Consent does not help** with something forbidden. The camera has to go, even if everybody signs.
+- **Bought does not mean finished.** For the applicants, the deployer has a list of its own: trained people with real authority, logs, informing those affected.
+- **The last tick is the trap.** Nobody changes a line of code. A manager in one cinema simply asks the chat assistant which applicant is the best. With this, it has a new purpose, it is high risk, and *Lumen* now counts as the provider.
+
+So a sentence in the rules for use is worth a lot: "This assistant is not to be used for decisions about applicants and staff." And a check that notices it if somebody does it all the same.
+
+### Saying that it is an AI
+
+This has applied since August 2026, and it affects nearly every assistant that talks to people. They must learn that they are writing with an AI, *at the latest at the first contact*, unless it is obvious. "Obvious" is meant strictly. So nobody should rely on it.
+
+A short and practical list from somebody who runs assistants:
+
+<VideoEmbed id="GnV5U8lKtJc" title="Five things to check" credit="Marius Andronie | Devaland" start={41} end={106} />
+
+At Lumen, the first line now says: "I am an AI assistant. For a person, write *person*." It is the same in all five languages, and a test checks it with each change. You remember the car dealer from the [last lesson](/learn/production/llmops/guardrails-incident-response): this was one of the two things they changed.
+
+In addition, whoever builds a system that produces pictures, sound or text has to mark the results so that machines recognise them. If you use a bought one, check whether the mark survives your own processing.
+
+### The dates
+
+| Since / from | What |
+|---|---|
+| February 2025 | Forbidden uses; helping staff to understand AI |
+| August 2025 | Rules for makers of large general models |
+| **August 2026** | Saying that it is an AI, marking, supervision |
+| December 2027 | High risk: jobs, credit, school, and so on |
+| August 2028 | High risk in products such as lifts and medical devices |
+
+The two lower dates were moved in summer 2026. Originally, they were earlier. Many articles on the internet still have the old ones.
+
+**What does it cost?** At most 35 million euros or 7% of the yearly turnover for something forbidden, and 15 million or 3% for most other things. These are upper limits, not price tags. For small and medium-sized companies, the *lower* of the two values counts.
+
+**And if something serious happens?** With high-risk systems, this has to be reported: at the latest after 15 days, or 10 in the case of a death. Until then, do not change the system in such a way that the cause can no longer be found. The GDPR has its own clock: a data leak has to be reported within 72 hours if there is a risk for people. (It is planned to extend this to 96 hours. As of today, it has not been decided.) Both can run at the same time.
+
+## Documentation to keep
+
+"Documentation" sounds like a hundred pages that nobody reads. For most systems, it is a few. Each document answers one question that somebody is going to ask:
+
+| Question | Document | Changes when |
+|---|---|---|
+| What do we use at all? | **Register** of all AI systems, one row each | something new comes |
+| What is it for, and what is it not for? | **System card,** one page | the purpose changes |
+| Why do we think it is not high risk? | **Decision with reasons,** name, date | purpose or law changes |
+| Where does the data go? | **Map** with periods and regions | a tool is added |
+| Does it work? | **Test results** for each version | each release |
+| What went wrong? | **Incident reports** | each incident |
+| Who has agreed to what? | **Contracts** with providers | once a year |
+
+If personal data are involved, and that is nearly always so, the GDPR adds a list of all processing, and for risky things an assessment beforehand of what could happen to people. For high-risk systems, a provider needs far more. For this, you get help.
+
+### So that it stays true
+
+A document that somebody writes by hand once a year is wrong after a month. Three things help:
+
+- **Put it next to the code.** Whoever changes the prompt changes the card in the same step, and somebody else approves both.
+- **Let the machine write what it knows.** Version, model, test results, date, who approved: the [pipeline](/learn/production/llmops/eval-driven-development) knows all this already.
+- **Stop when something is missing.** No row in the register, no key for the gateway. This is the only rule that works by itself.
+
+And the tools that promise to do it all? Researchers looked at twelve such programs for the AI Act in 2026. Their result: good for a first orientation, but they leave out important duties and are often vague. They warn of a "false sense of compliance". The same is true if you ask a language model.
+
+**And at Lumen?** In November, a large customer asked before signing: "Where do your guests' messages go, how long do they stay there, and what risk class is the assistant in?" The year before, answering this had taken five weeks and eleven people. This time, Ruben sent four pages on the same afternoon. While reading them once more, he noticed that the tool for traces was missing on the map. It was in Oregon. He wrote that as well, together with the date on which it would move. The customer signed. They later said it was because of this sentence.
+
+## Notebook
+
+In the notebook, you build the small machines behind this lesson. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- send one message through a small system, and find all its copies,
+- let a nightly job delete, with periods and a hold, and prove that it is gone,
+- let 10,000 requests go through a gateway while regions fail, and count what left the EU,
+- lay a bait, and find out who reads along.
+
+<OpenInColab notebook="notebooks/llmops/privacy-compliance.ipynb" />
+
+### Common mistakes
+
+- **Keeping everything "for ever"** because nobody has decided.
+- **Deleting the conversation and forgetting the trace.**
+- **Believing that "zero data retention" applies to everybody** along the way.
+- **"The model runs in the EU, so the data stays in the EU."**
+- **A backup route in another region.**
+- **"We only bought it, so we have no duties."**
+- **Judging the technology instead of the use.**
+- **Dates from an old article.**
+
+## Interview questions
+
+<InterviewQA lesson="22-privacy-compliance" />

@@ -344,8 +344,8 @@ export const curriculum: Tab[] = [
         ['cost-engineering', 'Cost engineering', 'h', 'Cut LLM costs without hurting quality.', ['Prompt and semantic caching', 'Batch APIs', 'Model cascades', 'Token budgets'], 25],
         ['fine-tuning-pipelines', 'Fine-tuning pipelines', '', 'Build a repeatable pipeline from data curation to deployed adapter.', ['Data curation', 'Training and eval', 'Registry', 'Deploying LoRA adapters'], 25],
         ['operating-self-hosted', 'Operating self-hosted models', 'a', 'Run self-hosted models in production.', ['vLLM and SGLang clusters', 'Autoscaling and scale-to-zero', 'Many LoRA adapters on one GPU', 'Capacity and cost'], 25],
-        ['guardrails-incident-response', 'Guardrails and incident response', '', 'Put guardrails in the serving path and handle incidents.', ['Guardrails in serving', 'Detecting bad output', 'Incident playbook', 'Post-incident review']],
-        ['privacy-compliance', 'Privacy, compliance, EU AI Act', '', 'Cover PII, retention, regional hosting and EU AI Act basics.', ['PII and retention', 'Regional hosting', 'EU AI Act basics', 'Documentation to keep']],
+        ['guardrails-incident-response', 'Guardrails and incident response', '', 'Put guardrails in the serving path and handle incidents.', ['Guardrails in serving', 'Detecting bad output', 'Incident playbook', 'Post-incident review'], 25],
+        ['privacy-compliance', 'Privacy, compliance, EU AI Act', '', 'Cover PII, retention, regional hosting and EU AI Act basics.', ['PII and retention', 'Regional hosting', 'EU AI Act basics', 'Documentation to keep'], 25],
         ['gateway-eval-gate-lab', 'Lab: gateway, eval gate, tracing', 'la', 'Put one LLM feature behind a gateway with an eval gate and tracing.', ['Add a gateway', 'Eval gate in CI', 'Tracing', 'Review the results']],
       ]),
       mod(23, 'ml-genai-system-design', 'ML & GenAI system design', true, 'advanced', [

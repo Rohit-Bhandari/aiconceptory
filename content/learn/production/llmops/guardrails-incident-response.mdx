@@ -3,10 +3,279 @@ title: "Guardrails and incident response"
 description: "Put guardrails in the serving path and handle incidents."
 id: "22-guardrails-incident-response"
 number: "22.10"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 12
+minutes: 25
 difficulty: advanced
 topics: ["Guardrails in serving","Detecting bad output","Incident playbook","Post-incident review"]
 ---
+
+In June 2026, somebody in Toronto wants to give their car back to a BMW dealer. By text message, they write with Quinn. Quinn is friendly and makes an offer: **27,162.79 dollars**. That is exactly the amount still open on the loan. The customer agrees.
+
+Quinn is not a person, but an AI. Nobody has said so. The car is worth about 20,000 dollars. Quinn had simply turned the number from the loan into an offer.
+
+When a real employee sees it, they withdraw the offer. The customer goes to the press. In the end, the dealer pays after all, and changes two things: only people make such offers, and customers are told when they are writing with an AI.
+
+No server had failed here. No alarm rang. The answer was polite, fluent and wrong by 7,000 dollars. By the end of this lesson you will be able to:
+
+- place checks so that they work *before* somebody reads the wrong text,
+- notice bad answers that produce no error message,
+- stop an incident within minutes, although you do not know the cause yet,
+- find the people who got a wrong answer,
+- learn from it in such a way that it does not happen twice.
+
+*Which guardrails exist, how strict they should be and how to measure them is in [the lesson about guardrails](/learn/production/llm-evaluation-responsible-ai/guardrails). Here, they are running, and something goes wrong. The night-train company in the examples is invented. As of December 2026.*
+
+## Guardrails in serving
+
+Nox runs night trains through seven countries. An assistant answers questions from passengers, twelve a minute. Tove is responsible for it. A guardrail reads every answer before it goes out. So far, so good.
+
+Then somebody switches on streaming, so that the words appear one after the other. It feels much faster. And the guardrail is suddenly behind:
+
+<VideoEmbed id="R9Fk6ihvhm0" title="The words are faster than the check" credit="Model Under Attack" start={0} end={102} />
+
+What has been shown has been read. Deleting it afterwards tidies up the screen, but not the memory of the passenger. There are three ways out:
+
+| Way | First word | Seen before the check? |
+|---|---|---|
+| Check everything, then show it | after the *whole* answer | nothing |
+| Check in pieces, show what has been checked | a little later | nothing from a piece that failed |
+| Show at once, check alongside | at once | everything until the check fires |
+
+The middle one is a good default. It always holds back the newest words until they have been checked *together with* what stands before them:
+
+```python
+def stream(words, bad, hold=4):
+    """Shows a word only when the check has also seen the next `hold` words."""
+    shown, waiting = [], []
+    for w in words:
+        waiting.append(w)
+        if bad(" ".join(shown[-hold:] + waiting)): return " ".join(shown), "stopped"
+        if len(waiting) > hold: shown.append(waiting.pop(0))
+    return " ".join(shown + waiting), "ok"
+
+rule = lambda text: "until departure" in text
+print(stream("You can return your ticket until departure of the train .".split(), rule))
+# ('You can', 'stopped')
+print(stream("You can return your ticket until 24 hours before departure .".split(), rule))
+# ('You can return your ticket until 24 hours before departure .', 'ok')
+```
+
+A few held-back words cost less than a second. But look at the limit: the check only sees what is close together. If the problem only becomes visible in the whole answer, a piece is not enough. So divide by *what a mistake would cost*:
+
+- **Check completely first:** answers with promises about money, personal data, and above all *actions*. A half-finished tool call is never carried out.
+- **In pieces:** everything else.
+
+### What happens when the check fires?
+
+This is often forgotten. An answer that stops in the middle of a sentence is worrying. Three things belong to it:
+
+1. **A sentence that helps.** "I am not sure about this. A colleague will answer you within ten minutes." And then somebody really has to.
+2. **The half text must go,** also from the history. Otherwise the model reads it with the next question, and carries on from there.
+3. **A record:** which rule, which version, which answer.
+
+### The best check for an amount is not a check
+
+Could Quinn have been saved by a clever judge model? Perhaps. But there is a much simpler way. **Where there is a right answer, the model does not get to decide.** It may phrase the sentence. The number comes from a program:
+
+```python
+import re
+def unknown_amounts(answer, from_the_system):
+    said = {float(x.replace(",", "")) for x in re.findall(r"\d[\d,]*(?:\.\d+)?(?= (?:euros|dollars))", answer)}
+    return said - set(from_the_system)
+
+print(unknown_amounts("Your refund is 49.50 euros.", [49.50]))              # set()
+print(unknown_amounts("We offer you 27,162.79 dollars.", [20_000]))         # {27162.79}
+```
+
+An amount that no tool has delivered does not go out. This check takes no time and never guesses.
+
+But it only knows *where a number comes from*, not whether it is meant like that. If the open loan had come from a tool, the sentence would have passed. So the second half of the rule is: **a program or a person makes an offer, never the model.**
+
+And one more habit: a new guardrail first runs *silently* for a week. It writes down what it would have blocked, but blocks nothing. Whoever reads this list first saves themselves an incident caused by the guardrail.
+
+## Detecting bad output
+
+A normal service breaks loudly. Here, everything is green, and still something is wrong. Researchers followed the breakdowns of one single system of agents for eight weeks. It had 4,286 tests. Of the silent failures, about **70% were noticed by a person** who happened to look at a result. One stayed undiscovered for 60 days.
+
+So you need several nets, as each one has different holes:
+
+| Net | Finds | Is blind to |
+|---|---|---|
+| **Rules on every answer** | Unknown amounts, wrong format, forbidden words | Everything nobody thought of |
+| **A judge on a sample** ([online evals](/learn/production/llmops/eval-driven-development)) | Slowly getting worse | Rare, serious cases |
+| **Behaviour of people** | "I want a human", asking the same again, giving up | People who believe the wrong answer |
+| **Complaints** | What really does damage | It comes late |
+
+The last field in the third row is the unpleasant one. *A convincing wrong answer makes people happy.* The passenger with the wrong refund says thank you and gives five stars.
+
+### The message that gets lost
+
+Very often, somebody knew. At Nox, three passengers had called. Each time, a friendly person at the service desk apologised, refunded the money, and closed the case. Three people each saw *one* mistake. Nobody saw three.
+
+The remedy costs nearly nothing: a button for the service staff, "The assistant said something wrong", with the number of the conversation. It lands with Tove's team, and not in the general pile.
+
+### "It works when I try it"
+
+A report comes in. You ask the same question, and the answer is right. Close it?
+
+At Block, the company behind Cash App, the money assistant sometimes said: "Based on what I can see, you have a personal account." It had not looked at all. It happened only now and then. Whoever tried it once saw nothing. How often do you have to ask?
+
+```python
+from math import ceil, log
+def tries(how_often_wrong, sure=0.9):
+    return ceil(log(1 - sure) / log(1 - how_often_wrong))
+
+print({f"wrong {p:.0%} of the time": tries(p) for p in (0.5, 0.2, 0.1, 0.02)})
+# {'wrong 50% of the time': 4, 'wrong 20% of the time': 11, 'wrong 10% of the time': 22, 'wrong 2% of the time': 114}
+```
+
+One try proves nothing. That is why Block asks each question 10 to 20 times, with the *same* tools, documents and history as in the report. Only if it is right every time is it considered repaired, and even then, a rare mistake can remain. So the question is afterwards added to the tests, for good.
+
+## Incident playbook
+
+Monday, 14:00. A new prompt goes live at Nox. It is meant to sound friendlier. Since then, the assistant tells every fifth person who asks: "Of course you can return your ticket until departure!" In reality, it is until 24 hours before.
+
+What would you do? Try it out:
+
+<StopFirst />
+
+What did you find?
+
+- **Whoever first looks for the cause pays for it.** Every minute of searching produces new wrong promises: 102 instead of 58.
+- **Going back is good, if you were the cause.** If the provider changed something, you lose a quarter of an hour.
+- **The small switch nearly always wins.** It does not have to know the cause. And 675 passengers whose questions have nothing to do with refunds still get their answers.
+- **Noticing counts even more than stopping.** With the live check, there are 6 instead of 58.
+
+So the most important sentence: **stop first, understand later.**
+
+### How bad is it?
+
+This has to be agreed *beforehand*. At night at half past two, nobody discusses it well.
+
+<VideoEmbed id="oExfIXHtCA8" title="Three levels, and who does what" credit="Platform Signals" start={78} end={184} />
+
+For language models, one thing has to be added: **not the number decides, but the kind of damage.** A hundred answers that sound a bit rude are less bad than *one* that shows a passenger the passport number of another one.
+
+| Level | Example at Nox | What happens |
+|---|---|---|
+| **1** | Somebody else's data, a danger to people, wrong actions that cost money | Everybody at once, also at night, management and data protection |
+| **2** | Wrong promises on one topic | The team at once, the topic goes to people |
+| **3** | Clumsy, too long, wrong language | A ticket, tomorrow |
+
+Unsure? Take the higher one. Going down later is not embarrassing.
+
+### The first fifteen minutes
+
+1. **Say it out loud.** "We have an incident, level 2, I am leading." One person leads and does *not* search themselves. One searches. One talks to the service desk and the management.
+2. **Stop it.** The smallest switch that certainly helps.
+3. **Check that it has really stopped.** Ask the question 20 times. Is there a cache that still hands out the old answer?
+4. **Keep the evidence.** Conversations, versions of prompt, model and documents. Pause automatic deletion for these cases. Nobody "quickly tidies up".
+5. **Tell the service desk.** They get the calls, and need one sentence they can say.
+
+Only now does the search begin.
+
+### Switches that exist beforehand
+
+In an incident, you can only use what has been built. Tove has four, from small to large:
+
+| Switch | Takes | Still works |
+|---|---|---|
+| One topic goes to people | 2 min | Everything else |
+| Read only: explain yes, book and refund no | 2 min | All information |
+| Yesterday's version ([rollback](/learn/production/llmops/prompt-config-management)) | 5 min | Everything, if the cause was ours |
+| Off: a plain search page and a phone number | 1 min | The way to people |
+
+In the code, this is unspectacular, and that is the point:
+
+```python
+switches = {"refund": "people", "booking": "on"}             # comes from the configuration, not from the code
+
+def route(topic, may_act):
+    state = switches.get(topic, "on")
+    if state == "people": return "a colleague will answer you"
+    if state == "read only" and may_act: return "I can explain it, but not do it at the moment"
+    return "assistant"
+
+print(route("refund", may_act=True), "|", route("timetable", may_act=False))   # a colleague will answer you | assistant
+```
+
+A switch that has never been used does not work when you need it. At Nox, each one is flipped once a month, on a Tuesday morning. And the most uncomfortable question comes before that: *can the people at the service desk manage three extra questions a minute?*
+
+### Now search
+
+With language models, the usual question "What changed?" has more answers than usual. Go through them in this order:
+
+1. **We:** prompt, model version, settings, tools, code, guardrails.
+2. **Our documents:** a new page in the search? An old one that has come back?
+3. **The provider:** model, filter, a fallback to a different model.
+4. **The questions:** new kinds of people, a sale, an attack.
+
+Do not guess. Run the reported questions 20 times with yesterday's state, and 20 times with today's. Then exchange *one* thing at a time. If yesterday's state is suddenly just as bad, it was not your prompt.
+
+### Find the people
+
+Stopping protects those who have not asked yet. But 58 people already have a wrong promise in their pocket. They will only notice at the station.
+
+- **Search widely first:** all conversations about refunds since 14:00.
+- **Then look closely:** a judge model sorts, a person reads the cases it is unsure about, and a sample of those it has sorted out.
+- **Write to them before they rely on it.** What was wrong, what is right, what we are doing for you.
+
+Does the promise count? The BMW dealer paid in the end. In 2024, a tribunal in Canada decided that Air Canada had to stand by what its chatbot had told a passenger. So assume: **what your assistant says, you have said.** Tove's boss decides within ten minutes: whoever got the wrong promise may return their ticket until departure. This costs about 3,000 euros, and it is cheaper than 58 arguments at the counter.
+
+If personal data were involved, a second clock is running as well: 72 hours. More about this in the next lesson.
+
+## Post-incident review
+
+On Wednesday, everybody sits together. The first sentence on the board: "Cause: the model hallucinated." Tove wipes it away. This is the new version of a very old excuse:
+
+<VideoEmbed id="2OfUdzioHr8" title="'Human error' is not an answer" credit="DevOpsDrivenCloud" start={68} end={153} />
+
+Models make mistakes. People make mistakes. We knew that before. So the useful questions are: *what set it off? What made it large? What hid it?*
+
+| | At Nox | What we do | Who, until when |
+|---|---|---|---|
+| **Set it off** | New prompt, sentence with the 24 hours was lost | The time limit comes from a program, not from the prompt | Edda, Friday |
+| **Made it large** | To everybody at once | New prompts go to 5% first | Tove, 2 weeks |
+| **Hid it** | No test about refunds, three calls lost | 12 test questions, a button for the service desk | Ruben, Monday |
+
+A few rules for this meeting:
+
+- **Roles instead of names** in the text. Whoever is afraid tells less next time.
+- **"Be more careful" is not a measure.** Neither is "add to the prompt that it should not make mistakes".
+- **Every incident leaves a test behind.** The real question, with the real history, asked 20 times. From now on, it runs with each change ([lesson 22.4](/learn/production/llmops/eval-driven-development)).
+- **Two times** are always written down: until noticed, and until stopped. They tell you where to work next.
+- **After four weeks,** somebody looks at whether the measures really exist.
+
+Two pages are enough. A long report that nobody reads teaches nobody anything.
+
+**Practise it.** Once in a quarter, Tove puts a wrong document into the *test* system on a Tuesday morning, and tells only one person. Then she starts the clock. The first time, it took 71 minutes until somebody pulled the right switch. Most of it went on the question of who is allowed to.
+
+**And at Nox?** In November, the assistant suddenly told people that bicycles travel free. The check on promises fired after six minutes. The topic went to people. The cause was an old page that had found its way back into the search. Four passengers got an email, and a free place for their bicycle. The report had one page. On it stood, under "What went well": nobody looked for the cause first.
+
+## Notebook
+
+In the notebook, you break a small service yourself and repair it. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- see how many words get out before the check fires, with four sizes of the pieces,
+- find out how often you have to ask until a rare mistake shows itself,
+- play the Monday at Nox 200 times with random passengers,
+- find the affected people in the conversations, and count whom your search missed.
+
+<OpenInColab notebook="notebooks/llmops/guardrails-incident-response.ipynb" />
+
+### Common mistakes
+
+- **Streaming first, checking afterwards,** and calling this protected.
+- **Looking for the cause** while wrong answers are still going out.
+- **Only one switch: everything off.** Then everybody hesitates to use it.
+- **"I tried it, it works."** Once.
+- **Repairing it and forgetting the people** who already have the wrong answer.
+- **Deleting conversations** in the middle of the incident, to be on the safe side.
+- **"Cause: hallucination."**
+- **Measures without a name and a date.**
+
+## Interview questions
+
+<InterviewQA lesson="22-guardrails-incident-response" />
