@@ -1,0 +1,323 @@
+{
+  "lesson": "22-llm-gateways",
+  "researched": "2026-12-28",
+  "questions": [
+    {
+      "id": "do-we-need-one",
+      "tier": "must",
+      "question": "What is an LLM gateway, and what does it do that a normal function in your program does not? When would you do without it?",
+      "tests": "One entry point: keys, attribution, routing, limits, fallback, logging, policy; overhead ms; SPOF & treasure chest; when not: 1 app 1 provider; build vs buy; first capability; not business logic; numbers.",
+      "answer": "**A gateway is one place through which all calls to language models go. A function in my program helps one program. A gateway helps when several teams have the same worries: keys, costs, limits, failures. With one app and one provider, I would not build one, as it is one more thing that can fail.**\n\n*Example: a health food chain has five teams with language models, from recipe ideas to checking invoices.*\n\n| Worry | Without | With a gateway |\n|---|---|---|\n| **Keys** | Five copies of a powerful key | The teams have their own, weak ones. The strong one is in one place |\n| **Costs** | One bill for everybody | One line per call: who, which model, how many tokens |\n| **Limits** | The invoice job uses everything up, the recipes stand still | Each team has a share |\n| **Failure** | Five plans, or none | One plan |\n| **New model** | Change five programs | Change one table |\n| **Rules** | \"Please do not send health data to provider B\" | It is blocked |\n\n**What does not belong in it?** Anything that only one team needs: their prompts, their logic, their output format. Otherwise, each change of the recipe team has to wait for the gateway team. My test sentence: \"Would a second team want exactly the same?\"\n\n**What does it cost?** A few milliseconds. PayPal measured 4 in the middle for its own, with answers that take seconds. What is really expensive is something else: *everything* now depends on one program, and it holds all the keys. So it needs two copies, somebody on call, and careful updates.\n\n**When would I do without it?**\n- One app, one provider: a function with a time limit, retries and a log line is enough.\n- Two teams: a shared library. Its drawback is that each team has to update it, and one of them never does.\n- From three teams or two providers on: a gateway.\n\n**Build it or take a finished one?** Take a finished one, almost always. The basic things (translating between providers, counting tokens, streaming) are more work than they look. I would only build it myself if something important is missing, such as calls with voice or very strict rules.\n\n**What would I switch on first?** Only the log: who, what, how much. No blocking, no routing. After two weeks, I know which of the other functions we really need. And nobody has been annoyed by me yet.",
+      "followUps": [
+        "The recipe team says: \"Your gateway is our bottleneck.\" How do you find out whether they are right?",
+        "The gateway should also shorten the prompts of the teams. Do you agree?",
+        "How do you get five teams to use it without forcing them?"
+      ],
+      "mistakes": [
+        "\"Everybody has one.\"",
+        "Putting the logic of the teams into it.",
+        "Not mentioning that it can fail itself."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.35509",
+        "https://uplatz.com/blog/interview-questions-booklet-llmops/",
+        "https://github.com/ombharatiya/ai-system-design-guide/blob/main/00-interview-prep/01-question-bank.md",
+        "https://aiconceptory.vercel.app/learn/production/llmops/llm-gateways"
+      ],
+      "reported": []
+    },
+    {
+      "id": "three-words-one-problem",
+      "tier": "must",
+      "question": "Users get errors now and then, because the provider's answers sometimes take very long. Explain timeout, retry, fallback and circuit breaker. In which order do you use them here?",
+      "tests": "Distinguish; first look at distribution; two timeouts TTFT/total; per-task; retry budget; hedge; fallback; breaker global state; streaming no mid switch; order; interplay math; user experience; measure.",
+      "answer": "**Four words, four questions. Timeout: when do I stop waiting? Retry: do I ask the same one again? Fallback: whom do I ask instead? Circuit breaker: do I still ask at all? For slow answers, I begin with the timeout, as without it none of the others ever gets its turn.**\n\n*Example: a vet's practice. A model turns what the vet dictates into a report. Usually 4 seconds, sometimes 70.*\n\n**First I look at the numbers.** Not the average, but the slowest ones:\n\n| | Until the first word | Whole answer |\n|---|---|---|\n| Half of the calls | 0.6 s | 4 s |\n| 95% | 1.4 s | 9 s |\n| 99% | **28 s** | 41 s |\n\nSo nearly everything is quick, and one in a hundred is stuck *before the first word*. It is not a long report. It is a queue somewhere.\n\n**1. Two time limits.** Until the first word: 3 seconds. After that, as long as words are coming, I let it write, up to 40 seconds. A single limit of 10 seconds would either cut off long reports or wait for far too long for stuck ones.\n\n**2. One second try,** immediately, but to *another* model or another region. If the first one is stuck, the same queue is of no use to me. For temporary errors such as \"overloaded\", I wait for a short random time first.\n\n**3. Fallback.** The second provider writes the report. It has passed the same exam, otherwise it would not be on the list.\n\n**4. The circuit breaker** is not about this one call, but about all of them. If 10 of the last 20 were stuck, the next vet does not have to wait for 3 seconds as well: straight to the second one. After 30 seconds, *one* test call checks whether the first one is back.\n\n**How do they fit together?** I do the sum: 3 s (stuck) + 9 s (second one) = 12 s in the worst case. Is that all right for the vet? If not, I start the second request after 1.5 seconds *in parallel*, and take whichever answers first. This only costs money for the few slow ones.\n\n**What does not work:** changing over in the middle of a sentence. As soon as words have been shown, I stay with this provider, or honestly begin again.\n\n**And what does the vet see?** After 2 seconds: \"Taking a little longer…\". That is not a technical measure, but the one with the greatest effect. And the dictation is stored *before* the call. An error may cost time, but never the text.\n\n**Afterwards I measure:** how often did which one step in? If the fallback runs every day, it is no longer an emergency exit, but the wrong main entrance.",
+      "followUps": [
+        "The second request is started in parallel. What must not happen in the process?",
+        "How do you set the limit for a model that thinks for a long time first?",
+        "The circuit breaker opens because of *one* faulty prompt. How do you prevent this?"
+      ],
+      "mistakes": [
+        "Mixing up the four words.",
+        "One time limit for everything.",
+        "Three retries of 60 seconds each."
+      ],
+      "sources": [
+        "https://learnandbuildai.com/interview/llmops",
+        "https://platform.claude.com/docs/en/api/errors",
+        "https://arxiv.org/abs/2607.15899",
+        "https://aiconceptory.vercel.app/learn/production/llmops/llm-gateways"
+      ],
+      "reported": []
+    },
+    {
+      "id": "a-good-second-try",
+      "tier": "must",
+      "question": "Write a component that wraps a call and tries again if it fails. Which decisions should the caller be able to exchange, and which traps do you avoid?",
+      "tests": "Airbnb retryer: pluggable should_retry, backoff, clock/sleep injected, deadline, Retry-After, jitter, hooks, max attempts semantic, last error raised, idempotency, no nested retries, tests w/o waiting; cancellation.",
+      "answer": "**The loop is easy. What matters are three questions that the caller has to decide: is this error worth another try? How long do I wait? When is it over altogether? So I hand these in from outside. And I hand in the clock as well, otherwise my tests really wait.**\n\n*Example: an app for allotment gardeners asks a model about sick plants.*\n\n```python\nimport random\nclass Failed(Exception):\n    def __init__(self, status, after=None): super().__init__(status); self.status, self.after = status, after\n\ndef temporary(e): return e.status in (429, 500, 503)\ndef random_doubling(n, rng=random.Random(4)): return rng.uniform(0, 2 ** n)         # jitter: not everybody at the same time\n\ndef retry(work, now, sleep, tries=4, deadline=20, again=temporary, pause=random_doubling, tell=print):\n    start = now()\n    for n in range(1, tries + 1):\n        try: return work()\n        except Failed as e:\n            wait = max(e.after or 0, pause(n))                                      # never earlier than the provider asks\n            if not again(e): tell(f\"{e.status}: hopeless, no second try\"); raise\n            if n == tries or now() - start + wait > deadline: tell(f\"{e.status}: enough after {n} tries\"); raise\n            tell(f\"{e.status}: try {n + 1} in {wait:.1f} s\"); sleep(wait)\n\nclass Clock:                                                                         # time for tests: nobody really waits\n    t = 0.0\n    def now(self): return self.t\n    def sleep(self, s): self.t += s\ndef story(*steps):\n    it = iter(steps)\n    def work():\n        s = next(it)\n        if isinstance(s, Failed): raise s\n        return s\n    return work\nfor steps in ([Failed(503), Failed(429, after=6), \"mildew\"], [Failed(401)], [Failed(503)] * 9, [Failed(429, after=60)]):\n    c = Clock()\n    try: print(\"->\", retry(story(*steps), c.now, c.sleep), f\"after {c.t:.1f} s\")\n    except Failed: print(\"-> error passed on\", f\"after {c.t:.1f} s\")\n# 503: try 2 in 0.5 s\n# 429: try 3 in 6.0 s\n# -> mildew after 6.5 s\n# 401: hopeless, no second try\n# -> error passed on after 0.0 s\n# 503: try 2 in 0.3 s\n# 503: try 3 in 0.3 s\n# 503: try 4 in 3.2 s\n# 503: enough after 4 tries\n# -> error passed on after 3.8 s\n# 429: enough after 1 tries\n# -> error passed on after 0.0 s\n```\n\n**The traps that I avoid:**\n\n| Trap | In the code |\n|---|---|\n| Everybody comes back at the same moment | A random time, not a fixed one |\n| The provider says \"in 6 seconds\", and I ask after 2 | `max(e.after, …)` |\n| Trying again although it is hopeless | `again` decides by the type of error |\n| It takes for ever | A deadline for the *whole thing*, not only for each try |\n| The last error is swallowed | `raise`: the caller finds out |\n| Tests that take 40 seconds | The clock comes from outside |\n\n**The question that I would ask back:** what happens if the work is done twice? If the first call *was* successful and only the answer got lost, I ask a second time. For a question about mildew, that costs a cent. For \"order fertiliser\", it costs a second sack. So for everything with an effect, each order gets a number, and the other side recognises repetitions.\n\n**And one thing that no component can solve:** the library of the provider often tries again by itself, twice. With my four, that makes twelve. So I switch one of the two off, and write down which one.\n\n**What I deliberately left out:** a circuit breaker. That is a decision about *many* calls, and this component only knows one. It belongs above it.",
+      "followUps": [
+        "How do you add a time limit for each individual try?",
+        "What changes if the answer is streamed?",
+        "How would you test that the waiting times are really random?"
+      ],
+      "mistakes": [
+        "A fixed waiting time.",
+        "Catching every kind of exception.",
+        "Tests that really wait."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-an-extensible-request-retryer",
+        "https://prachub.com/interview-questions/design-a-retry-executor-with-exponential-backoff-and-a-maximum-retry-limit",
+        "https://platform.claude.com/docs/en/api/errors",
+        "https://aiconceptory.vercel.app/learn/production/llmops/llm-gateways"
+      ],
+      "reported": [
+        {
+          "company": "Airbnb",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-an-extensible-request-retryer"
+        },
+        {
+          "company": "Airbnb",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-retry-executor-with-exponential-backoff-and-a-maximum-retry-limit"
+        }
+      ]
+    },
+    {
+      "id": "we-have-a-plan-b",
+      "tier": "must",
+      "question": "Your colleague says: \"If the provider fails, we simply switch to another one.\" What do you ask before you believe that this works?",
+      "tests": "Eval on B; prompt per provider; schema/tool diffs; context length; history forward; quota/headroom; ramp; legal approval; shared dependencies; streaming; caches cold cost; tasks that must not degrade; failback; drill; who triggers.",
+      "answer": "**I ask when it was last tried out. If the answer is \"never\", then it is a wish and not a plan. Then I go through seven points at which I would expect it to break, and I suggest switching off the first provider on Tuesday morning at 10, on purpose.**\n\n*Example: a language model writes the subtitles for a small TV station's live programme.*\n\n| Question | What otherwise happens |\n|---|---|\n| **Has B passed the same exam?** | It suddenly writes full sentences where two lines of 37 characters are needed |\n| **Does B have its own prompt?** | The one for A contains tricks that only A understands |\n| **Do the fields and tools fit?** | \"speaker\" is suddenly called \"role\", and the program after it stops |\n| **Is the whole conversation sent along?** | B does not know that \"she\" is the mayor |\n| **Is B large enough?** | All the traffic at once, and B refuses because of *its* limit |\n| **Is B permitted?** | Contract, data protection, region. This takes weeks, not minutes |\n| **Is B really independent?** | Both run at the same cloud company, in the same city |\n\nThe last one surprises most people. Two names on the paper, and one power cable.\n\n**Then three questions about the procedure:**\n1. *Who decides?* The program, not a person. At 9 in the evening, nobody reads the e-mail. My rule: 10 of 20 calls failed → B.\n2. *How do we get back?* Slowly. 5% of the calls to A, then more. If everybody goes back at once, A may fall over again straight away.\n3. *What does it cost?* B is dearer, and its memory for repeated beginnings is empty. For an evening, that does not matter, but I want to know beforehand.\n\n**And the most important one: does everything have to go on at all?** For live subtitles: yes, even if they are a little worse. For the archive, which is subtitled overnight: no, it simply waits. And if a sentence is about health, such as in a warning, I would rather show nothing than something half right. So the plan is not \"A, then B\", but a small table per task: *B*, *wait*, or *a person*.\n\n**What do I suggest?** This week, one hour of practice in the test environment. Then once a month for real, for ten minutes, at a quiet time. After the first practice, we will know more than after three meetings.",
+      "followUps": [
+        "In the practice, B is 6 points worse. Is that good enough?",
+        "How do you test the plan without hurting real viewers?",
+        "The management asks whether the second contract is worth it. How do you calculate this?"
+      ],
+      "mistakes": [
+        "\"The interfaces are compatible.\"",
+        "Only testing the switch, and not the way back.",
+        "The same fallback for all tasks."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2607.15899",
+        "https://arxiv.org/abs/2501.12469",
+        "https://github.com/ombharatiya/ai-system-design-guide/blob/main/00-interview-prep/01-question-bank.md",
+        "https://aiconceptory.vercel.app/learn/production/llmops/llm-gateways"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-fuse",
+      "tier": "often",
+      "question": "Here is a circuit breaker: it counts errors, and from the third one on it is \"open\" for ever. Explain the idea, name the problems, and improve it.",
+      "tests": "Google: closed/open/half-open; count consecutive vs window rate; min volume; reset; single probe; timer; concurrency lock; what counts as failure (4xx no); monotonic clock; per provider+model; tests; review AI code mistakes.",
+      "answer": "**The idea is the fuse in the cellar: if there is a short circuit, it cuts the power, before the house burns. But a fuse that can never be switched on again is only half a solution. Three things are missing: a way back, a sensible way of counting, and the question of what an error is.**\n\n*Example: a weather station asks a model for a short description of each satellite picture.*\n\n**What is wrong with the simple version?**\n\n| Problem | Consequence |\n|---|---|\n| Never closes again | After a hiccup of 10 seconds, it remains dark until somebody restarts the program |\n| Counts errors since the *beginning* | Three errors in three months, and it is open |\n| Counts every error | A malformed question is *our* mistake. The provider is healthy |\n| Several at the same time | On trying again, 50 calls go out at once instead of one |\n\n```python\nclass Fuse:\n    def __init__(self, now, limit=.5, at_least=6, window=30, rest=20):\n        self.now, self.limit, self.at_least, self.window, self.rest = now, limit, at_least, window, rest\n        self.seen, self.opened, self.testing = [], None, False\n    def allowed(self):\n        if self.opened is None: return True                                       # closed: everything flows\n        if self.now() - self.opened < self.rest or self.testing: return False     # open, or somebody is already testing\n        self.testing = True; return True                                          # half open: exactly ONE may try\n    def report(self, ok, our_mistake=False):\n        if our_mistake: self.testing = False; return                              # says nothing about the provider\n        if self.testing:\n            self.testing = False\n            if ok: self.opened, self.seen = None, []\n            else: self.opened = self.now()\n            return\n        t = self.now(); self.seen = [(a, o) for a, o in self.seen if t - a < self.window] + [(t, ok)]\n        if len(self.seen) >= self.at_least and sum(not o for _, o in self.seen) / len(self.seen) >= self.limit: self.opened = t\n\nt = [0]; f = Fuse(lambda: t[0])\nfor ok in (True, False, False): f.report(ok)\nprint(\"3 calls, 2 errors:      \", f.allowed())\nfor ok in (True, False, False): f.report(ok)\nprint(\"6 calls, 4 errors:      \", f.allowed())\nt[0] = 25; print(\"after 25 s, two ask:    \", f.allowed(), f.allowed())\nf.report(False); print(\"the test failed:        \", f.allowed())\nt[0] = 50; f.allowed(); f.report(True); print(\"next test, successful:  \", f.allowed(), f.allowed())\n# 3 calls, 2 errors:       True\n# 6 calls, 4 errors:       False\n# after 25 s, two ask:     True False\n# the test failed:         False\n# next test, successful:   True True\n```\n\n**What have I decided?**\n- **A share, not a number.** Two out of three says nothing. So at least 6 calls, and only those of the last 30 seconds.\n- **Exactly one tests.** Otherwise, the recovering provider gets the whole crowd at once.\n- **Our mistakes do not count.** Otherwise, one faulty prompt switches off the provider for everybody.\n\n**What would still be missing for real operation?**\n- A *lock*, if several threads use it. In `allowed`, two could see `testing = False` at the same time. This is exactly the line at which I would look first if an AI assistant had written the code. It typically reads correctly and is wrong with two threads.\n- What if the tester dies and never reports? Then `testing` remains true for ever. So a time limit for the test as well.\n- One fuse **per provider and model**, and not one for everything.\n\n**With several copies of the gateway:** does each one have its own fuse, or do they share one? Its own is simpler, and does not need a shared memory. But with 20 copies, each has to notice it by itself. I begin with its own.",
+      "followUps": [
+        "The tester never comes back. How do you extend the code?",
+        "How do you choose the 50% and the 30 seconds?",
+        "Slow answers should also count as errors. What do you change?"
+      ],
+      "mistakes": [
+        "Counting errors since the start of the program.",
+        "Letting everybody in at once when half open.",
+        "Not separating our own mistakes."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/explain-and-improve-a-circuit-breaker-then-review-an-ai-assistants-changes",
+        "https://arxiv.org/abs/2607.15899",
+        "https://aiconceptory.vercel.app/learn/production/llmops/llm-gateways"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/explain-and-improve-a-circuit-breaker-then-review-an-ai-assistants-changes"
+        }
+      ]
+    },
+    {
+      "id": "everybody-gets-a-share",
+      "tier": "often",
+      "question": "Limit how many tokens each customer may use. Some have 100 per second, others 10,000, and the service runs on many servers. How do you design it, and what is the core in code?",
+      "tests": "xAI: token bucket lazy refill; config plane vs data plane; central store atomic; local slices; race; unknown output reserve & refund; fairness; fail open/closed; hot keys; headers; tests; memory for idle; per-model.",
+      "answer": "**Each customer gets a bucket that refills steadily. A request takes out as much as it weighs. The nice thing about it: nothing has to run in the background, as I calculate the refill when somebody asks. And 100 or 10,000 is only a number in the customer's bucket, and not another procedure.**\n\n*Example: an interface that writes product descriptions. The answers have different lengths, and nobody knows them beforehand.*\n\n```python\nclass Limits:\n    def __init__(self, per_second, burst=10): self.rate = per_second; self.burst = burst; self.state = {}     # customer -> (level, time)\n    def level(self, c, now):\n        top = self.rate[c] * self.burst; lv, at = self.state.get(c, (top, now))\n        return min(top, lv + (now - at) * self.rate[c])\n    def reserve(self, c, read, longest_answer, now):\n        need = read + longest_answer; lv = self.level(c, now)\n        if need > lv: return None, round((need - lv) / self.rate[c], 1)             # refused, and in how many seconds it would work\n        self.state[c] = (lv - need, now); return need, 0\n    def settle(self, c, reserved, used, now):                                       # give back what was not needed\n        self.state[c] = (min(self.rate[c] * self.burst, self.level(c, now) + reserved - used), now)\n\nL = Limits({\"small\": 100, \"large\": 10_000})\nprint(\"small, long text:   \", L.reserve(\"small\", 300, 500, now=0))\nprint(\"small, once more:   \", L.reserve(\"small\", 300, 500, now=0))\nprint(\"large, the same:    \", L.reserve(\"large\", 300, 500, now=0))\nL.settle(\"small\", 800, used=350, now=2); print(\"answer was short:   \", round(L.level(\"small\", 2)))\n# small, long text:    (800, 0)\n# small, once more:    (None, 6.0)\n# large, the same:     (800, 0)\n# answer was short:    850\n```\n\n**Reserve and give back** is the important part with language models. If I only counted after the answer, a customer could start 50 long requests at the same moment, and I would notice too late. If I only counted what is read, the expensive half would be free.\n\n**On many servers:** where is the bucket?\n\n| | Advantage | Disadvantage |\n|---|---|---|\n| **One shared store** (such as Redis) | Exact | One question to it per request, and it can fail |\n| **Each server has a share** | Quick, no waiting | With 10 servers, each has a tenth. Unlucky if a customer always lands on the same one |\n| **Mixture:** servers fetch portions | Quick, and nearly exact | A little more code |\n\nI begin with the shared store. The check and the taking out have to happen **in one step** (a small script inside the store). If they are two steps, two servers both read \"800 left\" and both take 800.\n\n**If the store fails?** For fairness between customers: let them through, but with a rough local limit. For the *money* limit of a customer: rather block. I decide this for each kind, not in general.\n\n**What does the customer see?** Not only \"429\", but \"try again in 6 seconds\" and how much is left. Otherwise, their program knocks every 100 milliseconds, and makes everything worse.\n\n**The settings** (who may do how much) are something separate from the *levels*. They change rarely, so each server keeps a copy for a minute. A customer who buys more should not have to wait for an hour, but a minute is all right.",
+      "followUps": [
+        "A customer never uses anything for a month. What is in their bucket?",
+        "How do you test that two servers do not overspend?",
+        "The most important customer reaches their limit during the busiest hour. What do you do?"
+      ],
+      "mistakes": [
+        "Counting requests.",
+        "A counter that jumps back to zero every minute.",
+        "Checking and taking out in two steps."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-a-rate-limiter-with-per-user-token-quotas",
+        "https://arxiv.org/abs/2610.35509",
+        "https://aiconceptory.vercel.app/learn/production/llmops/llm-gateways"
+      ],
+      "reported": [
+        {
+          "company": "xAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-rate-limiter-with-per-user-token-quotas"
+        }
+      ]
+    },
+    {
+      "id": "alarm-clock-or-essay",
+      "tier": "often",
+      "question": "A voice assistant on the phone should decide for each sentence: do I do it myself (\"Set the alarm for 7\"), or does it go to a large language model (\"Write a birthday poem\")? How do you build this decision?",
+      "tests": "Apple: rules→classifier→threshold; asymmetric costs; labels; clarification option; context multi-turn; both intents; privacy; latency on-device; eval per class; online metrics; fallback cross; language; drift; baseline.",
+      "answer": "**The two mistakes are not equally bad. If the poem ends up with the alarm clock, it says \"I can't do that\", which is annoying. If \"Call my mother\" goes to the language model, it writes a nice text about mothers and nobody is called. So I begin with what each mistake costs, and set the limits accordingly.**\n\n*Example: exactly this, on the phone, in ten languages.*\n\n| Really was | Decided | Damage |\n|---|---|---|\n| Action on the device | Language model | **High:** nothing happens, and a private sentence leaves the device |\n| Question for the model | Device | Medium: \"I didn't understand that\". A second try helps |\n| Unclear | Asked | Small, if it is rare |\n\n**1. The simple version first.** A list of what the device can do (120 actions), and rules: does the sentence begin with a verb from this list, and is there a time, a name or an app in it? This perhaps covers half of the sentences, immediately and without a model.\n\n**2. A small classifier for the rest,** directly on the phone. It must not take longer than 50 milliseconds, and the sentence does not leave the device for it. The output is not only \"A or B\", but *how sure*.\n\n**3. Two limits instead of one:**\n- very sure it is an action → do it,\n- very sure it is a question → language model,\n- in between → **ask**: \"Shall I call Mum, or do you want to write something about her?\"\n\nI set these limits so that at most 1 in 1,000 actions ends up in the wrong place, and look at how often it has to ask. More than 3% would be annoying.\n\n**4. What makes it difficult:**\n- *Both at once:* \"Write Lena a poem and send it to her.\" First the model, then the device. So the answer of the decision can be a **sequence**.\n- *Context:* \"And now for 8 o'clock\" only makes sense with the sentence before.\n- *New skills:* next month the device can do 10 more things. So I keep the list as data, and do not train everything again.\n\n**5. Where do the examples come from?** People label 5,000 sentences, per language. In addition, what users themselves correct: if somebody says \"No, call her!\", the decision before was wrong. That is the best signal, but only for mistakes that people notice.\n\n**6. How do I measure it?**\n\n| Before | After |\n|---|---|\n| Wrong decisions, *separately* for both directions, for each language | Tasks solved without a second try |\n| Time on an old phone | How often did people correct or give up? |\n| Share of questions asked back | Share of sentences that leave the device |\n\n**If the first decision was wrong,** there needs to be a way: the language model may say \"This is a job for the device\" and hand it back, *once*. So two halves that are each 95% right become a whole that is better.",
+      "followUps": [
+        "In a language with few examples, it is much worse. What do you do?",
+        "The language model could take over everything. Why bother with the decision?",
+        "How do you prevent a sentence from being passed back and forth for ever?"
+      ],
+      "mistakes": [
+        "Only one number for \"how good\".",
+        "Forgetting the third possibility, asking.",
+        "Not mentioning privacy."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-siri-vs-gpt-query-routing",
+        "https://arxiv.org/abs/2605.17106",
+        "https://aiconceptory.vercel.app/learn/production/llmops/llm-gateways"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-siri-vs-gpt-query-routing"
+        }
+      ]
+    },
+    {
+      "id": "the-lucky-winner",
+      "tier": "often",
+      "question": "You have tested 40 settings for a router on 200 questions, and take the cheapest one that keeps \"at least 90% right\". In operation, it only reaches 87%. What has happened? Show it with a simulation, and make it better.",
+      "tests": "Winner's curse / selection bias; optimise subject to noisy constraint; sim; fix: holdout re-test, margin, CI lower bound, fewer candidates, monitor; costs; defer; not overfit by training.",
+      "answer": "**Nothing is broken. I have fallen for luck. Among 40 settings, some looked better in the test than they are. And by taking the cheapest one that just about passes, I pick out precisely these. So the winner has to take a second test, with new questions.**\n\n*Example: the router decides for a museum whether a visitor's question goes to the small or the large model.*\n\n```python\nimport random\ndef experiment(margin=0.0, second_test=False, rounds=2000, seed=5):\n    r = random.Random(seed); broken = cost = used = right = 0\n    for _ in range(rounds):\n        shares = [r.uniform(0, 1) for _ in range(40)]                        # share that goes to the large model\n        true = [.80 + .15 * s for s in shares]                               # the large one is better (95%), the small one 80%\n        seen = [sum(r.random() < q for _ in range(200)) / 200 for q in true]\n        for i in sorted(range(40), key=lambda i: shares[i]):                 # cheapest first\n            if seen[i] < .90 + margin: continue\n            if second_test and sum(r.random() < true[i] for _ in range(1000)) / 1000 < .90 + margin: continue\n            used += 1; broken += true[i] < .90; cost += 1 + 9 * shares[i]; right += true[i]; break\n    return f\"really right: {right / used:.1%}, promise broken in {broken / used:3.0%}, cost {cost / used:.1f}\"\nprint(\"cheapest that passes:       \", experiment())\nprint(\"2 points of margin:         \", experiment(margin=.02))\nprint(\"winner tested once more:    \", experiment(second_test=True))\nprint(\"both, with 1 point:         \", experiment(margin=.01, second_test=True))\n# cheapest that passes:        really right: 87.6%, promise broken in 95%, cost 5.6\n# 2 points of margin:          really right: 89.8%, promise broken in 51%, cost 6.9\n# winner tested once more:     really right: 90.2%, promise broken in 41%, cost 7.1\n# both, with 1 point:          really right: 91.2%, promise broken in  7%, cost 7.7\n```\n\n*(Cost: the small model 1, the large one 10. The promise can really be kept from about two thirds large on, at a cost of 7.)*\n\n**What do I see?** The naive choice nearly always breaks the promise. It is also much too cheap: a bargain that is none. With a margin *or* a second test, the average is right, at around 90%, but then it is just below as often as just above. Only both together keep the promise nearly always. This costs 7.7 instead of 5.6. But the 5.6 was never real.\n\n**Is this a problem of my example?** No. In a study from 2026 with real routers, the cheapest one that had passed the test broke its promise on new questions in 32% of the cases.\n\n**What do I do in practice?**\n\n| Measure | Effect | Price |\n|---|---|---|\n| **Second test** with new questions, *plus* a small margin | Large | 1,000 more labelled questions |\n| Fewer candidates (6 sensible ones instead of 40) | Medium | Thinking |\n| Look at the *lower limit* of the uncertainty, not at the value | The same as a margin, but well founded | A slightly more expensive choice |\n| Go on measuring in operation, weekly | Notices what the test did not know | 100 labelled questions a week |\n\n**How would I say it to the management?** \"The 90% was a stroke of luck in the test. To really keep it, a question costs 7.7 and not 5.6. That is still 23% less than always the large model.\" The last sentence is important. The router is not bad. It was only oversold.\n\n**Where else does this happen?** Everywhere where one picks the best of many: prompts, models, limits, job applicants. The more candidates and the smaller the test, the luckier the winner.",
+      "followUps": [
+        "How many questions do you need so that the first test is enough?",
+        "You have no more new questions. What can you do?",
+        "After a month it is 87% again, although the second test was passed. What could it be?"
+      ],
+      "mistakes": [
+        "\"The router is overfitted\", without explaining how.",
+        "Lowering the promise.",
+        "Using the same questions for the second test."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.20417",
+        "https://arxiv.org/abs/2605.17106",
+        "https://aiconceptory.vercel.app/learn/production/llmops/llm-gateways"
+      ],
+      "reported": []
+    },
+    {
+      "id": "limits-from-three-sides",
+      "tier": "often",
+      "question": "Your product offers an interface that calls language models from other providers. Customers complain about limits. Which kinds of limits are there, and how do you deal with each one?",
+      "tests": "Twilio: customer-side set, platform capacity, upstream; diagnosing; comms; tiers; queues vs reject; upstream contracts/multi; abuse; priority; self-service; metrics; roadmap prioritisation; not just raise.",
+      "answer": "**\"The limit\" is three different things. One we have set ourselves, one comes from our machines, one comes from our providers. For the customer, all three look the same: an error message. So the first thing I would change is the message, and only then the limits.**\n\n*Example: our service helps small shops write product texts. Upstream, there are two providers of models.*\n\n**1. Which limit was it? I look at 500 complaints:**\n\n| Side | Example | Share here |\n|---|---|---|\n| **Our rule** | \"Basic package: 60 texts a minute\" | 55% |\n| **Our machines** | On Sunday evening, our queue is full | 10% |\n| **The provider** | They have cut us off, as *all* our customers share one quota | 35% |\n\n**2. Each one needs something different:**\n\n**Our rule.** Most of these customers do not need more per *day*, but once in a while everything at once: they upload a new collection. So not a higher limit, but another shape: allow a burst, and an option \"overnight, half the price\". For the few with real growth: a button for the next package, immediately, and not an e-mail to sales.\n\n**Our machines.** More of them, and sort by urgency. A text that somebody is waiting for goes before one from an upload.\n\n**The provider.** This is the most dangerous one, as *one* customer takes away the quota from all the others. Three steps:\n- today: a share for each customer, so that nobody can empty the pot,\n- this month: divide the traffic between both providers,\n- next contract: a guaranteed amount, negotiated on the basis of our growth.\n\n**3. Say it honestly.** From \"Error 429\" to:\n*\"You have reached the 60 texts per minute of your package. It will continue in 12 seconds. Uploading more than 500? Try the overnight option.\"*\nAnd with a failure of the provider: \"This is our fault. We'll carry on automatically.\" Nobody should buy a larger package because *our* supplier is stuck.\n\n**4. What do I do about abuse?** Limits also protect. New accounts begin small, and grow by themselves if everything is normal. An account that suddenly uses a hundred times as much is slowed down and called, not blocked.\n\n**5. In which order?** By damage to customers per week of work: (1) message, two days. (2) share per customer, one week, prevents the worst case. (3) overnight option, a month, solves the most complaints. The new contract runs alongside.\n\n**How do I know that it worked?** Not by \"fewer 429s\". I could reach that by simply letting everything through. But by: how many uploads are finished on the same day? And: how many customers write to us because of limits?",
+      "followUps": [
+        "Your largest customer wants an exception that would use up half of the provider's quota. What do you say?",
+        "How do you find the right limit for new customers?",
+        "The provider halves your quota from tomorrow. What happens first?"
+      ],
+      "mistakes": [
+        "\"We raise the limit.\"",
+        "Not distinguishing between the three sides.",
+        "Passing the provider's failure on to the customer as their mistake."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/twilio-pm-a-scenario-plan-for-api-limits-across-customer-platform-and-upstream-provider-sides",
+        "https://arxiv.org/abs/2610.35509",
+        "https://aiconceptory.vercel.app/learn/production/llmops/llm-gateways"
+      ],
+      "reported": [
+        {
+          "company": "Twilio",
+          "year": 2024,
+          "source": "https://prachub.com/interview-questions/twilio-pm-a-scenario-plan-for-api-limits-across-customer-platform-and-upstream-provider-sides"
+        }
+      ]
+    },
+    {
+      "id": "stuck-at-step-23",
+      "tier": "senior",
+      "question": "Your agents work through tasks with 40 steps, all with one provider. It has just failed four times in four days. What do you change?",
+      "tests": "State not availability; checkpoint; idempotent side effects; capability per step; degrade modes; pause honest; no cross-provider mid chain unless validated; control plane independent; queue drain ramp; error budget; game day; cost; prioritise.",
+      "answer": "**With a chat, a failure costs one answer. With an agent, it costs 23 steps that have already been done, and some of them have already had an effect. So the most important measure is not a second provider, but that the agent can continue exactly where it stopped. Only then do I think about who continues.**\n\n*Example: an agent organises the move of an office: compares offers, books a van, cancels electricity, writes to the landlord.*\n\n**1. Save after each step** (one week of work). After every step, it is written down: what was done, what came out, what comes next. If the provider comes back after 50 minutes, it goes on with step 24. This alone removes most of the damage.\n\n**2. Nothing may happen twice.** The worst moment is the failure *during* a booking. Was the van booked or not? Each action gets a number *before* it is carried out. After the restart, the agent first asks: \"Is there a booking with number 7731?\" Without this, saving is dangerous, as it repeats.\n\n**3. Who takes over?** Not every step needs the same:\n\n| Kind of step | If A fails |\n|---|---|\n| Read an offer, fill in a table | B, as tested. Even a small one is enough |\n| Decide between offers | **Wait.** The reasoning began with A, and I do not want two opinions in one decision |\n| Letter to the landlord | B may draft, a person looks at it |\n| Electricity cancelled from tomorrow | A person is called immediately |\n\nA change of provider in the middle has a price: B has to read everything again, and interprets some of it differently. So I only change over at steps that begin afresh, with a short summary.\n\n**4. The queue does not live with the provider.** Starting, looking, stopping: all of this has to work even if no model is reachable. The customer sees \"Paused at step 23, nothing is lost, will continue by itself\", and not a spinning circle.\n\n**5. When it comes back:** 300 waiting agents must not all start at once. By urgency, a few more every minute. Otherwise, the fifth failure is ours.\n\n**6. Is a second provider worth it?** I do the sum. Four failures of one hour in four days sounds dreadful. But if it was a bad week and otherwise two hours a month, then \"wait and continue\" is enough for 90% of the tasks. I would first build points 1, 2 and 4, and prepare B only for the first line of the table.\n\n**7. Practise.** Every month, I switch off A in the test environment, *at a random step*. I count: how many tasks continue correctly? How many actions happened twice? The second number has to be zero.\n\n**What do I tell the customers after such a week?** What happened, that no task was lost (or which ones), and what will be different by when. And I compare the failures with the contract. An assured availability is of little use, but the conversation about it is.",
+      "followUps": [
+        "The provider does not fail, but answers at a tenth of the speed. What does your agent do?",
+        "Step 24 needs a result that was only in the memory of the conversation. How do you prevent this?",
+        "How do you decide after which pause a task is outdated and has to begin again?"
+      ],
+      "mistakes": [
+        "Only \"a second provider\".",
+        "Starting again from the beginning.",
+        "Forgetting actions that have already had an effect."
+      ],
+      "sources": [
+        "https://github.com/ombharatiya/ai-system-design-guide/blob/main/00-interview-prep/01-question-bank.md",
+        "https://arxiv.org/abs/2607.15899",
+        "https://arxiv.org/abs/2501.12469",
+        "https://aiconceptory.vercel.app/learn/production/llmops/llm-gateways"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-key-cabinet",
+      "tier": "senior",
+      "question": "Your gateway holds the keys for all the model providers. It is based on an open-source project that is updated often. How do you protect it?",
+      "tests": "Threat model; pinned+hash, private mirror, delay; short-lived creds; per-team virtual keys; least privilege; egress allowlist; separation admin/data plane; secrets manager not env; detection canary token, spend anomaly; rotation drill <1h; LiteLLM Mar 2026; patches vs delay tension; response plan.",
+      "answer": "**I assume that somebody will get in one day, and ask: what do they find then? Best of all: keys that are only valid for an hour, only for one purpose, and with a limit on the money. In addition, I make it difficult to get in, above all through the front door that many overlook: the next update.**\n\n*Example: a publisher for school books. Behind the gateway are keys for three providers with a budget of 60,000 a month.*\n\n**Why the update?** In March 2026, two manipulated versions of LiteLLM, a widely used gateway, were on the internet for about 40 minutes. They collected keys, passwords and access data, and sent them away. The project itself was not careless in its code. Its *publishing account* had been taken over. So \"well-known project\" is no protection.\n\n**1. Updates only through a gate:**\n- fixed versions with a fingerprint, never \"the latest\",\n- from our own store, into which a new version only comes after 7 days and a check. In most of these attacks, the bad version was discovered within hours or days,\n- exception: a security hole that is already being used. Then a person decides *today*. Both risks are real, and the rule has to know both.\n\n**2. Make the keys less valuable:**\n\n| Instead of | Better |\n|---|---|\n| One key that can do everything | One per provider *and* purpose, only for calling models |\n| Valid for ever | Short-lived access wherever the provider offers it |\n| In a file or environment variable | In a store for secrets, fetched at runtime |\n| No limit | A limit *at the provider*, 10% above the normal amount |\n\nThe last line is the cheapest insurance of all. It works even if everything else has failed.\n\n**3. Less freedom for the program.** The gateway may talk to exactly three addresses on the internet, those of the providers. Stolen keys then cannot be sent away in the first place. The interface for administration is not reachable from outside, and is separate from the part that handles the calls.\n\n**4. Notice it:**\n- a **false key** lies in the same place as the real ones. Nobody uses it. If it is used, the alarm rings, and it is certain,\n- costs per hour, compared with the same hour last week,\n- calls from countries in which we have no servers.\n\n**5. Practise the emergency.** The question that I would put to every team: *how long does it take you to exchange all the keys?* At the publisher, the first practice took two days, as one of them was hard-coded in an old program. Now it takes 40 minutes. During an attack, this is the number that counts.\n\n**The order for the first month:** limits at the providers (one hour), fixed versions (one day), permitted addresses (two days), exchange of the keys practised (one week). The perfect solution with short-lived access comes afterwards.\n\n**And the log?** It contains the texts of all the teams. It is as valuable as the keys. The same rules apply to it, plus an expiry date.",
+      "followUps": [
+        "A critical hole becomes known on Friday evening, and the correction is two hours old. What do you do?",
+        "How do you find out whether you had installed the bad version in those 40 minutes?",
+        "A team wants the real key, as the gateway is \"too slow\". What do you answer?"
+      ],
+      "mistakes": [
+        "\"We use well-known software.\"",
+        "Installing every update immediately, or never.",
+        "Keys without a limit on the money."
+      ],
+      "sources": [
+        "https://docs.litellm.ai/blog/security-update-march-2026",
+        "https://github.com/ombharatiya/ai-system-design-guide/blob/main/00-interview-prep/01-question-bank.md",
+        "https://arxiv.org/abs/2610.35509",
+        "https://aiconceptory.vercel.app/learn/production/llmops/llm-gateways"
+      ],
+      "reported": []
+    },
+    {
+      "id": "two-hundred-apps-later",
+      "tier": "senior",
+      "question": "Two hundred applications already call language models directly. You are to bring all of them behind a gateway, without anybody noticing. How?",
+      "tests": "No big-bang; wrap; same API; log first; per-app cutover percent; parity compare; shadow policies; budgets warn first; streaming & long connections drain; fail semantics per component; rollback per app; laggards; metrics share on new path; keys revoke last; capacity.",
+      "answer": "**I do not ask 200 teams to change something. I put the gateway in front in such a way that it looks exactly like what they are already calling. At first it does nothing except pass things on and write them down. Only when everything goes through it do I switch on one function after the other, and each one watches first before it blocks.**\n\n*Example: an airline, from the chatbot to the tool that explains fault messages to mechanics.*\n\n**Phase 1: look the same** (weeks 1 to 4). The gateway speaks the language of the providers. An application only changes the *address*, no code. For many, this can be done centrally, without the team. The gateway passes on, and notes: who, what, how much, how long.\n\nI compare: is everything identical? Streaming, special characters, errors, very long texts. For this, I send recorded calls both ways, and compare byte by byte. This is where the surprises are, not in the simple cases.\n\n**Phase 2: move, one after the other** (months 2 to 4).\n\n| Wave | Who | Why |\n|---|---|---|\n| 1 | Our own tools | We notice mistakes ourselves |\n| 2 | 20 unimportant ones | Different programming languages and habits |\n| 3 | 150 others, ten per day | Routine |\n| 4 | Mechanics, chatbot | When it is boring |\n\nFor each application: 1% of the calls, then 10, then all. And back with one switch, *per application*. The number that I show every week: share of the traffic on the new way.\n\n**Phase 3: switch on rules, quietly at first** (from month 4). A new limit first only calculates: \"Yesterday, this would have blocked three teams.\" I talk to these three. Then a warning at 80%. Only then does it block. PayPal describes the same: nobody was to be surprised by a block.\n\n**Phase 4: close the back door.** The old keys are blocked, one after the other. That is always when three applications turn up that nobody knew. So on a Tuesday morning, not on a Friday, and with the way back open for an hour.\n\n**What must not go wrong?** I decide for each part what happens if it fails:\n\n| Part fails | Then |\n|---|---|\n| Log | Let it through, make up for it later |\n| Budgets | Let it through, with a rough limit |\n| Permissions, data protection | Block |\n| Wrong settings | It does not start in the first place. The old one goes on running |\n\n**Updating while people are talking.** A conversation by voice lasts 20 minutes. So an old copy accepts nothing new, and finishes what is running, before it is switched off. If I do not plan for this, every update hangs up on customers.\n\n**What do I tell the 200 teams?** One sentence about their benefit: \"You will never have to look after keys again, and you will see your costs.\" And one promise: \"If something goes wrong, you are back within a minute.\" I would keep the technical details to myself.\n\n**How do I know that I am finished?** When no direct traffic can be seen at the providers any more. Not when all the teams have said \"yes\".",
+      "followUps": [
+        "One team uses a function that your gateway does not support yet. What do you do?",
+        "After wave 3, the chatbot is 80 milliseconds slower. How do you proceed?",
+        "The management wants to switch on the limits immediately. What do you say?"
+      ],
+      "mistakes": [
+        "One date for everybody.",
+        "Blocking from the first day.",
+        "Only finding out about forgotten applications when the keys are switched off."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.35509",
+        "https://github.com/ombharatiya/ai-system-design-guide/blob/main/00-interview-prep/01-question-bank.md",
+        "https://aiconceptory.vercel.app/learn/production/llmops/llm-gateways"
+      ],
+      "reported": []
+    }
+  ]
+}

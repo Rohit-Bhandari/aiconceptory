@@ -337,8 +337,8 @@ export const curriculum: Tab[] = [
       mod(22, 'llmops', 'LLMOps', true, 'advanced', [
         ['what-changes-with-llms', 'What changes with LLMs', 'i', 'Explain how operating LLM systems differs from classic ML.', ['Non-deterministic output', 'Prompts as code', 'Evals instead of exact tests', 'New failure modes'], 25],
         ['api-vs-self-hosted', 'API vs self-hosted', 'hi', 'Compare API and self-hosted models on cost, latency, privacy and control.', ['Cost model', 'Latency and privacy', 'Control and customisation', 'GPU capacity planning'], 25],
-        ['llm-gateways', 'LLM gateways', 'h', 'Put a gateway in front of models for routing and resilience.', ['Model routing', 'Fallbacks, retries, timeouts', 'Rate limits', 'Provider failover']],
-        ['prompt-config-management', 'Prompt and config management', 'i', 'Version and roll out prompt changes safely.', ['Versioning prompts', 'Staged rollouts', 'Rollback', 'Config as code']],
+        ['llm-gateways', 'LLM gateways', 'h', 'Put a gateway in front of models for routing and resilience.', ['Model routing', 'Fallbacks, retries, timeouts', 'Rate limits', 'Provider failover'], 25],
+        ['prompt-config-management', 'Prompt and config management', 'i', 'Version and roll out prompt changes safely.', ['Versioning prompts', 'Staged rollouts', 'Rollback', 'Config as code'], 25],
         ['eval-driven-development', 'Eval-driven development', 'h', 'Use evals as CI gates and online checks.', ['Offline suites as CI gates', 'Online evals on sampled traffic', 'Regression tracking', 'Building the habit']],
         ['llm-observability', 'LLM observability', 'h', 'Trace and measure an LLM application.', ['Traces and token usage', 'Time to first token and error rates', 'Quality scores', 'OpenTelemetry GenAI']],
         ['cost-engineering', 'Cost engineering', 'h', 'Cut LLM costs without hurting quality.', ['Prompt and semantic caching', 'Batch APIs', 'Model cascades', 'Token budgets']],

@@ -3,10 +3,207 @@ title: "LLM gateways"
 description: "Put a gateway in front of models for routing and resilience."
 id: "22-llm-gateways"
 number: "22.3"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 13
+minutes: 25
 difficulty: advanced
 topics: ["Model routing","Fallbacks, retries, timeouts","Rate limits","Provider failover"]
 ---
+
+On 11 December 2024, OpenAI was down for about four hours. Not because of a model. A new tool that was supposed to *watch* the servers had overloaded them.
+
+What did the apps do that were built on it? Some showed a friendly message. Many simply hung: each user waited for a minute, then came an error, then they pressed the button again. And a few made it worse. Their program tried again by itself, immediately, three times, from three places at once.
+
+Four hours are rare. Short failures are not. A study of the incident reports of the large providers, up to 2024, found: one reported incident roughly **every two days** for the interfaces of OpenAI and Anthropic, half of them over within about an hour. So the question is not *whether* your provider will fail, but what your program does then.
+
+You could solve this in each of your apps. Or once, in one place through which all calls go. This place is called an **LLM gateway**. PayPal has described its own: 12,000 developers and hundreds of applications use it, for about 200 billion tokens a day. By the end of this lesson you will be able to:
+
+- decide which question goes to which model, without gambling with the quality,
+- write retries that calm an overload instead of feeding it,
+- limit what really costs something, namely tokens and not requests,
+- plan a second provider that works in an emergency, and not only on paper.
+
+*The theatre group in the examples is invented. Studies, versions and prices are as of December 2026.*
+
+## Why one place for everybody?
+
+Halden runs eleven theatres. In one year, three things with language models have grown there: an assistant for visitors, a night job that summarises reviews, and a tool that translates programme booklets. Three teams, three keys, two providers. Ilse, who pays the bills, asks in May: "Who spent 4,000 euros on Sunday?" Nobody knows.
+
+With a gateway, the picture changes:
+
+`app → gateway → provider A, provider B, own model`
+
+| | Before | With a gateway |
+|---|---|---|
+| Keys of the providers | In each app | In one place. The apps get their own, which can be blocked one by one |
+| "Who spent this?" | Nobody knows | One line per call, with a name |
+| Change the model | Change three programs | Change one line in the settings |
+| Provider fails | Three teams improvise | One plan for all |
+
+It costs a little time: PayPal measured 4 milliseconds in the middle, 11 in the slowest hundredth. Compared with an answer that takes seconds, that is nothing.
+
+You do not have to build it. There are finished ones, open source and as a service. With *one* app and *one* provider, you do not need any at all: a well-written function is enough.
+
+## Model routing
+
+The gateway sees every call. So it can also decide which model answers. There are three levels, and most people start at the wrong end:
+
+**1. By task.** The translation needs a good model. "Which category does this review belong to?" does not. This decision is made by a person, once, and stands in a table. It brings most of the savings, and cannot be wrong by surprise.
+
+**2. By rule.** More than 50,000 tokens? To the model with the long memory. Contains health data? Only to the model in our own account.
+
+**3. By difficulty.** A small extra model looks at each question and guesses: easy or hard? This can work very well. Such a router works in GitHub Copilot, and according to its builders, it saves about half of the costs with the same quality on a test for programming.
+
+But read this first: in a study from November 2026, routers were chosen in the usual way: "the cheapest one that keeps the quality promise in the test". On *new* questions, **32%** of them broke this promise. Why? Whoever picks the cheapest of many candidates picks the one that was *lucky* in the test. You know this effect from [designing evals](/learn/production/llm-evaluation-responsible-ai/designing-evals). So test the winner once more, with questions that it has never seen, and leave a margin.
+
+What it means for agents, and why switching models in the middle of a conversation is often dearer, is in the [lesson on agent costs](/learn/agents/agent-reliability/agent-cost-latency).
+
+## Fallbacks, retries, timeouts
+
+These three words are often said in one breath. They answer three different questions:
+
+- **Timeout:** when do I stop waiting?
+- **Retry:** do I ask the *same* one again?
+- **Fallback:** whom do I ask *instead*?
+
+### Not every error deserves a second try
+
+A simple test: *would the same request work in five seconds?*
+
+| Error | Meaning | Try again? |
+|---|---|---|
+| 400 | Your question is malformed | Never. It is wrong a hundred times |
+| 401, 403 | Key invalid, not permitted | Never. Wake somebody |
+| 404 | Model does not exist (any more) | Never. You remember the [Golden Retriever](/learn/production/llmops/what-changes-with-llms) |
+| 429 | Too much at once | Yes, but wait. The answer often says how long |
+| 500, 503, 529 | Failure or overload on their side | Yes, a few times |
+
+```python
+import time
+AGAIN = {429, 500, 502, 503, 504, 529}
+
+def call(ask, wait=time.sleep, tries=3, deadline=20.0, clock=time.monotonic):
+    start = clock()
+    for n in range(1, tries + 1):
+        status, body, retry_after = ask()
+        if status == 200: return body
+        pause = retry_after if retry_after is not None else 2 ** n
+        if status not in AGAIN: return f"give up: {status} will not get better"
+        if n == tries or clock() - start + pause > deadline: return f"give up after {n} tries: {status}"
+        wait(pause)
+
+def replies(*r): it = iter(r); return lambda: next(it)
+print(call(replies((503, "", None), (200, "Curtain up at 7.30", None)), wait=lambda s: None))    # Curtain up at 7.30
+print(call(replies((404, "", None)), wait=lambda s: None))                                       # give up: 404 will not get better
+print(call(replies((429, "", 60)), wait=lambda s: None))                                         # give up after 1 tries: 429
+```
+
+Look at the last line. The provider says "in 60 seconds", but nobody waits for so long in front of a screen. So it is better to stop at once and use the time for something else. There is a limit for the *whole thing*, not only for each attempt.
+
+### Trying again can cause the outage
+
+It is 10 o'clock. Tickets for the Christmas show go on sale, and 1,000 people ask the assistant in the same second. The provider manages 150 per second. How should the program behave with the rest?
+
+<RetryWave />
+
+Did you expect this? Doubling the waiting time *alone* helps nobody here. Everybody waits for longer, but **everybody for equally long**, and so they all come back together. Only with a random time does the wave dissolve. The technical word for it is **jitter**, and one line is enough: `wait(random.uniform(0, 2 ** n))`.
+
+This is not a drawing-board exercise. In a load test with 100 agents, a provider had a brief hiccup. All of them tried again at the same fixed interval. In the end, 25% of the requests had failed for good, although the hiccup was long over.
+
+And there is a second multiplication, which is even easier to overlook:
+
+<VideoEmbed id="cfjOA8Qos9Q" title="One request becomes nine" credit="Vasily At Scale" start={151} end={180} />
+
+So retries belong in **one** layer. In all the others, switch them off.
+
+### Do not knock on a closed door
+
+If the last twenty requests have failed, the twenty-first will probably fail as well. So the gateway stops asking for a while. This is called a **circuit breaker**, like the fuse at home:
+
+<VideoEmbed id="zrZ1amZBSPw" title="Take it out, let it cool down, try again" credit="AI Engineer" start={180} end={232} />
+
+Two time limits make sense for language models: one until the *first word*, and one for the whole answer. If nothing has come after 5 seconds, it is worth asking somebody else. If the text has already been flowing for 20 seconds, it is not. And set them **per task**. "Normal" for the translation of a booklet would be a breakdown for the chat.
+
+## Rate limits
+
+Back to the 4,000 euros. The night job had been given a new list of reviews, with the complete text of each newspaper page. The number of *requests* was the same as always.
+
+<VideoEmbed id="eEhTecSU3jw" title="Nobody weighed the envelope" credit="System Design Lab by VG" start={65} end={92} />
+
+Providers count in several units at the same time: requests, tokens read, tokens written, each per minute. And the limit applies to your *whole company*. If the night job uses everything up, the visitors get a 429. So the gateway has to divide it up. The classic tool is the **token bucket**: a bucket that refills steadily. Each request takes out as much as it weighs. ("Token" here is an old word from network technology. Luckily, it fits twice.)
+
+```python
+class Bucket:
+    def __init__(self, per_minute): self.size = self.level = per_minute; self.at = 0
+    def take(self, tokens, now):
+        self.level = min(self.size, self.level + (now - self.at) * self.size / 60); self.at = now
+        if tokens > self.level: return False
+        self.level -= tokens; return True
+
+night = Bucket(per_minute=60_000)
+print([night.take(1_000, now=0) for _ in range(3)])           # [True, True, True]
+print(night.take(100_000, now=1))                             # False
+print(night.take(50_000, now=1), night.take(50_000, now=2))   # True False
+print(night.take(50_000, now=60))                             # True
+```
+
+Three things for practice:
+
+1. **Weigh before you know.** How long will the answer be? Nobody knows yet. So reserve the maximum, and give back what was not needed, like a hotel with your credit card.
+2. **Not everybody is equally important.** Visitors have priority over the night job. A simple way: the night job may only use 40% of the total. Then there is always something left for the visitors.
+3. **A limit for money is another one.** Per minute protects the *provider's* limit. Per day protects *Ilse*. And warn at 80%, before you block at 100%. PayPal lets new limits run silently at first: they are calculated and reported, but nobody is stopped. This shows whom it would have hit.
+
+## Provider failover
+
+Now provider A has really failed. The gateway switches to B. Halden had prepared this, "We have a fallback!", and on paper it was true. Then came the first real emergency. What went wrong?
+
+**The prompt was written for A.** B answered more verbosely, and the field for the seat number was called something else. *→ The exam runs with B as well, every week. A fallback without an exam is a hope.*
+
+**The conversation was gone.** The visitor had already explained everything. B knew nothing about it. Researchers tested this with 750 switches: without special precautions, almost *no* conversation survived. *→ Always send the complete history along.*
+
+**B was too small.** Suddenly, all the traffic came at once:
+
+<VideoEmbed id="zrZ1amZBSPw" title="The last line of defence needs more love, not less" credit="AI Engineer" start={357} end={388} />
+
+**B was not permitted.** Data protection had never been asked about B. *→ Clear this up before the emergency, and not at 9 in the evening.*
+
+**In the middle of the sentence.** The answer was already running when A broke off. Half a sentence from A and half from B does not make a whole one. *→ Say so honestly, and begin again.*
+
+And sometimes no fallback is the best one. For "When does the performance begin?", a weaker model is fine. For "Is the peanut sauce safe for my child?", it is better to say: "Please call us." Decide this for each task, in advance.
+
+### The gateway can fail as well
+
+Now everything depends on one program. This has two consequences.
+
+**It must not fall over.** So at least two copies of it, and as little logic as possible. For each part, ask PayPal's question: *if this breaks, what happens to the request?* If the log is broken, let it through. If the check of permissions is broken, block it. And if somebody makes a mistake in the settings, it refuses to *start*, rather than starting and sending everything to the wrong place.
+
+**It is a treasure chest.** It holds the keys of all the providers. On 24 March 2026, two manipulated versions of LiteLLM, one of the most widely used open gateways, were on the internet for about 40 minutes. They searched computers for keys and passwords, and sent them away. Whoever updated automatically in these 40 minutes was hit. Whoever had fixed their versions ([lock file](/learn/production/mlops/reproducibility-tracking)) was not.
+
+**How does Halden stand today?** In November, provider A was gone for 50 minutes, on a premiere evening. After 6 seconds, the gateway stopped asking. The chat went on with B, a little stiffer in tone. The night job was simply paused, as nobody was waiting for it. The allergy questions went to the phone at the box office: 14 calls. Ilse only learned about it the next morning, from a table: 50 minutes, 1,120 conversations, 3 broken off, 31 euros more than usual. "And who spent the 4,000 in May?", she asked. That could now be answered as well. It just no longer mattered.
+
+## Notebook
+
+In the notebook, you build the important parts yourself. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- release 1,000 visitors at once onto a provider, and calm the wave,
+- let a circuit breaker open and close,
+- divide a limit between visitors and the night job,
+- check whether the "cheapest good router" keeps its promise.
+
+<OpenInColab notebook="notebooks/llmops/llm-gateways.ipynb" />
+
+### Common mistakes
+
+- **Trying again immediately,** or everybody after the same time.
+- **Retries in every layer.** Three times three times three is 27.
+- **Repeating errors that never get better,** such as 400, 401 or 404.
+- **Counting requests instead of tokens.**
+- **A fallback that nobody has tested,** approved or made large enough.
+- **One time limit for everything.**
+- **Updating the gateway automatically.** It holds all the keys.
+- **Choosing the router that was cheapest in the test,** without testing it again on new questions.
+
+## Interview questions
+
+<InterviewQA lesson="22-llm-gateways" />
