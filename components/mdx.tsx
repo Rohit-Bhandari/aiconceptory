@@ -133,6 +133,8 @@ import { OwnSuccess } from '@/components/lesson/OwnSuccess';
 import { TamperLog } from '@/components/lesson/TamperLog';
 import { ServingBill } from '@/components/lesson/ServingBill';
 import { BuildAgain } from '@/components/lesson/BuildAgain';
+import { FairGate } from '@/components/lesson/FairGate';
+import { BusyCard } from '@/components/lesson/BusyCard';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -299,6 +301,8 @@ export function getMDXComponents(components?: MDXComponents) {
     TamperLog,
     ServingBill,
     BuildAgain,
+    FairGate,
+    BusyCard,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,

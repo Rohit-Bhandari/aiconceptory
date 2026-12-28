@@ -335,8 +335,8 @@ export const curriculum: Tab[] = [
         ['notebook-to-production-lab', 'Lab: notebook to production', 'la', 'Take a trained model to a tested, Dockerised and monitored service with CI.', ['Refactor notebook into code', 'Tests and Docker image', 'CI pipeline', 'Monitoring']],
       ]),
       mod(22, 'llmops', 'LLMOps', true, 'advanced', [
-        ['what-changes-with-llms', 'What changes with LLMs', 'i', 'Explain how operating LLM systems differs from classic ML.', ['Non-deterministic output', 'Prompts as code', 'Evals instead of exact tests', 'New failure modes']],
-        ['api-vs-self-hosted', 'API vs self-hosted', 'hi', 'Compare API and self-hosted models on cost, latency, privacy and control.', ['Cost model', 'Latency and privacy', 'Control and customisation', 'GPU capacity planning']],
+        ['what-changes-with-llms', 'What changes with LLMs', 'i', 'Explain how operating LLM systems differs from classic ML.', ['Non-deterministic output', 'Prompts as code', 'Evals instead of exact tests', 'New failure modes'], 25],
+        ['api-vs-self-hosted', 'API vs self-hosted', 'hi', 'Compare API and self-hosted models on cost, latency, privacy and control.', ['Cost model', 'Latency and privacy', 'Control and customisation', 'GPU capacity planning'], 25],
         ['llm-gateways', 'LLM gateways', 'h', 'Put a gateway in front of models for routing and resilience.', ['Model routing', 'Fallbacks, retries, timeouts', 'Rate limits', 'Provider failover']],
         ['prompt-config-management', 'Prompt and config management', 'i', 'Version and roll out prompt changes safely.', ['Versioning prompts', 'Staged rollouts', 'Rollback', 'Config as code']],
         ['eval-driven-development', 'Eval-driven development', 'h', 'Use evals as CI gates and online checks.', ['Offline suites as CI gates', 'Online evals on sampled traffic', 'Regression tracking', 'Building the habit']],

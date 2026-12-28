@@ -3,10 +3,201 @@ title: "API vs self-hosted"
 description: "Compare API and self-hosted models on cost, latency, privacy and control."
 id: "22-api-vs-self-hosted"
 number: "22.2"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 14
+minutes: 25
 difficulty: intermediate
 topics: ["Cost model","Latency and privacy","Control and customisation","GPU capacity planning"]
 ---
+
+In June 2026, an engineer put a small language model on a graphics card, an H100, and calculated what a million written tokens cost. One result: **0.31 dollars.** Another one: **7.60 dollars.** The same model, on the same card.
+
+The second number is not a mistake in the calculation. It is what you pay when hardly anybody asks. A graphics card costs the same per hour, whether it is working or waiting. And the calculators on the internet that say "your own model is ten times cheaper"? The author looked at them. None measured how busy the card would really be. They let the user type it in, or simply assumed: 100%.
+
+Every company that uses language models has this conversation sooner or later. "We send our data to OpenAI or Anthropic and pay for every word. Can't we do this ourselves?" At Snapchat, it is an interview question. In an interview, "it depends" is a true answer and a bad one. By the end of this lesson you will be able to:
+
+- calculate from which point your own card is cheaper, and see why this point is so rarely reached,
+- divide the waiting time into its parts, and say which of them your own server improves,
+- name the steps between "public service" and "our own cellar", because there are five of them,
+- work out how many cards you need, including the bad half hour.
+
+*Marigold in the examples is invented. Prices and studies are as of December 2026 and will soon be different. The calculations will not. This lesson is not legal advice.*
+
+## First the gates, then the weights
+
+Marigold runs 90 care homes. At the end of a shift, the carers dictate what happened: who ate badly, who fell, who was sad. A model turns this into a tidy care record. That is 3,000 notes a day. Klara is to decide where this model will run.
+
+Her first list has eleven columns: price, speed, quality, security… Every option gets points. This is how many decisions are made, and it is a trap. Points can be offset against each other. Some things cannot.
+
+So first the **gates**. A gate is a question where one "no" ends it:
+
+1. **May the data go there?** These are health data. Without a contract about data processing, and without the consent of the data protection officer, nothing goes anywhere.
+2. **Is the model good enough?** Can an open model that you may run yourself pass your exam? If not, the discussion about servers is over.
+3. **Is there anybody who gets up at night?** If the server fails at 3 a.m., somebody has to be there.
+
+Only what gets through all the gates is compared by price and speed. You do not need to calculate for the others.
+
+## Cost model
+
+Two ways of paying, which look similar and are not:
+
+- **At a provider,** you pay per token. No questions, no costs.
+- **For a card,** you pay per hour. No questions, full costs.
+
+<VideoEmbed id="XBK_HmL6Q0I" title="The same card, four times the price" credit="Vasily At Scale" start={36} end={72} />
+
+So the question is not "What does a token cost?" but **"How busy will my card be?"** There is a point at which both ways cost the same. It is one line:
+
+```python
+def break_even(card_per_hour, notes_per_second, price_per_note):
+    """How busy must the card be, on average, to cost as much as the provider?"""
+    return card_per_hour / (notes_per_second * 3600 * price_per_note)
+
+same_model_at_a_provider = (1500 * 0.20 + 300 * 0.80) / 1_000_000       # 1,500 tokens read, 300 written
+print(f"one note costs {100 * same_model_at_a_provider:.3f} cents")                      # one note costs 0.054 cents
+print(f"break-even at {break_even(2.00, 5, same_model_at_a_provider):.0%}")              # break-even at 21%
+```
+
+21% busy, that sounds easy! Then let us look at when Marigold's notes arrive. Shifts end at 6, at 14 and at 22 o'clock. In between, there is silence.
+
+<BusyCard />
+
+Play with it for a moment. What surprises you?
+
+- With **3,000 notes a day**, the provider costs 49 dollars a month. Two cards cost 2,920, and are busy for less than 1% of the time.
+- **More volume alone does not help.** Even with 3 million notes, the cards lose if everything comes in three rushes. They have to be there for the rush, and are bored for the rest of the day.
+- **Evenly around the clock**, your own cards win from 300,000 on. But tick the box with the work, and the lead is gone.
+- **At night, when nobody is waiting,** your own cards nearly always win. You rent them for a few hours, use them fully, and give them back.
+
+OpenRouter calculated this in autumn 2026 with real prices. For a model that fits on a small card, the break-even point was at 8% busy, with short questions. For a very large one: *never*, not even at 100%, as 24 providers were undercutting each other. Eleven days later, a new cheap provider appeared, and the 8% became 29%. So write the date next to your calculation.
+
+### What people forget
+
+- **The people.** Updates, security holes, a night on call. In one measured example with 20,000 answers a day, the provider cost 119 dollars a week, and the self-run cards 1,099, *most of it working time*.
+- **The spare.** One card is an outage waiting to happen.
+- **The next model.** With a provider, you change one name. On your own, you test, load and tune again.
+- **On the other side, the discounts.** Overnight jobs often cost half at providers, and repeated beginnings of prompts a tenth ([prompt caching](/learn/llms/prompting-context/long-context-caching)). Compare with *these* prices, not with the list.
+
+## Latency and privacy
+
+These are the two reasons that people name first. Both are half true.
+
+### Latency: which part do you mean?
+
+"Our own server is faster, it's in the building!" The way to the provider and back takes perhaps 50 to 100 milliseconds. Writing 300 tokens takes several *seconds*. Where the time really goes, you know from [latency and cost metrics](/learn/llms/inference-serving/latency-cost-metrics):
+
+| Part | Does your own server help? |
+|---|---|
+| The way there and back | Yes, a little |
+| **Waiting in the queue** | Only if *yours* is shorter. At 6 o'clock, it is not |
+| Reading the prompt | Depends on the card |
+| Writing the answer | Depends on the size of the model and the card |
+
+A smaller model is the biggest lever. In one experiment from December 2026, a small model that had been trained for one task began to answer after 0.38 seconds, on a laptop. The large model at the provider needed 1.44 seconds, with the same number of right answers. So "small and specialised" beat "large and far away". It was not the distance.
+
+What your own server really gives you is **predictability**. Nobody else's rush hour slows you down. Only your own.
+
+### Privacy: five steps, not two
+
+Many people only see two possibilities: "in the cloud" or "in our cellar". In between, there are more, and the middle ones are often the right ones:
+
+| Step | Who sees the data? | Effort |
+|---|---|---|
+| 1. Public service, standard contract | The provider. Often stored for some weeks | None |
+| 2. The same, with data-processing contract, fixed region, no storage | The provider, only while calculating | Paperwork |
+| 3. The model in your own cloud account | The cloud company that already has your data | Low |
+| 4. Your open model on rented cards | The landlord of the machine, in theory | High |
+| 5. Your own machines | You | Very high |
+
+Read the small print for step 2. *Where is it calculated* and *where is it stored* are two separate settings. "No storage" may have exceptions, for example for checking misuse. And not everybody offers every region: on its own interface, Anthropic lets you choose between "worldwide" and "USA" for the calculation. Whoever needs the EU has to look further, for example at the offers of the large cloud companies.
+
+And step 5 does not protect you by itself. A server without updates, with a log full of care notes and an open port, is worse than any contract. **"With us" is a place, not a protection.**
+
+## Control and customisation
+
+Here is the argument that is mentioned least often in discussions, and that I would put first:
+
+<VideoEmbed id="XBK_HmL6Q0I" title="What you hold keeps working" credit="Vasily At Scale" start={199} end={228} />
+
+You remember the Golden Retriever from the [last lesson](/learn/production/llmops/what-changes-with-llms). With your own files, that cannot happen. Whoever has to prove in five years how a care record came about will be glad of it.
+
+| What do you want to control? | Provider | Own model |
+|---|---|---|
+| When the model changes | They decide, with notice | You decide |
+| Train on your own examples | Sometimes, by their rules | Fully, for example with [LoRA](/learn/llms/post-training-fine-tuning/lora-qlora) |
+| Look inside (probabilities, settings) | Little, and less every year | Everything |
+| Always have the best model | **Yes** | No, you follow months later |
+| Security updates, night shift | **They do it** | You do it |
+
+Be careful with the word "open". Most of these models are **open-weight**: you may download the file. What you may *do* with it is in the licence. Some allow everything. Others want to be asked if your company is large, or if you sell a service based on them. Read it before, not after.
+
+### "The same model" is not the same everywhere
+
+There is also something in between: an *open* model that a provider runs for you, paid per token. Cheap, and you can move. But a study of such offers says it clearly: what you buy is not a model but a *service*. The same name comes with different speeds, different maximum lengths, different error messages. Some calculate with fewer bits, to save memory ([quantisation](/learn/llms/inference-serving/quantisation)). So let your exam run at *each* provider, and not only once per model.
+
+## GPU capacity planning
+
+Suppose the gates have decided for Marigold: the data may not leave their own cloud account. Then cards have to be rented, whatever the comparison of costs says. How many?
+
+First, get rid of an old habit. For websites, people count requests. Here, that goes wrong:
+
+<VideoEmbed id="W-rclupYp2c" title="Ten short questions or one long one" credit="KryptoMindz Technologies" start={78} end={109} />
+
+Then the formula, with an example that is nice and simple:
+
+<VideoEmbed id="FMC2pCTBmOY" title="Peak, headroom, spare" credit="BB8" start={83} end={143} />
+
+Now for Marigold. A load test has shown: one card manages 5 of their notes per second, with everybody waiting for less than 4 seconds. That it could manage 9 if people waited for 30 seconds is of no use to anybody.
+
+```python
+import math
+def cards(per_day, peak, per_card=5, load=0.7, spare=1):
+    at_the_peak = per_day / 86_400 * peak
+    return math.ceil(at_the_peak / (per_card * load)) + spare
+
+print(cards(3_000, peak=1), cards(3_000, peak=8))            # 2 2
+print(cards(300_000, peak=1), cards(300_000, peak=8))        # 2 9
+```
+
+- **The peak, not the average.** With 300,000 notes, the average says 2 cards. The change of shift says 9. Whoever plans with the average has a queue at 6 in the morning that is not gone until half past seven.
+- **Only 70%.** Queues do not grow evenly. At 70%, you wait a little; at 95%, very long. You know this from [Little's law](/learn/llms/inference-serving/latency-cost-metrics).
+- **One spare.** For the failure, and also for every update.
+
+Whether the model fits on the card in the first place is a separate question, about [memory](/learn/llms/inference-serving/kv-cache-memory). Answer it first.
+
+### Can't they simply be switched on when needed?
+
+Yes, but not in a moment. A card has to be found, the program started, and a file of many gigabytes loaded. This often takes *minutes*, and Marigold's rush lasts 30. Whoever reacts only when the queue is there is always too late. But the rush comes by the clock! So: switch on at 5:45. Things that you can predict do not need to be guessed.
+
+### Smooth the peak before you buy it
+
+The cheapest card is the one that you do not need. Does the record have to be ready *immediately*? Klara asks the carers. "It has to be there when the next shift starts reading, so within 20 minutes." With this, a queue is no longer a problem but a tool: 30 minutes of rush are spread over 50, and the cards may work flat out during that time. With 300,000 notes, 9 cards would become 5. One question to the right people was worth more than any optimisation.
+
+**What did Marigold do?** The data protection officer said no to step 1, and yes to step 3: an open model within the cloud account in which the care records already are. Paid per token, no cards of their own. It costs 60 dollars a month. Nobody has to get up at night. Klara had also calculated the variant with their own cards, 2,920 dollars, and kept the sheet, with a date on it and a sentence below: "Look at this again if we have more than 200,000 notes a day, or if we train our own model." A decision with a condition is better than a decision for ever.
+
+## Notebook
+
+In the notebook, you calculate this for yourself. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- find the break-even point, and see how a new price moves it,
+- simulate a day with three rushes, second by second,
+- see what 1, 2 and 3 cards mean for the waiting time,
+- spread the peak and count the cards again.
+
+<OpenInColab notebook="notebooks/llmops/api-vs-self-hosted.ipynb" />
+
+### Common mistakes
+
+- **Comparing the price per token with a card that is 100% busy.**
+- **Offsetting data protection against price.** It is a gate, not a point on a scale.
+- **Planning with the average.**
+- **Forgetting the people, the spare and the next model.**
+- **Comparing with the list price,** although overnight jobs and repeated prompts are much cheaper.
+- **"In our cellar" = safe.**
+- **"Open" = "everything is allowed".**
+- **Deciding for ever.** Prices move within weeks.
+
+## Interview questions
+
+<InterviewQA lesson="22-api-vs-self-hosted" />

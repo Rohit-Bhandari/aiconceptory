@@ -3,10 +3,212 @@ title: "What changes with LLMs"
 description: "Explain how operating LLM systems differs from classic ML."
 id: "22-what-changes-with-llms"
 number: "22.1"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 25
 difficulty: intermediate
 topics: ["Non-deterministic output","Prompts as code","Evals instead of exact tests","New failure modes"]
 ---
+
+There was an app that recognised the breed of a dog from a photo. One day, every dog was a Golden Retriever. Poodles, dachshunds, all of them. The app did not crash. It did not report an error. It answered quickly and politely, and it was wrong.
+
+What had happened? The app asked a language model from a provider. The provider had switched that model off, with notice, on the announced day. From then on, every question came back with an error. And somebody had once written a line for this case, "so that the app does not crash": *if anything goes wrong, answer "Golden Retriever"*.
+
+The story is real. It comes from a study in September 2026, in which a researcher looked at 17,703 projects on GitHub, to see what happens when Anthropic, Google or OpenAI retires a model. An estimated **82%** changed over only *after* the day of the shutdown. Popular projects were no better than small ones.
+
+You already know [MLOps](/learn/production/mlops/ml-lifecycle): data, training, tests, release, monitoring. All of that still applies. But here, nobody had changed any code. No data had shifted. And the model does not even belong to you. Running language models is called **LLMOps**, and it starts where the old rules leave gaps. By the end of this lesson you will be able to:
+
+- explain why the same question gets different answers, even at temperature 0,
+- write down everything that belongs to a version, not just the model,
+- build a release exam that forgives different wording, but not mistakes,
+- find the failures that no error message will ever report.
+
+*The network of animal shelters in the examples is invented. Studies, prices and provider rules are as of December 2026.*
+
+## First: what stays, and what is new?
+
+Strayline connects 40 animal shelters. Somebody finds a dog, takes a photo, and a model from a provider writes a short description: breed, size, colour, anything special. Whoever is missing a dog searches through these texts.
+
+| | Classic model | Strayline |
+|---|---|---|
+| **You change it by** | Training again | Editing a sentence in the prompt |
+| **It belongs to** | You | The provider. It can disappear |
+| **The answer is** | A number, the same every time | A text, a little different every time |
+| **Right or wrong?** | Compare with the label | "Large, brown" and "big, chestnut" are both right |
+| **It costs** | Mostly the training | Every single question |
+| **It fails with** | A strange number | A convincing sentence |
+
+What stays is everything that you have learned about versions, slow releases, going back, and measuring. You will need it more than before. What changes are the four points of this lesson.
+
+## Non-deterministic output
+
+Noor tests the description of the same photo twice. "Large brown dog with a white chest." And: "Big, chestnut-coloured dog, white patch on the chest." Is something broken?
+
+No. A model gives every possible next word a probability, and then one is *drawn*. How boldly it draws is set by the **temperature**, which you know from [decoding strategies](/learn/llms/inference-serving/decoding-strategies). So Noor sets it to 0: always take the most likely word. Now it has to be the same every time, doesn't it?
+
+Unfortunately not. A test from December 2026 asked one model the same 6,016 questions twice, at temperature 0, on the same server. Only **32%** of the answers were identical, letter for letter. Nobody had drawn anything. So where does the difference come from?
+
+<VideoEmbed id="P6AF7_QG7pU" title="It depends on who else is asking" credit="SKILLii" start={290} end={326} />
+
+And you cannot always choose any more. In Anthropic's newest version of its interface, from October 2026, the temperature setting has been *removed*. Whoever sends it gets an error.
+
+### Is that bad?
+
+It depends on what is different. In the same test, 92% of the questions got the same mark both times, right or wrong. The wording changed much more often than the content.
+
+But do not rely on an average here. Another study, also from December 2026, let six models answer the same questions again and again. With more temperature, the *share of right answers* hardly changed. The share of questions on which the model *contradicted itself* rose by 48 points on average. How can both be true? Some questions flip from right to wrong, others from wrong to right, and in the total you see nothing. The person who asked sees it.
+
+So Strayline does not try to force identical texts. It asks a better question: **what has to be the same, and what may vary?**
+
+| Must always be right | May vary |
+|---|---|
+| Size, colour, collar yes or no | The wording |
+| Valid format, so that the search works | The order |
+| No breed if it cannot be seen | "Brown" or "chestnut" |
+
+The left column goes into fixed fields with a list of permitted values ([structured outputs](/learn/llms/prompting-context/structured-outputs-tools)). You can check them. The right column is left in peace.
+
+## Prompts as code
+
+One sentence can change more than a week of training. And it looks so harmless:
+
+<VideoEmbed id="D9JQPGrYHUs" title="One line, tested on three invoices" credit="ai-guru-academy" start={1} end={53} />
+
+"With a model, a sentence is logic," it says later in the same video. So a prompt gets the same treatment as code: it lives in the repository, somebody reads the change, an exam runs, and you can go back. How to do this well has a [lesson of its own](/learn/llms/prompting-context/long-context-caching), and we will come back to releasing prompts in this module.
+
+Here, it is about something that is easily forgotten. **The prompt is only one of the parts.** Pavel changes nothing in the prompt, but the photos are now sent smaller, to save money. Suddenly, collars go missing in the descriptions. So what was the "version" that worked yesterday?
+
+```python
+import hashlib, json
+setup = {
+    "model": "pup-vision-3-2026-09-14",          # the exact name with a date, not "latest"
+    "prompt": "Describe the dog for its owner. Name only what can be seen.",
+    "settings": {"max_words": 40},
+    "photo_width": 1024,
+    "allowed_sizes": ["small", "medium", "large"],
+    "search_index": "breeds-2026-11",
+}
+def version(s): return hashlib.sha256(json.dumps(s, sort_keys=True).encode()).hexdigest()[:8]
+
+print(version(setup) == version(setup | {"photo_width": 512}))        # False
+print(version(setup) == version(dict(reversed(setup.items()))))       # True
+```
+
+Every description in the log gets this short number. When a shelter calls, "Your text about our dog is nonsense", you know exactly which combination wrote it. If *anything* changes, it is a new version, and a new version takes the exam.
+
+## Evals instead of exact tests
+
+In the [lesson on testing](/learn/production/mlops/testing-ml-systems), a test said: this comes in, exactly that has to come out. Try this with a text that is worded differently every time:
+
+<FairGate />
+
+What do you see?
+
+- **"The same, word for word"** is never passed. The test does not measure quality, but chance.
+- **"Every text must be good"** sounds strict and proper. But even a very good version makes a mistake now and then. With 20 photos, more than half of the harmless changes are stopped. And the *more* you test, the worse it gets!
+- **"At least 90%"** works, but only with enough examples. With 20 photos, the broken version slips through in one of three attempts.
+
+This is the change in thinking: **a test asks "right or wrong?", an exam asks "how often, and is that enough?"** Such an exam is called an **eval**. You know how to choose the examples and how a second model can grade texts from [designing evals](/learn/production/llm-evaluation-responsible-ai/designing-evals). How the exam becomes part of every release is the subject of lesson 22.5.
+
+### Exact tests do not disappear
+
+A lot around the model still has one right answer. Is the format valid? Is the size one of the three permitted ones? Is the text under 40 words? Does an empty photo lead to an error message? These tests are free, take milliseconds, and run first. Only what is left over needs an exam.
+
+### And the average hides holes
+
+A total of 94% can mean "a few small mistakes everywhere". Or this:
+
+<VideoEmbed id="D9JQPGrYHUs" title="Six out of six" credit="ai-guru-academy" start={197} end={222} />
+
+This is not an exception. When researchers compared GPT-5.4 with its successors, question by question, 50 times each, the total rose by up to 7.3 points. But within the very same improvements, up to 8.3% of the questions became *reliably worse*. "The new one is better" and "the new one is worse at exactly your case" can both be true. So Strayline has groups in its exam: puppies, black dogs, photos at night, two dogs in one picture.
+
+## New failure modes
+
+A classic service fails loudly: a crash, an error, a red light. Here are four ways to fail with every light green.
+
+### 1. The model is gone
+
+The Golden Retriever. This is what the code looked like, more or less:
+
+```python
+def model_is_retired(photo): raise LookupError("404: model not found")
+
+def describe(photo, ask):
+    try: return ask(photo)
+    except Exception: return "Golden Retriever"            # "so that the app does not crash"
+
+print(describe("poodle.jpg", model_is_retired))            # Golden Retriever
+```
+
+The mistake is not the `except`. It is that *nobody finds out*. A failure may be hidden from the user, but never from you.
+
+### 2. The model is a different one
+
+What happens after a model is retired? It depends on the provider, and the difference matters:
+
+| | After the last day |
+|---|---|
+| Anthropic | Requests **fail** with "not found" |
+| Google, for example `gemini-2.5-pro` | Requests **go on working**. Since 1 December 2026, `gemini-3.8-flash` answers them |
+
+Which one is better? The first one is unpleasant, but honest. With the second one, nothing breaks, and your exam from last month was about a different model. So compare what you ordered with what you got. Many interfaces name the model in their answer:
+
+```python
+WANTED = "pup-vision-3"
+def ask(photo, call):
+    try: answer = call(WANTED, photo)
+    except LookupError as e: return {"text": None, "alarm": f"model gone: {e}"}
+    if answer["model"] != WANTED: return {"text": answer["text"], "alarm": f"ordered {WANTED}, got {answer['model']}"}
+    return {"text": answer["text"], "alarm": None}
+
+def gone(model, photo): raise LookupError("404")
+def swapped(model, photo): return {"model": "pup-vision-4-mini", "text": "A dog."}
+print(ask("poodle.jpg", gone))          # {'text': None, 'alarm': 'model gone: 404'}
+print(ask("poodle.jpg", swapped))       # {'text': 'A dog.', 'alarm': 'ordered pup-vision-3, got pup-vision-4-mini'}
+```
+
+### 3. The error becomes a story
+
+Suppose the weather service fails, and its error message ends up in the prompt: "503 upstream timeout". A classic program would stop. A language model writes: "Conditions are calm at the moment." It does what it always does. It continues the text plausibly.
+
+A developer kept an exact diary of an assistant with around 40 daily jobs. In eight weeks, there were 22 failures that nobody was told about, with **4,286 tests** all green. The longest lasted 60 days. About 70% were found by a person who read the output and thought: "That's odd." The paper calls this *fail-plausible*: failing in a believable way.
+
+Two rules follow. An error never goes into a prompt as if it were data. And somebody reads 20 real answers a week, all the way through.
+
+### 4. The users do not tell you
+
+"If it gets worse, people will complain." Will they? A free chatbot replaced its model seven times without telling anybody. Researchers read the records, 866,527 conversations. The answers had measurably changed each time. How many people remarked that the assistant had changed? **Eleven.** Numbers about *use*, such as "do they go on writing?", noticed none of the seven changes. Numbers about the *answers themselves* noticed five.
+
+So do not only watch whether people keep coming. Watch what the model writes: how long, how often it declines, how often a field is empty, and once a day, 50 fixed photos with known answers. This is called a **canary**, after the bird that miners took with them.
+
+### The calendar entry
+
+The simplest of all these measures costs nothing. For every model that you use, note: exact name, provider, announced last day, successor, date of the last exam *with the successor*. In the study, 94% of the projects had the model's name fixed in the code, and the typical change came 39 days after the shutdown. A list with dates and somebody who looks at it on the first of each month would have been enough for the poodle.
+
+**How is Strayline doing?** In November, the canary rang one morning. Of the 50 photos, 14 suddenly had no size. Nobody had changed anything. The provider had introduced a new format for its answers, and the program read an empty field. By 10 o'clock, the old version was back. Not one shelter had called. Noor looked through the texts of that night by hand anyway. There were nine dogs. One of them, a small black one, had been described as "large". It was corrected at 9:40. At 11, its family searched for "small, black".
+
+## Notebook
+
+In the notebook, you try out these failures on a small scale. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- see how the order of a sum changes the "most likely" word,
+- give each combination of parts a version number,
+- compare three kinds of release exam 10,000 times,
+- let a model disappear, and see which alarm notices it.
+
+<OpenInColab notebook="notebooks/llmops/what-changes-with-llms.ipynb" />
+
+### Common mistakes
+
+- **Expecting identical answers at temperature 0,** and building tests on it.
+- **Only putting the prompt under version control,** and not the model, the settings and the data around it.
+- **"Every example must pass."** The larger the exam, the more often it stops a good version.
+- **Catching every error with a nice standard answer,** without telling anybody.
+- **Using "latest" as a model name.**
+- **Reading about the end of a model on the day it ends.**
+- **Waiting for complaints.**
+
+## Interview questions
+
+<InterviewQA lesson="22-what-changes-with-llms" />
