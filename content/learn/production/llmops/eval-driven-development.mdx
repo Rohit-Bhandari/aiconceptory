@@ -3,10 +3,262 @@ title: "Eval-driven development"
 description: "Use evals as CI gates and online checks."
 id: "22-eval-driven-development"
 number: "22.5"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 11
+minutes: 25
 difficulty: advanced
 topics: ["Offline suites as CI gates","Online evals on sampled traffic","Regression tracking","Building the habit"]
 ---
+
+In December 2026, 1,106 people who build AI agents answered a survey by LangChain. **87%** said that they use evals. Then came another question: would you quickly notice if your agent became clearly worse in daily use? Only **12%** were very confident.
+
+How can that be? They have exams, and still do not trust them to notice anything.
+
+A look into real projects helps. Researchers read the tests of 439 open-source applications with agents. More than 70% of the effort went into the tools and the workflow, the parts that behave like ordinary software. The prompts, the part that is changed most often, appeared in about **1%** of the tests.
+
+So the exam exists, but it lies in a drawer. Somebody ran it before the launch, was pleased, and has not opened it since. This lesson is about taking it out of the drawer. **Eval-driven development** means: first write down how you would recognise a good answer, then change something, and let the exam decide, *every time, without anybody having to remember it*.
+
+In interviews, this separates people who have tried something out from people who have run something. By the end of this lesson you will be able to:
+
+- build a gate that stops a bad change before it is merged, and does not get in the way of the good ones,
+- check real answers every day, without reading all of them,
+- notice when an assistant is getting worse in many tiny steps,
+- get a team to really use all this, even in a stressful week.
+
+*You know how to choose examples and avoid fooling yourself from [designing evals](/learn/production/llm-evaluation-responsible-ai/designing-evals), and how to grade with a model from [LLM as a judge](/learn/production/llm-evaluation-responsible-ai/llm-as-judge). Here, it is about daily work. The music schools in the examples are invented. Studies are as of December 2026.*
+
+## Offline suites as CI gates
+
+Arpeggio runs 30 music schools. An assistant answers parents: "When does the violin group start? Can we hire a cello? How do I cancel?"
+
+Leila, who looks after it, had built a good exam: 300 questions with checked answers. It was on her laptop. One Thursday, a colleague made the answers a little friendlier. One line. Nobody thought of the exam. For three weeks, the assistant told parents in a very friendly way that they could cancel "at any time". The contract says: six weeks before the end of term.
+
+An exam that somebody has to remember is a good intention. So it moves to where every change has to pass: into **CI**, the automatic checks that you know from [testing ML systems](/learn/production/mlops/testing-ml-systems). If the exam is not passed, the change cannot be merged.
+
+### Three sizes
+
+The complete exam costs money and time. A team at Meta described one for an agent that analyses data: 519 questions, and one run takes about three hours. Nobody waits for that after each small change. So divide it up:
+
+| When? | What? | At Arpeggio |
+|---|---|---|
+| **At every push** | Everything that works without a model | 240 checks, 3 seconds, free |
+| **At every change to be merged** | A fixed, mixed selection | 120 questions, 4 minutes, about 30 cents |
+| **At night, and before a release** | Everything, each question three times | 300 questions, 25 minutes |
+
+**The first row is underestimated.** The date, the price list, the choice of the school, the format: none of this needs a model. A team with an ordering assistant did this thoroughly: 225 such checks run in 2.4 seconds.
+
+**And is a selection enough?** Meta compared this with hundreds of earlier runs. With 100 well-chosen questions out of 519, the result was 2.7 points away from the complete exam on average. With 200, it was 1.4. So a small selection notices a crash, but not a slight cold. That is why there is the night.
+
+### The rule: compare question by question
+
+What does the gate decide by? The most obvious rule is a minimum: "at least 90% must be right". Listen to what slips through with something like this:
+
+<VideoEmbed id="aPIHzxU9P4U" title="64% is more than 60%, so it passes" credit="Connecting Dots With Naina" start={181} end={199} />
+
+You have the great advantage that old and new answer *the same* questions. So do not compare two percentages. Compare question by question, and count only where something has **changed**:
+
+| | Version A | Version B |
+|---|---|---|
+| Before | 184 of 200 right | 184 of 200 right |
+| After | 184 of 200 right | 184 of 200 right |
+| Broken | 1 | 20 |
+| Repaired | 1 | 20 |
+
+Both have "not changed". With A, really nothing has happened. B is a different assistant. Twenty kinds of parents get a wrong answer from tomorrow that was right yesterday.
+
+And if 9 are broken and 1 is repaired, is that just chance? Think of a coin. If the change made no difference, each of the ten could just as well have gone the other way. Nine or more heads out of ten coins: about 1%. So it was hardly chance. This is the whole idea behind **McNemar's test**, a classic in interviews.
+
+```python
+from math import comb
+
+def coin(broken, repaired):                                  # how often would pure chance look this bad, or worse?
+    n = broken + repaired
+    return sum(comb(n, k) for k in range(broken, n + 1)) / 2 ** n if n else 1.0
+
+def gate(old, new, group, never):                            # question -> True, False, or None (no result)
+    missing = [q for q in old if new.get(q) is None]
+    if len(missing) > 0.02 * len(old): return "NO VERDICT", f"{len(missing)} questions without a result"
+    fell = [q for q in never if new[q] is not True]
+    if fell: return "STOP", f"must never fail: {fell}"
+    for g in sorted(set(group.values())):
+        broken = sum(old[q] and new[q] is False for q in old if group[q] == g)
+        repaired = sum(bool(not old[q] and new[q]) for q in old if group[q] == g)
+        if coin(broken, repaired) < 0.05: return "STOP", f"{g}: {broken} broken, {repaired} repaired"
+    return "GO", ""
+
+group = {q: "cancel" if q < 30 else "hire" if q < 80 else "timetable" for q in range(200)}
+old = {q: q % 12 != 0 for q in range(200)}
+friendly = old | {q: False for q in (1, 2, 3, 5, 7, 8, 9)} | {q: True for q in (84, 96, 108, 120, 132, 144, 156)}
+print(sum(old.values()), sum(friendly.values()))             # 183 183
+print(gate(old, friendly, group, never=[1]))                 # ('STOP', 'must never fail: [1]')
+print(gate(old, friendly, group, never=[]))                  # ('STOP', 'cancel: 7 broken, 0 repaired')
+print(gate(old, old | {150: False, 84: True}, group, []))    # ('GO', '')
+print(gate(old, old | {q: None for q in range(9)}, group, []))   # ('NO VERDICT', '9 questions without a result')
+```
+
+There are four decisions in it, and each one has a reason:
+
+**By group.** The total is the same: 183 and 183. But cancelling is broken. How well can a total hide something? The team with the ordering assistant broke one part at a time, on purpose. The total fell by 2 to 6 points, something that you shrug off. The matching group fell by **25 to 91** points.
+
+**"Must never fail".** A short list of sentences for which there is no percentage: the notice period, prices, "I'll put you through to a person". One mistake, and it stops.
+
+**"No verdict" is not "passed".** If the provider was down for a minute, 9 answers are missing. Many scripts silently leave them out and calculate 100% of the rest. An exam that was not taken is not a pass. The same applies to a group without a single question: show it as "not tested", not as green.
+
+**It names the questions.** The message under the change does not say "0.915". It says: "7 broken in *cancel*", with old and new answer next to each other. Leila can read this in a minute, and she learns something.
+
+### And if it is red by mistake?
+
+This will happen, as the answers vary a little. So the gate first repeats what has just broken, twice. Only what fails *in the majority* counts. If a question flips back and forth all the time, it goes out of the gate and onto a list, to be repaired. Because nothing ruins a gate faster than this: people get used to pressing "again" until it is green.
+
+## Online evals on sampled traffic
+
+The exam knows 300 questions. Yesterday, parents asked 5,000, among them: "My son has broken his arm. Do we get the money back for the drum lessons?" That is not in the exam.
+
+An **online eval** grades *real* answers, continuously, after they have been given. According to the survey, only 23% of the teams make such evals from their real data. And only 31% use this data to notice when something gets worse.
+
+### What can you grade without a solution?
+
+Nobody has written down the right answer to the question about the drums. So you cannot ask "is it right?", but you can ask a lot of other things:
+
+| Question | Who checks? | Costs |
+|---|---|---|
+| Does each price in the answer appear in the price list? | Code | Nothing: **all** answers |
+| Is there a date in the past? A wrong language? | Code | Nothing: **all** answers |
+| Is every statement supported by the text it had? | Judge | 0.4 cents: a **sample** |
+| Did it answer the question at all? | Judge | 0.4 cents: a **sample** |
+| Would I tell parents this? | A person from the school | Minutes: 20 a week |
+
+What code can check, it checks everywhere. The judge gets a sample. And from the people, you ask for the most valuable thing: a decision that only they can make.
+
+### Which ones do you look at?
+
+Simply 5% of everything, at random? That is 250 a day. But only 2% of the parents write in Turkish. So about 5 of them are in the sample, and nobody would notice if Turkish had been broken since Tuesday. So take **a fixed number from each group**: 40 per language, 40 per subject.
+
+But then the sample is no longer a picture of the day. If you want to know "how good are we overall?", you have to weight it back:
+
+```python
+day  = {"english": 4600, "polish": 300, "turkish": 100}       # questions yesterday
+good = {"english": 38 / 40, "polish": 37 / 40, "turkish": 24 / 40}   # 40 checked in each group
+
+simple   = sum(good.values()) / 3
+weighted = sum(day[g] * good[g] for g in day) / sum(day.values())
+print(f"simple average {simple:.1%}, weighted {weighted:.1%}, turkish {good['turkish']:.0%}")
+# simple average 82.5%, weighted 94.2%, turkish 60%
+```
+
+94% overall: true, and nobody would get up from their chair. 60% in Turkish: everybody gets up. Report both.
+
+Before that, throw out what is not real. In a study of a business assistant in daily use, **16%** of the messages did not come from customers at all, but from a test account and from clicks on ready-made examples.
+
+And *suspicious* cases come on top: thumbs down, the same question asked twice, "I want to talk to a person". They are good for finding mistakes, but they do not belong in the average.
+
+### Who has got worse, the assistant or the judge?
+
+On Monday, the score falls from 94 to 89. Alarm! But the judge is a model as well. Perhaps the provider has updated *it*.
+
+There is a neat trick for this. Fifty answers that never change, marked once by a person. The judge has to mark them again every day. Your assistant has no influence on them. **So if the marks for these fifty move, it was the judge.** Researchers tested this with a silent change of the judge's version: it was recognised in 60 of 60 runs, and the assistant was never blamed.
+
+The same study contains a warning. A common alarm asks after each new answer: "Is the difference significant now?" On data in which *nothing at all* had changed, it went off in **75%** of the runs. Whoever asks often enough will hear yes at some point. You know this from [A/B testing](/learn/foundations/math/statistics-ab-testing). So look once a day, not once a minute.
+
+### From the day into the exam
+
+Now the two halves come together. At Uber Eats, agents improve the photos of dishes. Listen to the loop. The first sentence is the most important one:
+
+<VideoEmbed id="31GUkCBD-Uc" title="A static model will not work in a real system" credit="AI Engineer" start={646} end={702} />
+
+At Arpeggio, the loop is smaller, but it is the same:
+
+1. The daily check finds a bad answer: the broken arm.
+2. Somebody from the school says what would have been right.
+3. The question goes into the exam. **It has to be red first.** If it is green immediately, it does not test what you believe.
+4. Only then does Leila repair the assistant.
+5. The question stays for ever.
+
+The third step is easy to skip, and it is what gives this kind of work its name.
+
+## Regression tracking
+
+A **regression** is something that used to work and no longer does. The gate finds the large ones. The small ones are more dangerous.
+
+Suppose Arpeggio's rule is: "No more than 2 points worse than the version before." That sounds strict. Over the year, there are twelve releases. Try out what becomes of it:
+
+<SlowSlide />
+
+Did you see it? Compared with the version before, only one release is stopped, the one with the big mistake. All the others are "only 0.8 worse", "only 0.9 worse". And at the end of the year, the assistant is 4.6 points worse than in January, although *every single release had been checked*.
+
+The way out is a **fixed point**. Do not only compare with yesterday, but also with a version that you have declared to be the standard. It only moves when somebody raises it, on purpose. That costs something: now, releases are also stopped that have themselves improved something, because the ones before had used everything up. This is annoying, and it is right. The team has to repair first.
+
+### A table with a memory
+
+For this, you have to know how it used to be. So each run is stored, question by question:
+
+| Question | v28 | v29 | v30 | v31 |
+|---|---|---|---|---|
+| Notice period | ✓ | ✓ | ✓ | **✗** |
+| Hire a cello | ✓ | ✗ | ✓ | ✗ |
+| Broken arm | – | – | ✗ | ✓ |
+
+Three rows, three stories. The first one is a regression: since v31, so look there. The second one flickers, and says more about the question or the assistant's uncertainty than about any version. The third one was added later and then repaired. An average of 91.3% tells none of these stories.
+
+With each run, you note what belongs to it: the versions of prompt, model, search and exam, and of the *judge*.
+
+**The exam is a version too.** In June, Leila added 40 difficult questions. The score fell from 92 to 86. Had the assistant become worse? No, the exam had become harder. So never draw a line across such a change. Let the *old* version take the new exam as well, once. Then you have a new starting point.
+
+### A better total, and still not
+
+A last case. What do you decide?
+
+<VideoEmbed id="4cvwBFuyoHc" title="Sixteen better, five broken. Merge?" credit="Om Bharatiya" start={173} end={212} />
+
+"Not yet" is a good answer. It does not mean "never". Sometimes the five were only right by luck, or somebody consciously accepts it: "We no longer answer questions about visas." Then this is a decision, with a name and a reason. What must not happen is that nobody notices.
+
+## Building the habit
+
+The technology is a week of work. The rest is people. In a study, 20 people who build such agents for a living were interviewed. One of them said: "Without evaluation, you are completely blind." And the problem with evals that was named most often was: we cannot trust the signal.
+
+What worked at Arpeggio:
+
+- **Start with 20 questions, not with 300.** Ten that parents really ask, ten that went wrong once. In the gate by Friday. An exam with 20 questions that runs is worth more than one with 500 that is being planned.
+- **It is quick.** Under five minutes. If it takes longer, people start something else and forget it.
+- **The result comes to you.** As a comment under the change, with three examples. Nobody has to open another tool.
+- **The office writes along.** Tomasz has answered the phone at the school for 14 years. He adds questions, in a simple table. He finds in ten minutes what Leila would not think of in a week.
+- **A way past it, but a visible one.** In an emergency, one person may overrule the gate. This is written down, with a reason, and on Friday somebody looks at it. If it happens every week, the rule is wrong, not the people.
+- **Half an hour on Fridays.** Read 20 real answers. Two become new questions. One old question goes that has been green for a year.
+
+### What the gate cannot do
+
+Green means: nothing that we *know* has broken. It does not mean: people will be happier.
+
+How well does an exam predict what real users do? A researcher at Spotify examined this with 183 old experiments with headlines, for which the real result was known. The connection was so weak that a careful rule would have sent **every single one** to a real test with users. This was one collection, and yours may be better. But find out: for each release, write down what the exam said and what happened afterwards. After twenty lines, you know how far you can trust it.
+
+So the exam is a sieve against bad changes. For the question "does it help?", you still need [slow releases](/learn/production/mlops/safe-deployment) and, if it matters, an A/B test.
+
+**And Leila?** In the ninth week, the gate stopped a change: "cancel: 6 broken". It was her own. She had tidied up the prompt, late in the evening, and removed a sentence that seemed superfluous to her. She was annoyed for about a minute. Then she read the six answers. The first one began: "Of course, you can cancel at any time!"
+
+## Notebook
+
+In the notebook, you build this gate for a small assistant. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- see how a total hides a broken group,
+- compare old and new question by question, and calculate chance with coins,
+- draw a daily sample that does not overlook small groups, and weight it back,
+- let twelve small releases slide, and stop them with a fixed point.
+
+<OpenInColab notebook="notebooks/llmops/eval-driven-development.ipynb" />
+
+### Common mistakes
+
+- **An exam that somebody has to start by hand.**
+- **A minimum percentage as the only rule.**
+- **Missing answers counted as passed,** or silently left out.
+- **Pressing "again" until it is green.**
+- **Only comparing with the version before.**
+- **A sample of 5% of everything,** in which small groups disappear.
+- **Blaming the assistant** when the judge has changed.
+- **Repairing first and writing the question afterwards.** Then you never saw it fail.
+- **Taking green for "better".**
+
+## Interview questions
+
+<InterviewQA lesson="22-eval-driven-development" />

@@ -137,6 +137,8 @@ import { FairGate } from '@/components/lesson/FairGate';
 import { BusyCard } from '@/components/lesson/BusyCard';
 import { RetryWave } from '@/components/lesson/RetryWave';
 import { OneLineLess } from '@/components/lesson/OneLineLess';
+import { SlowSlide } from '@/components/lesson/SlowSlide';
+import { WhichClock } from '@/components/lesson/WhichClock';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -307,6 +309,8 @@ export function getMDXComponents(components?: MDXComponents) {
     BusyCard,
     RetryWave,
     OneLineLess,
+    SlowSlide,
+    WhichClock,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,

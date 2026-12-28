@@ -3,10 +3,267 @@ title: "LLM observability"
 description: "Trace and measure an LLM application."
 id: "22-llm-observability"
 number: "22.6"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 10
+minutes: 25
 difficulty: advanced
 topics: ["Traces and token usage","Time to first token and error rates","Quality scores","OpenTelemetry GenAI"]
 ---
+
+In spring 2026, users of Claude Code complained about something strange. The tool had become forgetful. *And* it used up their allowance faster than before, for the same work. There was no failure and no error message.
+
+It was one mistake, with two faces. To save time, old thoughts were supposed to be cleared from a conversation once, after an hour's break. Instead, they were cleared *at every single step* from then on. So the assistant forgot why it was doing things. And because the beginning of each request now looked different from the one before, the provider's memory for repeated beginnings no longer worked. The same text had to be read again and again, at the full price. It took the team more than a week to find the cause.
+
+There is a number in which something like this becomes visible: **what share of the tokens comes from the cache?** The team wrote that month that it watches this number like others watch whether a server is alive. If it falls, that is treated as an incident.
+
+Is this number on your dashboard? In most companies, there is: requests per minute, errors, average time. For a web shop, that is enough. For a language model, all three can be green while it is slow, expensive or wrong. By the end of this lesson you will be able to:
+
+- count tokens in such a way that the sum agrees with the bill,
+- measure the waiting time that people really have,
+- find the errors that arrive with "200 OK",
+- tie a quality score to the answer it belongs to,
+- use the official names, and survive it when they change.
+
+*What a trace is, how to replay one, and how to find bad runs is explained in [observability and tracing](/learn/agents/agent-reliability/agent-observability). Here, it is about the numbers of an application in daily operation. The breakdown service in the examples is invented. Versions are as of December 2026.*
+
+## Traces and token usage
+
+Fennmark helps when a car or a bicycle breaks down. Whoever is stuck at the roadside writes to an assistant: "Bang, and now smoke is coming out." It asks two or three things, calms them down, and sends a van. Nkechi looks after the system.
+
+A **trace** is the record of one conversation, with all its steps. A **metric** is a number over many. You need both, for different questions:
+
+| Question | Where is the answer? |
+|---|---|
+| Is something wrong, and since when? | Metric: "Since 7:10, twice as slow" |
+| Who does it affect? | Metric, divided by region, model, version |
+| Why? | Trace: one of the slow conversations, step by step |
+
+### What belongs on a metric, and what does not
+
+It is tempting to divide each number by everything: by model, by version, by customer, by conversation. Listen to why the last two are a trap:
+
+<VideoEmbed id="JCmLErgfXao" title="The total is right, and your filter lies" credit="Coding with Preet" start={218} end={266} />
+
+4 models × 3 versions × 5 regions are 60 combinations. With 40,000 customers, it is 2.4 million. The usual software stops at 2,000 per metric and throws the rest into one pot. So: **things of which there are few belong on the metric. Things of which there are many (customer, conversation) belong in the trace.** If you want to know what a certain customer costs, ask the traces, or a table made from them.
+
+### "Tokens" are four different things
+
+Fennmark's instructions are long: rules, prices, the list of garages. 11,000 tokens, and always the same. A single request looks like this:
+
+| Kind | Tokens | Price for a million | Costs |
+|---|---|---|---|
+| Read from the **cache** | 11,000 | 0.20 | 0.22 cents |
+| **Freshly** read | 400 | 2.00 | 0.08 cents |
+| **Written**, visible | 120 | 10.00 | 0.12 cents |
+| **Written**, only thought | 480 | 10.00 | 0.48 cents |
+| | **12,000** | | **0.90 cents** |
+
+Look at the last two lines. The person sees 120 tokens. For the thinking, which nobody sees, you pay four times as much. If your record only says "12,000 tokens", you cannot know this. (Writing *into* the cache has a price of its own as well. We leave it out here.)
+
+And if the cache breaks? 11,000 tokens suddenly cost 2.20 cents instead of 0.22. The request costs 2.88 cents, more than **three times as much**, and the number of tokens is *exactly the same*. So the four belong next to each other, and never in one number.
+
+How does something like this break? Usually through one innocent line at the beginning of the prompt, such as "It is now 14:32:07". You know the reason from [prompt caching](/learn/llms/prompting-context/long-context-caching): the memory only works as long as the beginning is the same, letter for letter.
+
+### The same word, two meanings
+
+Fennmark uses two providers. In the monthly report, one of them suddenly has a fantastic value: only 400 tokens read per request!
+
+It is a misunderstanding. With Anthropic's interface, `input_tokens` means *only what is not in the cache*. With others, for example OpenAI's, the number for the input contains the cached ones. Both are documented, both are sensible, and whoever writes them into the same column compares apples with crates of apples.
+
+```python
+def tokens(kind, u):
+    """One meaning for everybody: 'read' always includes the cache."""
+    if kind == "cache_extra":                        # input_tokens = only what is new
+        cached, wrote = u["cache_read_input_tokens"], u["cache_creation_input_tokens"]
+        read = u["input_tokens"] + cached + wrote
+    elif kind == "cache_included":                   # the input already contains the cache
+        cached, wrote, read = u["cached"], 0, u["input"]
+    else: raise ValueError(f"unknown provider {kind}: do not guess")
+    return {"read": read, "cached": cached, "cache_write": wrote, "written": u["output_tokens"], "hit": round(cached / read, 2)}
+
+print(tokens("cache_extra", {"input_tokens": 400, "cache_read_input_tokens": 11_000, "cache_creation_input_tokens": 0, "output_tokens": 600}))
+# {'read': 11400, 'cached': 11000, 'cache_write': 0, 'written': 600, 'hit': 0.96}
+print(tokens("cache_included", {"input": 11_400, "cached": 11_000, "output_tokens": 600}))
+# {'read': 11400, 'cached': 11000, 'cache_write': 0, 'written': 600, 'hit': 0.96}
+```
+
+The test for this is simple and is done far too rarely: once a month, compare your own sum with the bill. If they differ by more than 2%, look for the reason. Often it is retries that nobody recorded, or a service that goes around your recording.
+
+## Time to first token and error rates
+
+It is January, minus eight degrees, 7:10 in the morning. Half the island is not starting. People open the app, write, and see: nothing. After five seconds, they press "call". The telephone lines collapse.
+
+Nkechi looks at the dashboard. "Time to first token: 0.7 seconds." Perfect.
+
+You know this number from [latency metrics](/learn/llms/inference-serving/latency-cost-metrics): the time until the model starts to write. It is the most important one for a chat, as whoever sees something waits patiently. Only: *who* has to see something?
+
+<WhichClock />
+
+Try all the combinations. What do you notice?
+
+- **"200 OK" says almost nothing.** It only means: the request has been accepted.
+- **"First piece from the model" can be a thought.** This is even official. The naming standard, which we will come to in a moment, counts hidden thinking as the first piece. That is right for measuring a provider. It is wrong for measuring a person.
+- **Something in between can collect.** A gateway, a filter, a company network that waits until everything is there and passes it on in one go. Measured on the server, all is well. In the app, the screen stays empty.
+
+This had been Fennmark's problem. In the evening before, a new model had gone live that thinks before it answers. Its first *thought* came after 0.7 seconds.
+
+So measure **where the person is**: in the app, from pressing "send" to the first readable word. And keep the other clocks as well. If the difference between them grows, you know *where* the time is lost.
+
+And afterwards? Here too, one number is not enough:
+
+<VideoEmbed id="_baVzuF3RVY" title="Starts quickly, then freezes" credit="AI Infra Interviews" start={0} end={32} />
+
+### You cannot average the slowest
+
+Fennmark has two servers. Each reports the time that 99 of 100 people do not exceed (the *p99*). Nkechi needs one number for both. The average?
+
+<VideoEmbed id="D1GGFqOk75U" title="Off by half" credit="The Why Layer" start={250} end={308} />
+
+So do not send finished percentiles, but counts in classes: how many under 0.5 seconds, under 1, under 2, under 4? These can be added up, over servers and over minutes, and only at the end do you calculate the percentile.
+
+### Errors that say "200 OK"
+
+If the provider is overloaded, there is an error with a number. That is the friendly kind. These here are not in any error rate:
+
+| What happens | How you recognise it |
+|---|---|
+| Answer cut off in the middle | The reason for the end is "length" and not "finished" |
+| Stream breaks off after three words | No reason for the end at all |
+| Empty answer | Zero visible characters |
+| Politely declined: "I can't help with that" | A share that suddenly rises |
+| Broken format | The program behind it cannot read it |
+| The person has given up | They have closed the app *before* the answer was there |
+
+The last one is the nastiest, as it makes your numbers *better*:
+
+```python
+times = [1.2] * 60 + [2.5] * 25 + [6.0] * 5 + [None] * 10      # None: gave up before anything came
+
+def p95(values):
+    v = sorted(values); return v[int(0.95 * len(v))]
+
+print(p95([t for t in times if t is not None]))                 # 6.0
+print(p95([t if t is not None else float("inf") for t in times]))   # inf
+```
+
+If you leave out those who gave up, you get 6 seconds. That is unpleasant, but it is a number. The truth: 10 of 100 people received *no answer at all*. And if the system became so slow that all the slow ones give up, your measured time would fall. So always put next to it how many are missing.
+
+**Two error rates.** The gateway tries again if something goes wrong. Suppose every single try fails with a probability of 8%, independently of the others. After three tries, only 0.05% of the people notice anything. Report both. The second number says how the *people* are doing. The first one says how close you are to the edge. If it rises from 1% to 8%, nobody has complained yet, and it is high time.
+
+## Quality scores
+
+All the numbers so far would have been green if the assistant had written to somebody with a smoking engine: "Please open the bonnet and have a look."
+
+<VideoEmbed id="We1isUZo9KE" title="Every plate on time, salt instead of sugar" credit="Aniruddha Patil" start={38} end={77} />
+
+How often does this happen? In a study, all 4,393 conversations with a business assistant in daily use were examined. In 1,294 of them, something was not right. The technical monitoring (errors, aborts, empty answers) had seen **19%** of these. The other four fifths ran without any technical fault.
+
+How to *get* quality scores was the subject of the [last lesson](/learn/production/llmops/eval-driven-development): code for everything, a judge for a sample. Here, it is about where they have to go: **to the answer that they belong to.** Not into another tool, not into a table on somebody's laptop.
+
+Why is this so important? Because then you can ask questions such as this one:
+
+| Prompt | Graded | "Dangerous advice" |
+|---|---|---|
+| v31 | 800 of 41,000 | 0.1% |
+| v32 | 180 of 9,000 | **2.2%** |
+
+And one click further are the four conversations behind the 2.2%, with everything the model had read. From the number to the case in a few seconds: *that* is observability. Without the connection, you know that something is wrong, and begin to search.
+
+Three rules:
+
+1. **"Not graded" is a value of its own.** 180 of 9,000 were graded. The rest is not good, but unknown. Write the number next to the percentage.
+2. **The score knows who gave it.** Which judge, which version, or a person. Otherwise, you cannot tell later whether the assistant or the judge has changed.
+3. **Late scores count as well.** Whether the van was really needed is only known in the evening. So a score must be able to be attached to a conversation that ended hours ago. For this, it needs its number.
+
+### Which numbers wake somebody up?
+
+Nkechi's team started with 40 alarms. After two weeks, nobody read them any more. Today, there are five:
+
+| Alarm | Reaction |
+|---|---|
+| 1 in 50 people receives no complete answer | Wake somebody |
+| First readable word: over 4 seconds for 1 in 20 | Wake somebody |
+| "Dangerous advice" three times in one hour | Wake somebody, and back to the old version |
+| Cache share falls by more than 20 points | Look at it today |
+| Costs per *completed* conversation up by 30% | Look at it today |
+
+Each one concerns people or money, and for each one, it is clear what to do. Everything else is on the dashboard for looking things up, and leaves everybody in peace.
+
+## OpenTelemetry GenAI
+
+Every tool likes to give the fields its own names: `prompt_tokens`, `inputTokens`, `tokens_in`. If you change the tool, you start again from the beginning.
+
+**OpenTelemetry** is the free standard for recordings of all kinds. Its **GenAI conventions** are a list of names for language models. The most important ones for one call of a model:
+
+- `gen_ai.request.model` and `gen_ai.response.model`: the model you ordered, and the one you got
+- `gen_ai.prompt.version`: which version of your prompt
+- `gen_ai.conversation.id`: which conversation
+- `gen_ai.usage.input_tokens`: read, *including* the cache
+- `gen_ai.usage.cache_read.input_tokens`: of these, from the cache
+- `gen_ai.usage.reasoning.output_tokens`: written, but only thought
+- `gen_ai.response.finish_reasons`: why it stopped
+
+You see that nearly everything from this lesson has a place. There is even one for quality: an event with the name `gen_ai.evaluation.result`, with a label, a score, an explanation, and attached to the call that was graded. The definition from above, "read includes the cache", is written there as well, so that not everybody has to work it out for themselves.
+
+Texts are **not** recorded, unless you switch it on. That is a good default. People at the roadside write their location, their number plate, and that they are alone and afraid.
+
+### Names that move
+
+There is one thing you have to know before you build on it. All these names still have the status "Development". On 21 November 2026, the first numbered version appeared, 0.1.0. With it, among other things, this changed:
+
+- The time to the first piece moved from `client.operation.time_to_first_chunk` to `client.inference.time_to_first_chunk`.
+- Tokens written into the cache are now called `cache_write` and no longer `cache_creation`.
+- The number `client.token.usage` no longer exists. It has been split into several, for example one for tokens read and one for tokens written.
+
+What happens to an alarm if the name of its number disappears? With many tools: **nothing**. It sees no data, and is silent. This is the worst possible way to break. So:
+
+- **One place** in your code knows the official names. Everything else uses your own function.
+- **Write down the version** that you use, and only change it on purpose.
+- **An alarm for silence.** "No values for ten minutes" is itself an alarm.
+
+```python
+RENAMED = {"gen_ai.usage.cache_creation.input_tokens": "gen_ai.usage.cache_write.input_tokens",
+           "gen_ai.client.token.usage": None}                    # None: no simple successor, a person has to look
+
+def translate(fields):
+    out, look = {}, []
+    for name, value in fields.items():
+        new = RENAMED.get(name, name)
+        if new is None: look.append(name)
+        else: out[new] = value
+    return out, look
+
+print(translate({"gen_ai.usage.cache_creation.input_tokens": 300, "gen_ai.usage.input_tokens": 11_400, "gen_ai.client.token.usage": 1}))
+# ({'gen_ai.usage.cache_write.input_tokens': 300, 'gen_ai.usage.input_tokens': 11400}, ['gen_ai.client.token.usage'])
+```
+
+Is it worth it at all, if the names still move? Yes. The transport, the tools and the traces have been stable for years. Only the vocabulary for language models is young. A handful of renamings a year in *one* place is little work, compared with recording everything again from scratch.
+
+**And at Fennmark?** The new model stayed, as its advice was better. But for breakdowns it now thinks less, and in the first second a sentence appears that needs no model at all: "I'm here. Are you in a safe place, away from the traffic?" On the next icy morning, the first readable word took 0.4 seconds, and the telephone lines held. The dashboard still says 0.7. It is now called "first piece from the model", and next to it is the number that counts.
+
+## Notebook
+
+In the notebook, you record 2,000 conversations of a small, simulated breakdown assistant. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- bring the token counts of two providers to one meaning, and find a broken cache,
+- compare three clocks for the same conversations,
+- see how giving up makes the statistics look better,
+- attach scores to traces, and get from a number to the case.
+
+<OpenInColab notebook="notebooks/llmops/llm-observability.ipynb" />
+
+### Common mistakes
+
+- **One number for "tokens".**
+- **Writing the counts of two providers into one column** without checking what they mean.
+- **Measuring the first token on the server,** and believing that people see it.
+- **Not recording the people who gave up.**
+- **Averaging the p99 of several servers.**
+- **Customer numbers as a label on a metric.**
+- **Quality scores in another tool,** without a link to the conversation.
+- **An alarm that is silent when its data are missing.**
+
+## Interview questions
+
+<InterviewQA lesson="22-llm-observability" />
