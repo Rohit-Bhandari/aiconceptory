@@ -3,10 +3,309 @@ title: "Lab: gateway, eval gate, tracing"
 description: "Put one LLM feature behind a gateway with an eval gate and tracing."
 id: "22-gateway-eval-gate-lab"
 number: "22.12"
-status: planned
+status: published
 hot: false
 lab: true
-minutes: 20
+minutes: 25
 difficulty: advanced
 topics: ["Add a gateway","Eval gate in CI","Tracing","Review the results"]
 ---
+
+While this lab was being built, something embarrassing happened. The exam was running: 60 questions, first with the old prompt and then with the new one. Suddenly it stopped being able to judge:
+
+```text
+NO VERDICT
+- 32 questions without a result, for example ['wrong word-09', 'wrong word-10', …]
+```
+
+Had the model crashed? No, it was bored. The reason was the gateway. It allows the feature 200,000 tokens a day, and the budget was used up. By whom? **By the exams themselves.** If real people had been asking on that day, a test would have taken their answers away.
+
+This is what this lab is about. Each of the three parts, gateway, exam and traces, is easy to understand by itself. You have seen all of them in this module. It gets interesting when they meet. By the end you will be able to:
+
+- put a small feature behind a gateway, with a backup that is never down,
+- let a real model take an exam for free, with every change,
+- follow one single message through all the parts,
+- say honestly what your system can do, and what it cannot.
+
+**The finished project is on GitHub:** [labs/swarm-line](https://github.com/Rohit-Bhandari/aiconceptory/tree/main/labs/swarm-line). It runs without a key and without a graphics card. If you like, it even runs without a model.
+
+*The beekeepers and all the messages are invented. The results come from a real small model, Qwen3.5 with 0.8 billion parameters, on four processor cores. Versions as of December 2026: llama.cpp 1.2.0, OpenTelemetry 1.46, FastAPI 0.170.*
+
+## Add a gateway
+
+In May, bees swarm. A brown lump the size of a football hangs in somebody's apple tree, and somebody is frightened. The beekeepers' association has a number for this. Forty messages come in a day, and in half of them it is not bees at all, but wasps.
+
+The assistant is meant to turn each message into a ticket: **send somebody, explain, call back, or call 112**.
+
+### First the feature, as small as possible
+
+The obvious idea is to ask the model: "Which insect is it?" This was the first version. It got **39 of 60** questions right. A list of keywords, written in ten minutes, got 40.
+
+The mistakes had a pattern. If people wrote "wasps", the model said wasps, although a brown lump of thousands was described. So we now ask it only for what can be *seen*. What this means is decided by the program:
+
+```python
+def which(form):
+    if form["colour"] == "brown" and form["number"] != "a few": return "honeybees"
+    if form["size"] == "very large" or form["colour"] == "reddish brown": return "hornets"
+    if form["body"] == "furry": return "bumblebees"
+    if form["colour"] == "yellow and black": return "wasps"
+    return "honeybees" if form["number"] == "thousands" else "unclear"
+
+print(which({"colour": "brown", "number": "thousands", "size": "very large", "body": "furry"}))      # honeybees
+print(which({"colour": "yellow and black", "number": "not said", "size": "not said", "body": "smooth"}))   # wasps
+```
+
+With the same small model: **50 of 60**. Look at the first example. The model likes to invent "furry" and "very large" for a brown lump. The order of the rules catches this. In a prompt, you would have had to beg for it.
+
+And one thing depends on nobody's opinion. If "breath" or "throat" is in the message, the ticket always says *112*, whatever the model thinks.
+
+### Now the door
+
+At the moment, the feature talks directly to the model. If the model is down, the feature is down. So something goes in between:
+
+<VideoEmbed id="J6EFNhgkIBU" title="One front door for all models" credit="Ethora" start={17} end={48} />
+
+Ours has about 130 lines. What it does is not in the code, but in a file that everybody can read:
+
+```toml
+[targets.small-model]
+url = "http://127.0.0.1:8080/v1"
+timeout = 20.0
+
+[targets.rules]                   # no model at all: simple keywords, never down, not as good
+url = "http://127.0.0.1:8081/v1"
+timeout = 2.0
+
+[apps.swarm-line]
+route = ["small-model", "rules"]  # in this order
+tokens_per_day = 200_000
+```
+
+For the feature, nothing changes except for the address. This is because both sides speak the same language, the format that OpenAI once introduced. Nearly every model server understands it today.
+
+The heart of the gateway is a loop. Shortened, it looks like this:
+
+```python
+for name in rules["route"]:
+    if clock() < closed_until[name]: continue                 # is having a rest after three failures
+    try:
+        answer = await ask(name, body)
+    except (httpx.HTTPError, ValueError, KeyError) as e:
+        if is_our_mistake(e): raise                           # 400: would fail everywhere
+        fails[name] += 1
+        if fails[name] >= 3: closed_until[name] = clock() + 30
+        continue
+    fails[name] = 0
+    response.headers["x-served-by"] = name                    # say who answered!
+    return answer
+```
+
+You know all the ingredients from [lesson 22.3](/learn/production/llmops/llm-gateways). Three things are easy to overlook here:
+
+- **The backup is not a second model, but the list of keywords.** It is not as good. But it needs no key, no memory and no luck. For a small feature, this is often the best backup.
+- **The name of whoever answered travels along.** Without it, the backup could be answering for weeks without anybody noticing.
+- **A typing mistake in the file stops the start.** If it says `route = ["smal-model"]`, the gateway does not begin. The error is on *your* screen, and not on that of the first caller.
+
+Try it: `uv run python -m swarm.demo` starts everything on your computer. The "model" breaks, and you watch what the gateway does.
+
+**Do you have to write this yourself?** For learning, yes. In a company, you would rather take a finished one, such as LiteLLM. But then you know what it is doing when it does something strange.
+
+## Eval gate in CI
+
+The questions are in one file, 60 of them, sorted into groups: *clear*, *wrong word* (people say wasps and mean bees), *height*, *danger*, *no danger* (afraid, but well), *odd* (another language, an empty message, "when are you open?").
+
+The exam compares the old and the new prompt, question by question. You know the rules from [lesson 22.4](/learn/production/llmops/eval-driven-development). At the end, the whole machinery comes down to one single number:
+
+<VideoEmbed id="0tiKsYlu0Lg" title="CI understands only one thing" credit="SonicMode" start={70} end={98} />
+
+Ours knows three: **0** is go, **1** is stop, and **2** is "no verdict". For GitHub, 1 and 2 are both red. For people, they are not the same. With 1, you look at your prompt. With 2, you look at your model server.
+
+### Where does the model come from?
+
+In the pipeline, there is no graphics card, and a key would cost money. There are four ways, and they answer different questions:
+
+| Way | Good for | Not for |
+|---|---|---|
+| Stand-in with fixed rules | Our own code: time limits, backup | Quality |
+| Play back recorded answers | Processing real answers | A changed prompt |
+| **Small model on the test computer** | Coarse mistakes in the prompt | Fine differences of a large model |
+| The real provider | The truth | Free projects, changes by strangers |
+
+We use the first and the third. GitHub's computers cost nothing for public projects, and have four cores. That is enough for a model of 0.8 GB. In the pipeline, this is one step: download, check the fingerprint, start.
+
+```yaml
+- name: Fetch the model and its server, and check their fingerprints
+  run: |
+    curl -sfL -o model.gguf "$MODEL_URL"
+    echo "$MODEL_SHA  model.gguf" | sha256sum -c
+```
+
+If a single byte is different, it stops here. The model is also *pinned*: the same one today and in a year. Otherwise you would not know whether the prompt has got worse, or the model has changed.
+
+So there are two jobs. **quick:** 34 tests without a model, a few seconds. Only if they are green, **exam:** the real model, a few minutes.
+
+### Somebody saves tokens
+
+The prompt has five examples. They make up more than half of it. A colleague deletes them: "The rules are above, that's enough." It sounds sensible, and it is one of the most frequent changes of all. The exam says:
+
+```text
+STOP
+- only 48% right, at least 75% is needed
+- 25 broken, 4 repaired: this is hardly chance
+- "clear": 11 broken, 2 repaired
+- "odd": 6 broken, 0 repaired
+```
+
+| Group | With examples | Without |
+|---|---|---|
+| clear | 16 of 20 | 7 |
+| wrong word | 11 of 12 | 9 |
+| height | 8 of 10 | 6 |
+| danger | 6 of 6 | 6 |
+| no danger | 2 of 4 | 0 |
+| odd | 7 of 8 | **1** |
+
+With a large model, the damage would probably have been smaller. Whether it is, you find out with the same exam, and not by guessing.
+
+For the colleague, this is not a reproach, but a gift. They see it after minutes, and not after three weeks from an angry beekeeper.
+
+A bare "red" would not help them much. That is why the report names the questions that broke, with the message:
+
+<VideoEmbed id="0tiKsYlu0Lg" title="A red cross is not enough" credit="SonicMode" start={241} end={267} />
+
+### And our embarrassing mistake?
+
+The exam now has an entry of its own in the gateway: `swarm-line-exam`, with its own budget. And with **no backup**. This is important: if the model is down, an obliging gateway would let the keywords take the exam. The number would look quite good, and would say nothing at all about the model.
+
+There is a test for both now. This is how it should be: the mistake was embarrassing once.
+
+## Tracing
+
+"The answer took forever yesterday." Four programs were involved. Which one was it?
+
+Imagine a restaurant kitchen. Every order has a number, and every station writes on the slip when it started and when it finished:
+
+<VideoEmbed id="ycYroiOmUvI" title="The slip that goes from station to station" credit="NaveenOps" start={17} end={52} />
+
+In the project, one such step takes three lines:
+
+```python
+with tracer.start_as_current_span("ticket") as span:
+    span.set_attribute("gen_ai.prompt.version", self.version)
+    span.set_attribute("message.length", len(message))       # the length, not the text: it contains addresses
+```
+
+The difficult part is not the step, but the way *between* two programs. The feature and the gateway know nothing about each other. So the number has to travel with the request, in a header called `traceparent`. One line writes it (`inject`), one reads it (`extract`). If one of the two is missing, no error appears. There are simply two traces instead of one, and nobody knows that they belong together.
+
+That is why there is a test for this as well: one message, exactly *one* trace, four steps.
+
+### Read it
+
+Here is a message while the model is too slow:
+
+```text
+ticket            |####################################|  229 ms  send somebody
+  gateway         |####################################|  228 ms  rules
+    chat small    |xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx |  222 ms  ReadTimeout
+    chat rules-1  |                                   #|    5 ms  224 read, 14 written
+```
+
+Read it like a picture. The keywords needed 5 milliseconds. The person waited because the gateway had waited for the model beforehand: the crosses. (In the demo, it gives up after 0.2 seconds, in the real settings after 20.)
+
+What would you do? A shorter time limit would help, but it also hits answers that are only a little slow. Our model usually needs 1.2 seconds. So 20 is far too generous, and 5 would be a good value. You can *see* this in the traces. Without them, it is a matter of taste.
+
+And two minutes later, the picture looks like this. The model is well again:
+
+```text
+ticket            |####################################|    4 ms  send somebody
+  gateway         |     #########################      |    3 ms  rules
+    chat rules-1  |     ########################       |    3 ms  224 read, 14 written
+```
+
+Why did it not ask the model? No cross, no attempt. This is the *rest after three failures*. This, too, is a question that somebody will ask you one day, and here is the answer: at a glance.
+
+### Where do you look at traces?
+
+In the lab, they are lines in a file, and a small program draws them in the terminal. The steps have the names of the [OpenTelemetry standard](/learn/production/llmops/llm-observability). So you can send them somewhere else without changing the code. With Jaeger, a free program, you click through them in the browser. The README says how.
+
+## Review the results
+
+You have built something. Is it good? Three questions, and each one deserves an honest answer.
+
+### 1. Is the model worth it?
+
+You remember that at the beginning, the keywords were better than the model. So we improved both. Then we asked 20 *new* questions that neither had ever seen:
+
+| | The 60 questions | 20 new ones |
+|---|---|---|
+| Keywords | 47 | 17 |
+| Small model | 50 | **20** |
+| Time for one answer | under 1 ms against 1.2 s | |
+
+The gap on the 60 is small. Of course: the keywords were written while looking at these questions. New messages show the difference: a Spanish one, a father who is "wheezing", an oddly described swarm. *Whoever only measures with the questions they have practised with is measuring their diligence.*
+
+But stay modest. 20 questions are few. By chance alone, it could also have been 18. A sentence that is true: "The model seems to cope better with new wording, and we need more questions."
+
+### 2. What can it not do?
+
+Ten of the 60 are still wrong. The most important one: "This is dangerous! There are children here!" The model ticks *danger*, and the ticket says 112. For a false alarm, that is the better direction. But a person should know about it. So it is in the README, and not in a drawer.
+
+### 3. What happens if something breaks?
+
+Take the parts away one at a time, and see who would have noticed:
+
+<WhoStopsIt />
+
+What did you find?
+
+- **The gateway** protects against everything that breaks *outside*. It is powerless against your own bad idea.
+- **The exam** protects against your own changes. If the model fails at three in the morning, it is asleep.
+- **Traces** prevent nothing. They only turn three hours of searching into five minutes.
+- **Nothing helps against the new hornet.** Everything stays green, as nobody has asked about it. Only people find this: a beekeeper who shakes their head, and has a button for it ([lesson 22.10](/learn/production/llmops/guardrails-incident-response)).
+
+These four belong together. This is not a list of tools to buy. It is a list of questions: *what if it is down? What if we are wrong? How do we find it? Who tells us what we have not thought of?*
+
+### What is missing for the real thing?
+
+A project that you show to somebody gets better if you say it yourself:
+
+- **The budget is in the memory** of one single gateway. With two copies, everybody could spend twice as much. It belongs in a shared store.
+- **The messages contain names and addresses.** We do not record them in the traces. But how long are the tickets kept? See [lesson 22.11](/learn/production/llmops/privacy-compliance).
+- **The questions are invented.** After the first week, real ones have to be added, rebuilt and without names.
+- **Nobody looks at the tickets.** In the first weeks, a beekeeper should read each one *before* somebody drives off.
+
+**And the association?** On the first Saturday in May, 71 messages came. The model server gave up at noon, as somebody had pulled the wrong plug at the club house. For 40 minutes, the keywords answered. Nobody called to complain. In the evening, Edda looked at the tickets and saw 19 times "rules" in the column *served by*. Three of them she would have decided differently. She called these three people herself. One of them had already put a box under the swarm, and was very proud.
+
+## Notebook
+
+In the notebook, you rebuild the important ideas on a small scale. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- let a model fail for an evening, with and without a backup,
+- judge the real exam results from above, and find out what 60 questions can and cannot notice,
+- draw traces, and lose one by forgetting a single number,
+- sabotage three gates, and see which one deserves its name.
+
+<OpenInColab notebook="notebooks/llmops/gateway-eval-gate-lab.ipynb" />
+
+**And then the real thing.** Copy the [project](https://github.com/Rohit-Bhandari/aiconceptory/tree/main/labs/swarm-line), and do this:
+
+1. Get the tests to run with `uv run pytest`, and watch the demo.
+2. Start the small model (the README says how), and ask it something of your own.
+3. Make the prompt better. Can you get 53? Then ask the 20 fresh questions. Did you really improve it, or only practise?
+4. Break something on purpose, and see who notices.
+5. Replace the bees by a topic of your own. Keep the gateway, the exam and the traces. This is a project that you can defend arrow by arrow in an interview.
+
+### Common mistakes
+
+- **Exam and real people share a budget.**
+- **The backup takes the exam,** and nobody notices.
+- **Asking the model for a decision** that a program could make.
+- **A second model as the backup, from the same provider.** Then both are down.
+- **"No answer" counted as "right" or left out.**
+- **Improving the prompt until all the questions are right,** and never asking new ones.
+- **Forgetting `traceparent`,** and having two halves of a story.
+- **Writing the messages into the traces.**
+
+## Interview questions
+
+<InterviewQA lesson="22-gateway-eval-gate-lab" />

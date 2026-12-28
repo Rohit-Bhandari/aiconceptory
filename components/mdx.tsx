@@ -144,6 +144,7 @@ import { NewBase } from '@/components/lesson/NewBase';
 import { MorningRush } from '@/components/lesson/MorningRush';
 import { StopFirst } from '@/components/lesson/StopFirst';
 import { WhatActAsks } from '@/components/lesson/WhatActAsks';
+import { WhoStopsIt } from '@/components/lesson/WhoStopsIt';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -321,6 +322,7 @@ export function getMDXComponents(components?: MDXComponents) {
     MorningRush,
     StopFirst,
     WhatActAsks,
+    WhoStopsIt,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,

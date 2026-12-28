@@ -1,0 +1,84 @@
+# The CI pipeline of lesson 22.12. It only runs when something in the lab changes.
+name: swarm-line
+on:
+  push:
+    branches: [main]
+    paths: ["labs/swarm-line/**", ".github/workflows/swarm-line.yml"]
+  pull_request:
+    paths: ["labs/swarm-line/**", ".github/workflows/swarm-line.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: labs/swarm-line
+
+jobs:
+  quick: # without a model: seconds
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+      - run: uv sync --locked
+      - name: Tidy?
+        run: uv run ruff check . && uv run ruff format --check .
+      - name: Tests
+        run: uv run pytest -q
+
+  exam: # with a real, small model on this computer: minutes, but no key and no cost
+    needs: quick
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LLAMA: b13368
+      LLAMA_SHA: 20bc773e5520fd593df1cd7f51d9845f4b7e565296fbda940db739727358ba83
+      MODEL_URL: https://huggingface.co/ggml-org/Qwen3.5-0.8B-GGUF/resolve/1c0b5292de5ccd62235595d1557c0d70d46c3d9d/Qwen3.5-0.8B-Q8_0.gguf
+      MODEL_SHA: 49738991d8d1441056f9048043a518bf61ff8c83bb51eed9b621358f7797da30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # this version and the one before
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+      - run: uv sync --locked
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: labs/swarm-line/models
+          key: ${{ env.LLAMA_SHA }}-${{ env.MODEL_SHA }}
+      - name: Fetch the model and its server, and check their fingerprints
+        run: |
+          mkdir -p models && cd models
+          test -f llama.tar.gz || curl -sfL --retry 3 -o llama.tar.gz \
+            "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA/llama-$LLAMA-bin-ubuntu-x64.tar.gz"
+          test -f model.gguf || curl -sfL --retry 3 -o model.gguf "$MODEL_URL"
+          echo "$LLAMA_SHA  llama.tar.gz" | sha256sum -c
+          echo "$MODEL_SHA  model.gguf" | sha256sum -c
+          mkdir -p /tmp/llama && tar xzf llama.tar.gz -C /tmp/llama
+      - name: Start model, backup and gateway
+        run: |
+          server=$(find /tmp/llama -name llama-server -type f | head -1)
+          "$server" -m models/model.gguf --port 8080 -c 2048 -np 1 --reasoning-budget 0 > /tmp/model.log 2>&1 &
+          uv run uvicorn swarm.rules:app --port 8081 --log-level warning &
+          uv run uvicorn swarm.gateway:from_file --factory --port 8000 --log-level warning &
+          for i in $(seq 60); do curl -sf localhost:8080/health && curl -sf localhost:8000/health && exit 0; sleep 1; done
+          tail -20 /tmp/model.log; exit 1
+      - name: The exam. Old and new prompt, question by question
+        run: |
+          old=""
+          if git show HEAD~1:./prompts/report.md > /tmp/old.md 2>/dev/null && ! cmp -s /tmp/old.md prompts/report.md; then
+            old="--old /tmp/old.md"
+          fi
+          uv run python -m swarm.exam $old
+      - name: The slowest question
+        if: always()
+        run: |
+          { echo '```'; uv run python -m swarm.waterfall slowest; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
