@@ -1,0 +1,330 @@
+{
+  "lesson": "22-operating-self-hosted",
+  "researched": "2026-12-28",
+  "questions": [
+    {
+      "id": "not-a-normal-web-service",
+      "tier": "must",
+      "question": "You have run websites for ten years. Now you are to run a language model on your own cards. What works differently from what you are used to?",
+      "tests": "Requests unequal (tokens); stateful cache; GPU% meaningless; minutes to start; memory not compute is limit; streaming long connections; graceful drain; admission; quality regressions on update; failure silent; cost per hour.",
+      "answer": "**Four habits have to go: that all requests cost about the same, that all servers are the same, that a new server is there in seconds, and that \"busy\" means \"full\". Nearly everything that goes wrong in the first few months comes from one of these four.**\n\n*Example: a swimming federation. Trainers let the model turn their notes into training plans.*\n\n| Website | Language model | So I … |\n|---|---|---|\n| Requests are similar | One is a thousand times larger than another | Count tokens, not requests |\n| All servers are the same | Each one remembers other talks | Send talks back to the same one |\n| New server in seconds | In minutes | Order ahead, keep a spare |\n| Processor 90% = full | Card \"100%\" can mean one user or fifty | Look at the queue and the memory |\n\n**What is really scarce?** Usually the *memory* of the card, and not its computing power. Each running conversation takes up space. If it is full, conversations are thrown out and have to be read again. The server is then very busy with work that it had already done.\n\n**Three more surprises:**\n1. **An answer takes 20 seconds, not 20 milliseconds.** If I switch a server off, I tear up conversations. So before each update, it is allowed to finish them.\n2. **An update can change the answers.** The website looks the same after an update. A model may become slightly worse without any error. So test questions belong to every update.\n3. **A broken server can look healthy.** The question \"Are you alive?\" is answered with yes, while nobody gets an answer in time. I therefore ask it a tiny real question every minute.\n\n**What stays the same?** Logs, alarms, an on-call plan, two of everything, small steps. Ten years of experience are not worthless. Most people who only know the model side do not know *that*.\n\n**My first week:** a load test with real notes from the trainers. After that I know the only number from which everything else follows: how many conversations can one card handle at the same time before the first word takes too long?",
+      "followUps": [
+        "Which three numbers do you put on the dashboard first?",
+        "How does a server find out that nobody is reading the answer any more?",
+        "Why is the limit usually the memory?"
+      ],
+      "mistakes": [
+        "Scaling by processor load.",
+        "Counting requests per second only.",
+        "Thinking that a server that answers the health check is healthy."
+      ],
+      "sources": [
+        "https://www.systemdesign.academy/llm-inference-interview-questions",
+        "https://www.aiengineeringinsider.com/qna-interview-practice/inference-engineer",
+        "https://github.com/atryx/ai-engineer-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/llmops/operating-self-hosted"
+      ],
+      "reported": []
+    },
+    {
+      "id": "ten-minutes-to-the-first-word",
+      "tier": "must",
+      "question": "Your model server is started when somebody asks. The first answer takes ten minutes. Where does the time go, and how do you make it shorter?",
+      "tests": "Stages: node provision, image pull, weights download, load to GPU, engine init (compile/graph), warm; measure each; fix order: bake image/pre-pull, local NVMe/parallel load, snapshot, sleep, skip compile tradeoff; keep one warm; fallback; user messaging.",
+      "answer": "**I do not guess, I let each section write down a time. The usual suspect is the model, because it is so large. But often most of the time goes on getting a machine and unpacking the program.**\n\n*Example: a nursery for plants. The assistant identifies diseases from descriptions. At night, everything is off.*\n\n**A measurement, section by section:**\n\n| Section | Time | What makes it shorter |\n|---|---|---|\n| Find a machine with a card | 2:10 | Keep one reserved, or have a second type of card as an alternative |\n| Load and unpack the program image (10 GB) | 4:50 | Put it on the machine *beforehand* |\n| Fetch the model (15 GB) | 0:40 | Keep it on a disk that survives switching off |\n| Model onto the card | 0:35 | Fast disk, load in several parts at once |\n| Prepare the program | 1:20 | Save a snapshot of the finished state |\n| First answer | 0:05 | |\n| **Together** | **9:40** | |\n\nHere, whoever compresses the model gains 20 seconds. Whoever puts the image on the machine beforehand gains almost five minutes.\n\n**So, in this order:**\n1. **What does not have to be fetched?** Image and model lie ready on the machine: about 4 minutes left.\n2. **What does not have to be calculated again?** A snapshot of the loaded program. One developer brought a server from 460 to about 70 seconds this way.\n3. **Does it have to be off at all?** If the model only sleeps in the normal memory, it is back in seconds. But then I go on paying for the machine.\n\n**One switch that is often recommended:** leave out the preparation (in vLLM, for example, the recording of fast paths). The start becomes shorter, and *every* answer afterwards slower. For a server that runs for a whole day, that is a bad deal. For one that lives for ten minutes, perhaps a good one.\n\n**And the person who is waiting?** A technical solution alone is not enough. Either somebody else answers in the meantime, if the data allow it. Or it says honestly: \"I am waking up, that takes about a minute\", with a progress bar. Or, which is often the best: switch on at 7:30, because the nursery opens at 8.\n\n**The measurement stays switched on.** After each update of the image, I look at it again. Images grow all by themselves.",
+      "followUps": [
+        "The provider has no free card. What happens then?",
+        "Why does unpacking take longer than downloading?",
+        "How do you prevent 20 servers from fetching the model at the same time?"
+      ],
+      "mistakes": [
+        "Making the model smaller first, without measuring.",
+        "Adding up the times from an article instead of your own.",
+        "Ignoring the time until a machine is found."
+      ],
+      "sources": [
+        "https://logeshumapathi.com/blog/2026/05/17/vllm-serverless.html",
+        "https://vllm.ai/blog/2026-12-07-sleep-whole-gpu",
+        "https://www.interviewcoder.co/blog/llm-engineer-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/llmops/operating-self-hosted"
+      ],
+      "reported": []
+    },
+    {
+      "id": "zero-at-night",
+      "tier": "must",
+      "question": "\"At night, nobody needs our model. Let's switch it off completely.\" When is this right, and when not?",
+      "tests": "Compare idle cost vs wait cost; tolerance; frequency of stray requests; levels off/snapshot/sleep; reserved cards = no saving; keep-warm schedule; fallback & data constraints; batch at night; flapping; thresholds.",
+      "answer": "**It is right if three things are true: the card really costs nothing then, hardly anybody asks, and the few people can wait or get an answer from somewhere else. If one of them is missing, \"off\" only looks like saving.**\n\n*Example: a town library. The assistant recommends books. It is open from 9 to 19.*\n\n**First question: does it save anything at all?**\n- Rented by the hour and really given back: yes. 14 hours × 2.50 euros = 35 euros a night.\n- Rented for a year: *no*, not a cent. Then the card should work at night. For example, writing short descriptions for new books.\n- Model \"asleep\", machine still running: only if another program uses the card.\n\n**Second question: who comes at night?** I look into the records.\n\n| Requests per night | What I do |\n|---|---|\n| 0 | Off |\n| 2 or 3 | Off, with an honest message: \"I'll be there in a minute\" |\n| One every few minutes | Leave it on. It would be woken up all the time |\n\nThe third row is the trap. If somebody comes every 9 minutes, and the card switches off after 10 quiet minutes, it runs all night. If they come every 11 minutes, it goes on and off all the time: *each* person waits, and I still pay for most of the time.\n\n**Third question: what does waiting cost?** For book recommendations: nothing, people come back tomorrow. For an emergency line: everything. That one is never at zero.\n\n**The waking up:** a second provider could answer for the first minute. That is elegant, if the data are allowed to go there. Library questions sound harmless. But what somebody reads is private. So I ask first.\n\n**My proposal here:** off at 19:15, on at 8:45, according to the clock. That is boring, saves about 95% of what is possible, and has no surprises. The automatic system with sensors, waking up and snapshots I would only build if there were *many* models, each of which is only needed now and then. Then it is worth the effort.\n\n**What I would write down:** before and after, euros per week, and how many people had to wait for longer than 10 seconds. If the second number is higher than expected, one night of electricity is cheaper than an annoyed reader.",
+      "followUps": [
+        "There are 30 small models, each is needed twice a day. What do you do?",
+        "How long should the quiet time before switching off be?",
+        "What do you do on the first day after the clocks change?"
+      ],
+      "mistakes": [
+        "Assuming that switching off always saves money.",
+        "Setting the quiet time without looking at the pauses in the records.",
+        "Using an outside provider as a substitute without checking the data."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.32634",
+        "https://vllm.ai/blog/2026-12-07-sleep-whole-gpu",
+        "https://www.systemdesign.academy/llm-inference-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/llmops/operating-self-hosted"
+      ],
+      "reported": []
+    },
+    {
+      "id": "tuesday-morning-update",
+      "tier": "must",
+      "question": "How do you update a cluster of model servers to a new version without anybody noticing and without a conversation breaking off?",
+      "tests": "Drain: stop new sessions, finish running, timeout; one at a time with n+1; tests: quality parity + load; warm cache; canary share; metrics compare; rollback image kept; sticky sessions re-route; version skew; order config; schedule daytime.",
+      "answer": "**One after the other, with one spare. Each server first gets no new conversations, is allowed to finish the running ones, is updated, tested, warmed up, and comes back with a small share. If anything looks strange, I stop, and the others go on running the old version.**\n\n*Example: a service for the deaf community that turns speeches into simple written language, live, during events.*\n\n**The procedure for one of six servers:**\n\n| Step | What I check |\n|---|---|\n| 1. No new conversations | The router no longer lists it |\n| 2. Let it run empty, at most 20 minutes | Number of running answers = 0 |\n| 3. New version, the old one stays on the disk | Starts, right model, right settings |\n| 4. 50 fixed questions | Same answers as before, apart from tiny differences |\n| 5. Short load test | First word and speed as before |\n| 6. Warm up | It has read the common instructions once |\n| 7. 5% of the new conversations, one hour | Compared with the *other five*, at the same time |\n| 8. Full share, on to the next one | |\n\n**Why the comparison in step 7 with the others and not with yesterday?** Because yesterday was a different day. The other five have the same events and the same speakers, only the old version.\n\n**What if somebody talks for longer than 20 minutes?** Then their conversation moves. The next server has to read everything once more, so there is a pause of a few seconds. For live events, that is not acceptable. So I look at the calendar and choose a server without a running event.\n\n**The way back:** as long as only one server is new, it is simple: take it out. The old version is still on the disk. I only delete it when all six have been running for a week.\n\n**Three things that go wrong again and again:**\n- **Changing two things at the same time.** New program *and* new model. If it gets worse, nobody knows why.\n- **Forgetting the spare.** With six servers of which six are needed, an update is an outage. That is why there are seven.\n- **At night.** It sounds considerate. But at night there is hardly any traffic, so mistakes are not noticed, and nobody is awake. Tuesday at 10 is better.\n\n**What does \"without anybody noticing\" mean?** I measure it: conversations broken off = 0, and the slowest 5% of first words not slower than on the previous Tuesday.",
+      "followUps": [
+        "Two versions are running at the same time. What can go wrong?",
+        "The 50 answers are the same, but it is 10% slower. What do you do?",
+        "How do you speed this up if a security hole has to be closed today?"
+      ],
+      "mistakes": [
+        "Switching off servers while answers are running.",
+        "Updating all of them in the same night.",
+        "Not testing the answers, as only the program has changed."
+      ],
+      "sources": [
+        "https://docs.vllm.ai/projects/production-stack/en/latest/index.html",
+        "https://learnandbuildai.com/interview/llmops",
+        "https://www.aiengineeringinsider.com/qna-interview-practice/inference-engineer",
+        "https://aiconceptory.vercel.app/learn/production/llmops/operating-self-hosted"
+      ],
+      "reported": []
+    },
+    {
+      "id": "find-room-for-a-job",
+      "tier": "often",
+      "question": "Write a small administrator for graphics cards: machines with a number of cards, jobs that need some of them. Assign, release, and deal with a machine failing.",
+      "tests": "Best fit; indexes; invariants; pending queue; idempotent names; remove node reschedules; complexity; fragmentation; concurrency; priority/gang.",
+      "answer": "**The decision is: which machine, if several have room? I take the one on which the least is left over afterwards. In this way, the large gaps stay free for the large jobs. The rest is careful bookkeeping.**\n\n*Example: a film museum has old films described. Small jobs need one card, large ones four.*\n\n```python\nclass Cards:\n    def __init__(self): self.free, self.size, self.where, self.need, self.waiting = {}, {}, {}, {}, []\n    def add_machine(self, m, cards):\n        if m in self.size: raise ValueError(\"exists\")\n        self.size[m] = self.free[m] = cards; self._try_waiting()\n    def submit(self, job, cards):\n        if job in self.need: return self.where.get(job)                 # sent twice: same answer\n        self.need[job] = cards; self.waiting.append(job); self._try_waiting(); return self.where.get(job)\n    def finish(self, job):\n        m = self.where.pop(job, None); cards = self.need.pop(job, 0)\n        if m: self.free[m] += cards\n        elif job in self.waiting: self.waiting.remove(job)\n        self._try_waiting()\n    def lose_machine(self, m):\n        lost = [j for j, x in self.where.items() if x == m]; del self.free[m], self.size[m]\n        for j in lost: del self.where[j]\n        self.waiting = lost + self.waiting; self._try_waiting()          # they had waited already: to the front\n    def _try_waiting(self):\n        for job in list(self.waiting):\n            fits = [(f - self.need[job], m) for m, f in self.free.items() if f >= self.need[job]]\n            if fits:\n                m = min(fits)[1]; self.free[m] -= self.need[job]; self.where[job] = m; self.waiting.remove(job)\n\nc = Cards(); c.add_machine(\"A\", 8); c.add_machine(\"B\", 4)\nprint(c.submit(\"small-1\", 1), c.submit(\"large-1\", 4), c.submit(\"large-2\", 4))\nprint(\"free:\", c.free); c.lose_machine(\"B\"); print(\"after B failed:\", c.where, \"waiting:\", c.waiting)\nc.finish(\"large-1\"); print(\"room again:\", c.where)\n# B A A\n# free: {'A': 0, 'B': 3}\n# after B failed: {'large-1': 'A', 'large-2': 'A'} waiting: ['small-1']\n# room again: {'large-2': 'A', 'small-1': 'A'}\n```\n\n`small-1` went to B, although A had more room. Therefore, both large ones fit on A.\n\n**What I check with tests:** free + assigned = size, for *each* machine, after *each* step. That is the one rule that must never break. I would let a thousand random steps run and check it each time.\n\n**How fast?** Here, I look through all machines. For 100, that is no problem. For 10,000, I would keep a list per number of free cards: \"Who has exactly 3 free?\" Then the search takes 8 steps instead of 10,000.\n\n**Three open questions that I would ask:**\n1. **May a small job overtake a waiting large one?** Here, yes. The cards are used well, but the large one may starve. The remedy: whoever has been waiting for an hour gets the next machine reserved.\n2. **Are all cards the same?** In reality, a job with four cards wants them in *one* machine, with a fast connection.\n3. **Several callers at the same time?** Then \"look for room\" and \"book\" have to be one step, with a lock or in a database.",
+      "followUps": [
+        "How do you prevent a large job from starving?",
+        "A machine comes back after 30 seconds. What happens to its jobs?",
+        "How would you move jobs to make room for a large one?"
+      ],
+      "mistakes": [
+        "Always taking the emptiest machine.",
+        "Losing jobs when a machine fails.",
+        "Assigning a job twice if it is submitted twice."
+      ],
+      "sources": [
+        "https://www.systemdesign.academy/llm-inference-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/llmops/operating-self-hosted"
+      ],
+      "reported": [
+        {
+          "company": "Together AI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-gpu-aware-pod-scheduler"
+        }
+      ]
+    },
+    {
+      "id": "nearest-one-with-room",
+      "tier": "often",
+      "question": "Each request is to go to the nearest data centre that is healthy and has room. Write this. What do you have to add if there is a language model behind it?",
+      "tests": "Filter then min by (distance,id); reserve atomically; release; update capacity/health; stale data; geo distance; no candidate; extension: capacity in tokens, KV locality > distance since ms vs s; data residency; spill; hysteresis.",
+      "answer": "**First sort out, then choose: only healthy ones with room, and of these the nearest one. If two are equally far away, the name decides, so that the result is always the same. For language models, distance is suddenly unimportant, and something else becomes important: where has this conversation been read already?**\n\n```python\nclass Router:\n    def __init__(self, distance): self.distance, self.c = distance, {}\n    def update(self, name, place=None, healthy=None, room=None):\n        d = self.c.setdefault(name, {\"place\": place, \"healthy\": True, \"room\": 0})\n        for key, value in ((\"place\", place), (\"healthy\", healthy), (\"room\", room)):\n            if value is not None: d[key] = value\n    def route(self, place):\n        ok = [(self.distance(place, d[\"place\"]), n) for n, d in self.c.items() if d[\"healthy\"] and d[\"room\"] > 0]\n        if not ok: return None\n        name = min(ok)[1]; self.c[name][\"room\"] -= 1; return name       # choosing and booking belong together\n    def done(self, name): self.c[name][\"room\"] += 1\n\nr = Router(lambda a, b: abs(a[0] - b[0]) + abs(a[1] - b[1]))\nr.update(\"Oslo\", (0, 9), room=1); r.update(\"Bern\", (0, 0), room=2); r.update(\"Graz\", (4, 0), room=5)\nprint([r.route((2, 0)) for _ in range(3)])                               # Bern and Graz are equally far away\nr.update(\"Graz\", healthy=False); print(r.route((2, 0)), r.route((2, 0)))\nr.done(\"Bern\"); print(r.route((2, 0)))\n# ['Bern', 'Bern', 'Graz']\n# Oslo None\n# Bern\n```\n\nI would ask: which distance? For real places on the globe, the shortest way over the surface. In practice, one measures the *time* instead of the kilometres.\n\n**And with a language model?**\n\n*Example: a tour operator with an assistant in twelve languages.*\n\n1. **The way hardly matters.** From Bern to Oslo and back takes about 40 milliseconds. Writing the answer takes several seconds. But if the conversation has to be read again elsewhere, that can cost one or two seconds. So first ask: \"Who knows this conversation?\", and only then: \"Who is near?\"\n2. **\"Room\" is not a number of requests.** One long document takes up as much as fifty short questions. So I book tokens, first an estimate, and correct it later.\n3. **The nearest one may be forbidden.** If the contract says \"only in the EU\", this belongs in the *first* filter, together with \"healthy\". Under no circumstances may it be a minus point that can be offset.\n4. **The information is old.** What a data centre reports was true a second ago. If ten routers all see \"Graz is empty\", all of them send there. This is why they choose at random from the best two instead of always taking the best one.\n5. **Do not jump back immediately.** If Bern is healthy again after a failure, I send 5% there first. Otherwise, everybody's conversations have to be read again at the same moment.\n\n**If nobody has room?** `None` is an answer that somebody has to deal with: \"Please try again shortly\", and not an endless loop.",
+      "followUps": [
+        "How do you test this without data centres?",
+        "A caller never reports 'done'. What happens?",
+        "How do you notice that a data centre is healthy but slow?"
+      ],
+      "mistakes": [
+        "Choosing the nearest first and then checking whether it is healthy.",
+        "Choosing and booking in two steps.",
+        "Offsetting a legal limit against distance."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2603.15202",
+        "https://arxiv.org/abs/2608.19677",
+        "https://aiconceptory.vercel.app/learn/production/llmops/operating-self-hosted"
+      ],
+      "reported": [
+        {
+          "company": "Stripe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/route-requests-to-the-nearest-healthy-data-center-with-capacity"
+        }
+      ]
+    },
+    {
+      "id": "up-and-down-and-up",
+      "tier": "often",
+      "question": "Your model servers run on Kubernetes. Since this morning, everything is slow, requests time out, and the number of copies goes up and down all the time. How do you proceed?",
+      "tests": "Mitigate: freeze replicas (min=max), shed load, stop retries; look: queue, KV usage, pending pods, restarts, OOM, probe failures; thrash cause: metric w/ cold start, scale-in kills cache, liveness kills slow server; loops; fix stabilisation, readiness vs liveness, drain.",
+      "answer": "**First, I stop the seesaw: I set the number of copies to a fixed, high value. Each time one is switched off, its memory is lost, and each time one is started, it is of no help for minutes. The automatic system is currently part of the problem. Then I look for the first push.**\n\n*Example: a trade fair. Exhibitors have their texts translated by the assistant, and today is the opening.*\n\n**Minutes 0 to 10: calm things down**\n1. Smallest number = largest number = 12. The seesaw stands still.\n2. Reject new conversations if more than 20 are waiting. Better a clear \"in a moment\" than 60 seconds of nothing.\n3. Do the callers try again after a timeout, without a pause? Then every request is there three times. Switch it off or slow it down.\n\n**Minutes 10 to 40: look**\n\n| Question | Where | What it would mean |\n|---|---|---|\n| Are copies stuck at \"pending\"? | `kubectl get pods` | No free cards. More copies cannot help |\n| Are they restarted again and again? | `kubectl describe pod` | Memory full, or the health check is killing them |\n| Is the queue the same everywhere? | Metrics per copy | If not: distribution is bad |\n| How full is the memory for conversations? | Metric of the model server | Over 90%: they are throwing each other out |\n| What was there *before* 8:12? | Releases, traffic | The first push |\n\n**What it was here:** the question \"Are you alive?\" had to be answered within one second. Under load, it took two. So Kubernetes considered healthy, hard-working servers dead and restarted them. The others got their work, became slower as well, and were restarted next. A chain reaction.\n\n**The difference that one should know:** there are two such questions. \"Do you want new work?\" may fail, then the server gets nothing new for a while. \"Do you have to be killed?\" may only fail if it is really dead, for example after three minutes without any sign of life.\n\n**What stays:**\n- Up quickly, down slowly: only after ten quiet minutes, and only one at a time.\n- The automatic system looks at the *queue* and not at the load of the processor.\n- When switching off: finish the conversations first.\n- A load test with \"one copy fails under full load\". This would have shown the chain reaction in advance.\n\nAnd in the report, I write what the first push was *and* why a push became an avalanche. The second part is the more important one. There will always be a push.",
+      "followUps": [
+        "Why can a retry make the problem worse?",
+        "You only have 8 cards and need 12. What now?",
+        "When do you hand the control back to the automatic system?"
+      ],
+      "mistakes": [
+        "Adding more copies without looking at whether there are cards.",
+        "Restarting everything at the same time.",
+        "Only repairing the first push."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2609.20874",
+        "https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/",
+        "https://kubernetes.io/docs/tasks/debug/debug-application/debug-pods/",
+        "https://aiconceptory.vercel.app/learn/production/llmops/operating-self-hosted"
+      ],
+      "reported": [
+        {
+          "company": "Perplexity",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/diagnose-overloaded-kubernetes-cluster"
+        }
+      ]
+    },
+    {
+      "id": "how-much-can-one-card-do",
+      "tier": "often",
+      "question": "How do you find out how many conversations one of your cards can handle? A colleague has written: \"The benchmark says 9,000 tokens per second.\"",
+      "tests": "Benchmark conditions; own traffic replay with real lengths/think time/prefix share; SLO-defined capacity; ramp steps; open loop vs closed loop; warm-up; recovery test; repeat after update; headroom; report as sessions & questions/min; cache pollution by repeated prompts.",
+      "answer": "**9,000 tokens per second is the speed at which the card is happy, not the people. I look for the point at which my promise breaks: \"first word within 2 seconds for 95 of 100\". And I look for it with our own conversations, not with made-up ones.**\n\n*Example: a bank for seeds. Researchers ask about growing conditions, often with long tables.*\n\n**What is behind the 9,000?** Usually: 128 at the same time, all with short inputs, all finished at the same moment, and nobody asks how long the first word took. For us, that would be a different planet.\n\n**My test:**\n1. **Material:** 2,000 real conversations from last week, without names. With the real *lengths* and the real *pauses* between the questions. The pauses matter: during them, the conversation sits in the memory.\n2. **In steps:** 10 conversations at the same time, 20, 30, … Each step for ten minutes. The first two do not count.\n3. **At a fixed pace.** The next question comes when it would come in reality, even if the server is behind. Many test programs wait politely for the answer first. Then the test becomes slower together with the server, and one never sees the collapse.\n4. **What I write down:** first word (the slowest 5%), speed, how full the memory is, share from the memory of what has been read.\n\n**A result:**\n\n| Conversations | First word, slowest 5% | Memory |\n|---|---|---|\n| 20 | 0.6 s | 41% |\n| 40 | 0.9 s | 78% |\n| **50** | **1.7 s** | 93% |\n| 60 | 14 s | 100% |\n\nBetween 50 and 60 there is a cliff and not a slope. So I plan with **35**, that is 70% of 50.\n\n5. **Back down to 30.** Does it become quick again? This part of the test is missing almost everywhere. Some servers do not recover from the cliff on their own.\n\n**Mistakes that make the result too good:** the same ten questions again and again. Then nearly everything comes from the memory. Or a test without pauses. Or a test on the evening when nobody else is using the machine.\n\n**And afterwards?** The number has a date and a version. After every update, a new model or a longer instruction, it is measured again. This takes an hour and runs by itself.\n\nTo the colleague I would say: \"The benchmark is good for *comparing* two cards. For planning, we need our own 35.\"",
+      "followUps": [
+        "You have no traffic yet. What do you use for the test?",
+        "At 50, the slowest 5% are good, but the slowest 1% are terrible. What do you do?",
+        "How do you get from 35 conversations to a number of cards?"
+      ],
+      "mistakes": [
+        "Planning with the number from the manufacturer.",
+        "Always sending the same questions.",
+        "Not testing whether the server recovers."
+      ],
+      "sources": [
+        "https://www.systemdesign.academy/llm-inference-interview-questions",
+        "https://inherent.sh/blog/inference-engineering-interview-questions/",
+        "https://arxiv.org/abs/2612.11196",
+        "https://aiconceptory.vercel.app/learn/production/llmops/operating-self-hosted"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-quiet-customers-wait",
+      "tier": "often",
+      "question": "One base model, 200 adapters. The large customers are happy. The small ones complain that the first answer always takes some seconds longer. What is happening, and what do you do?",
+      "tests": "Adapter residency tiers; LRU evicts cold; load from object storage/disk to CPU to GPU; prefix cache keyed per adapter; max rank prealloc; route by adapter; pre-warm on login; CPU tier for all; group adapters; batch slots; measure by adapter tier.",
+      "answer": "**The adapters of the small customers are not there when the question comes. They have been pushed aside by the large ones and first have to be fetched. The system works exactly as built, it is just unfair to those who come rarely.**\n\n*Example: software for riding schools. Each school has an adapter for its own way of writing to parents.*\n\n**First, I make it visible.** For each request, I record *where* the adapter was:\n\n| The adapter was … | Share of requests | Extra time until the first word |\n|---|---|---|\n| On the card | 91% | 0 |\n| In the normal memory of the machine | 5% | 0.1 s |\n| On another disk, over the network | **4%** | **3.8 s** |\n\nOn average over everybody, that is 0.16 seconds. In the average, the problem is invisible! But for a small school, almost *every* first question of the day is in the last row.\n\n**The simplest solution first:** 200 adapters of 60 MB are 12 GB. This fits into the normal memory of *each* machine. So all of them are fetched when the server starts, and never thrown out. With this, the third row is gone, for almost no money.\n\n**If that were not possible** (20,000 adapters):\n- **Fetch it early.** When somebody at the school logs in, the adapter is loaded. By the time they have written their question, it is there.\n- **Give each adapter a home.** The router sends school 117 always to the same two servers. Otherwise, it has to be loaded on all of them.\n\n**A second cause that looks the same:** the instructions that are the same for all schools have been read only once, haven't they? No. With another adapter, the result of reading is different, so each adapter needs its own copy. For the first question of the day, the 6,000 tokens of instructions have to be read again. This is another half a second. What helps: shorter instructions, as the adapter should know most of it already.\n\n**A third one that costs space:** one school has a particularly large adapter (rank 64, all others 8). The server reserves the size of the largest one for *every* place on the card. I would train this one again with rank 8 and compare. If it needs the size, it gets a server of its own.\n\n**The question behind it:** do 200 schools need 200 adapters? I would let ten small ones try the shared adapter plus three example letters in the request. If nobody notices a difference, 150 adapters could go. That would be the best solution of all.",
+      "followUps": [
+        "How do you test whether loading in advance on login works?",
+        "A new adapter for 50 schools appears at the same time. What happens?",
+        "Which number would you promise the small customers?"
+      ],
+      "mistakes": [
+        "Looking at the average over all customers.",
+        "Buying more cards.",
+        "Expecting that the instructions are shared between adapters."
+      ],
+      "sources": [
+        "https://docs.vllm.ai/en/latest/features/lora/",
+        "https://arxiv.org/abs/2311.03285",
+        "https://arxiv.org/abs/2611.35270",
+        "https://aiconceptory.vercel.app/learn/production/llmops/operating-self-hosted"
+      ],
+      "reported": []
+    },
+    {
+      "id": "between-the-door-and-the-cards",
+      "tier": "senior",
+      "question": "Design the layer between your interface and very different model servers: important customers first, requests bundled, repeated questions from a memory, and nobody may take everything. Go into failures as well.",
+      "tests": "Classes+credits (weighted fair, tokens); queues per tenant; admission; estimator; batching belongs in engine for LLM—layer decides placement; result cache exact, tenant scoped; hot keys single flight; hetero capability table; backpressure; hedging stragglers; retries idempotent budget; metrics; experiments; capacity.",
+      "answer": "**The layer answers four questions, one after the other: may you come in? Whose turn is it? Do we already know the answer? Where do you go? I keep them separate, so that each one can be tested and changed on its own. And I leave the bundling to the model servers, because they do it better.**\n\n*Example: a provider of language services. Broadcasters subtitle live, publishers translate books, students try things out. All on the same 60 cards of three kinds.*\n\n**The way of a request:**\n\n| Station | Decision | Memory |\n|---|---|---|\n| 1. Door | Known? Credit left? System not overfull? | Credit per customer |\n| 2. Known answer? | Exactly the same request, same customer, same model | Answers with an expiry time |\n| 3. Queue | One per customer, in three classes | Waiting requests |\n| 4. Where to? | Server that can do it and is likely to be finished earliest | State of the servers, one second old |\n| 5. Bill | Correct the estimate, record | |\n\n**Whose turn is it?** Three classes: live, normal, some time. Within a class, everybody gets turns according to their share, counted in *tokens*. \"Live\" always goes first, but may take at most 60% of the cards. Otherwise, a broadcaster with a mistake in its program could block everybody. And whoever has waited for longer than ten minutes moves up one class. So nobody starves.\n\n**Credit** works like a tank: it fills up steadily and has an upper limit. A request takes out its estimated size, and gets back what it did not use.\n\n**Why don't I bundle?** With picture recognition, I would: collect 32 pictures, send them off. With language models, the server puts new requests into the running calculation after each word. A layer that collects beforehand only adds waiting time. What I *do* decide is that similar things go to the same place: long books to one group of cards, short live sentences to another. Otherwise, a book blocks the subtitles.\n\n**Where to?** I estimate for each candidate: what is waiting there, plus what would have to be read again. The old cards with little memory do not even appear as candidates for long texts.\n\n**When something breaks:**\n- **A server dies.** Requests that have not started go elsewhere, at most twice. If half an answer has already been sent, I say \"interrupted\" instead of beginning again in a different way in the middle of the sentence.\n- **One is slow but alive.** I compare it with its siblings. Twice as slow for a minute: it gets nothing new.\n- **A question is suddenly asked by thousands.** Only the first one is calculated, the others wait for its result.\n- **Everything is full.** Class \"some time\" is stopped, then students are asked to come back later. \"Live\" notices nothing. We have practised this order, it is not decided in the emergency.\n- **The layer itself fails.** It runs three times. Credits may be a few seconds old. In doubt, it lets people through.\n\n**How many cards?** Peak of \"live\" plus half of \"normal\". The rest of \"normal\" may wait for a few minutes, and \"some time\" fills the night.\n\n**How do I know whether a change helps?** First replay a day from the records, then 5% of the customers for a week. I look at three numbers: first word for \"live\", how evenly the shares were really distributed, and cards per million tokens. If one gets better and another one worse, that is a decision for people, not for the layer.",
+      "followUps": [
+        "A customer divides themselves into ten accounts. What do you do?",
+        "How do you estimate the length of an answer beforehand?",
+        "When is the memory for answers dangerous?"
+      ],
+      "mistakes": [
+        "One queue for everybody.",
+        "Counting requests instead of tokens.",
+        "Bundling again although the model server already does so."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2603.15202",
+        "https://arxiv.org/abs/2608.19677",
+        "https://arxiv.org/abs/2611.24891",
+        "https://aiconceptory.vercel.app/learn/production/llmops/operating-self-hosted"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-an-inference-routing-and-scheduling-layer"
+        },
+        {
+          "company": "Anthropic",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-gpu-inference-api"
+        }
+      ]
+    },
+    {
+      "id": "the-rush-is-over-and-nothing-works",
+      "tier": "senior",
+      "question": "At 9 o'clock, there was a rush for ten minutes. Now it is 10, the traffic is normal, and your model server still hardly answers anybody. No errors, card at 100%. What has happened, and how do you prevent it?",
+      "tests": "Metastable failure: KV cache eviction -> recompute -> longer -> more concurrency; confirm via hit rate, prefill tokens, preemptions; retries as second loop; break: drain/shed below threshold; prevention: cap active sessions, reject at first turn, not mid; simulation; recovery test; why more capacity late.",
+      "answer": "**The server is caught in a circle. In the rush, it had to throw away what it had already read. Now it reads everything again and again, therefore has more running at the same time, therefore throws things away again. The rush has only pushed it in. It cannot get out by itself, so I have to break the circle.**\n\n*Example: an assistant for tax advisers, with long files.*\n\n**How do I recognise it?** By two numbers side by side:\n\n| | 8:30 | 10:00 |\n|---|---|---|\n| Questions per minute | 60 | 60 |\n| Share that had already been read | 92% | **3%** |\n| Tokens that have to be read per minute | 70,000 | **700,000** |\n\nThe same number of questions, ten times as much work. This also explains why the card is at 100% and there are no errors: it is working hard, on things it had already done.\n\n**A small imitation:**\n\n```python\ndef server(rush, limit=None, minutes=60, room=100, power=700):\n    known, work, done = 1.0, 0.0, []\n    for m in range(minutes):\n        new = 160 if 10 <= m < 20 and rush else 60                      # questions per minute\n        if limit: new = min(new, limit)\n        work += new * (1 + 19 * (1 - known))                            # not known: 20 times as much to read\n        finished = min(work, power); work -= finished\n        crowd = work / 20 + new                                         # what is open takes up room\n        known = max(0.0, min(1.0, known + (0.1 if crowd <= room else -0.25)))\n        done.append(round(finished / (1 + 19 * (1 - known))))\n        if m > 0 and work > 40 * power: work = 40 * power               # people give up\n    return [done[m] for m in (5, 15, 25, 40, 59)]\n\nprint(\"no rush:          \", server(False))\nprint(\"rush:             \", server(True))\nprint(\"rush, with a door:\", server(True, limit=90))\n# no rush:           [60, 60, 60, 60, 60]\n# rush:              [60, 35, 35, 35, 35]\n# rush, with a door: [60, 90, 60, 60, 60]\n```\n\nAfter the rush, the traffic is as before. Without a door, it still does not recover.\n\n**What do I do right now, at 10 o'clock?** Reduce the load *below* the normal level until the circle breaks. For five minutes, no new conversations, those that are running may continue. If that is not enough: take one server after the other out, empty it, put it back. More servers would also help, but they need eight minutes, and arrive with an empty memory.\n\n**How do I prevent it?** At the door, and with a rule that seems unfair at first: whoever is *in* a conversation comes in. Whoever wants to *begin* a new one is turned away when it is full. The other way round, I would throw away files that have been read, and that is exactly the fuel for the circle. And no long queue in front of the door. It would only move the rush to 9:15.\n\nIn a study from December 2026, a server without such a door collapsed in 22 of 23 attempts, and with it never.\n\n**A second circle that makes everything worse:** programs that ask again after 30 seconds without an answer. Then the server calculates for people who left long ago. So: pauses between attempts, and stop the calculation if the other side hangs up.\n\n**And in the load test** there is one more line from now on: \"After the rush, back to normal. Is everything as before after five minutes?\"",
+      "followUps": [
+        "Why does adding a second memory for what has been read not solve it completely?",
+        "How do you choose the limit at the door?",
+        "How do you tell this apart from a memory leak?"
+      ],
+      "mistakes": [
+        "Looking for the cause in the traffic at 10 o'clock.",
+        "Building a longer queue.",
+        "Rejecting any request when it is full, also in the middle of a conversation."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2612.11196",
+        "https://arxiv.org/abs/2612.38927",
+        "https://aiconceptory.vercel.app/learn/production/llmops/operating-self-hosted"
+      ],
+      "reported": [
+        {
+          "company": "Headway",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/handle-traffic-spikes-and-estimate-server-capacity"
+        }
+      ]
+    },
+    {
+      "id": "old-cards-new-cards",
+      "tier": "senior",
+      "question": "You have new, fast cards and a hall full of old ones. Every night, millions of texts are to be processed, each customer with their own deadline. Design a platform that uses both sensibly.",
+      "tests": "Offline: throughput+deadline; split prefill/decode by hardware, measured profiles not datasheets; transfer cost vs benefit; job->chunks, EDF with fair share; placement by profiles; retry idempotent, checkpoints; straggler; preempt; cost per token incl power; capacity check at admission; canary quality across hardware.",
+      "answer": "**I do not decide beforehand which card is \"good\", I measure it: how much does this card manage with this model and this length of text? With this table, a scheduler distributes small packages so that every customer is finished on time. The old cards get the work in which they are the least worse.**\n\n*Example: a news archive. Every night, 200 newspapers have their articles summarised and tagged.*\n\n**Why are old cards not simply \"slower\"?** Work with a language model has two halves. *Reading* needs computing power, there the new ones are perhaps six times faster. *Writing* mostly needs fast memory, and there the lead is often only a factor of two. So the old ones are best at writing, and at small models.\n\n**The table (measured, not from the data sheet):**\n\n| Thousand tokens per second | New card | Old card | Factor |\n|---|---|---|---|\n| Reading | 30 | 5 | 6 |\n| Writing | 2.0 | 1.0 | 2 |\n\n**Then shouldn't the new ones read and the old ones write?** Perhaps. In between, the memory of what has been read has to move from one card to the other. For a long article, that is several gigabytes. With a fast connection, it takes less time than is gained. With an ordinary network, it does not. So I would first try the simple solution: whole texts, *long inputs with a short answer* to the new ones, *short inputs with a long answer* to the old ones. No moving, and perhaps 80% of the gain.\n\n**The course of events:**\n1. **Accepting.** A customer brings 80,000 articles, \"until 6 o'clock\". Before I say yes, I calculate: is there enough capacity for this? If not, I say so *now*, and not at 5:50.\n2. **Cutting up.** Into packages of about five minutes. If a card fails, only five minutes are lost.\n3. **Order.** Whoever has the least time to spare goes first: time until the deadline minus work left. In addition, a share for everybody, so that a giant with 5 million articles does not displace the small ones.\n4. **Placing.** Each package to the card that will be finished with it earliest.\n5. **Collecting.** Each article has a name of its own. If it is calculated twice, the second result is thrown away.\n\n**What goes wrong at night?**\n- **Old cards fail more often.** Each one has an account. After three failures in one night, it gets no more work, and somebody looks at it in the morning.\n- **The last package.** 99% are finished, and one is stuck on a slow card. Shortly before the end, I give the remaining packages to a second card as well. Whoever is first wins.\n- **Different cards, different answers.** Old cards sometimes calculate with other number formats. So I send 200 test articles through both kinds each week and compare the quality. If the old ones are worse, this is not a saving.\n\n**Are the old ones worth it at all?** They have been paid for, but they need electricity and people. I calculate *euros per million tokens* including electricity. If an old one uses as much electricity as a new one but only manages a third, it is switched off, even if that hurts. In winter it may heat the building, that is not meant as a joke.\n\n**What I would build first:** steps 1, 2, 3 and 5, with whole texts on both kinds. Splitting reading and writing only comes if the measurements show that we are short of cards. It is the most interesting part, and the one that breaks most often.",
+      "followUps": [
+        "A customer moves their deadline forward by two hours at 3 o'clock. What happens?",
+        "How do you keep the measured table up to date?",
+        "From when on is splitting reading and writing worth it?"
+      ],
+      "mistakes": [
+        "Distributing by the data sheet.",
+        "Promising a deadline without calculating.",
+        "Cutting the work into packages that take hours."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+        "https://www.systemdesign.academy/llm-inference-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/llmops/operating-self-hosted"
+      ],
+      "reported": [
+        {
+          "company": "Gimlet Labs",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-offline-inference-platform-with-hardware-aware-routing"
+        }
+      ]
+    }
+  ]
+}

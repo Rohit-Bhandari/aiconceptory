@@ -141,6 +141,7 @@ import { SlowSlide } from '@/components/lesson/SlowSlide';
 import { WhichClock } from '@/components/lesson/WhichClock';
 import { LeverStack } from '@/components/lesson/LeverStack';
 import { NewBase } from '@/components/lesson/NewBase';
+import { MorningRush } from '@/components/lesson/MorningRush';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -315,6 +316,7 @@ export function getMDXComponents(components?: MDXComponents) {
     WhichClock,
     LeverStack,
     NewBase,
+    MorningRush,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,

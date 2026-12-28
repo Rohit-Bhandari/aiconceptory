@@ -3,10 +3,255 @@ title: "Operating self-hosted models"
 description: "Run self-hosted models in production."
 id: "22-operating-self-hosted"
 number: "22.9"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 13
+minutes: 25
 difficulty: advanced
 topics: ["vLLM and SGLang clusters","Autoscaling and scale-to-zero","Many LoRA adapters on one GPU","Capacity and cost"]
 ---
+
+In December 2026, researchers in Harbin did something that every operator of a language model is afraid of. They gave a server too much work, for 15 minutes. It ran vLLM, a widely used program for this, with its normal settings. Then they turned the load down again, to a level that this server had always managed without any trouble.
+
+The server did not recover.
+
+The rush was over, and still it hardly answered anybody in time. Not after ten minutes, and not after half an hour. The team repeated the experiment, with one card and with four. The server collapsed in **22 of 23 attempts**. No error message, no crash. All the lights were green.
+
+If you get your answers from a provider, this is their problem. If you run the model yourself, it is yours. By the end of this lesson you will be able to:
+
+- distribute requests over several servers in such a way that work is not done twice,
+- explain why a server stays broken after a rush, and prevent it,
+- switch cards on *before* they are needed, and know when "off" is a good idea,
+- serve many adapters with one card,
+- work out what your own model really costs per answer.
+
+*Whether you should run a model yourself at all was the question in [lesson 22.2](/learn/production/llmops/api-vs-self-hosted). How the programs work inside is in [batching](/learn/llms/inference-serving/batching-pagedattention) and [serving stacks](/learn/llms/inference-serving/serving-stacks). Here, the decision has been made. The company in the examples is invented. Versions are as of December 2026.*
+
+## vLLM and SGLang clusters
+
+Paragraf makes an assistant for 300 law offices. It reads files, finds contradictions and drafts letters. The files are secret and may not leave the house, so the model runs on their own rented cards. Imani is responsible for it.
+
+At first, there was one server. Now there are five. In front of them stands a small program that hands each request to one of them, always in turn. It has worked like this for websites for thirty years. Here, it goes wrong:
+
+<VideoEmbed id="_9kFPOU6w2Q" title="The most expensive coin flip" credit="Ops and Odds" start={0} end={41} />
+
+You know the reason from [prefix caching](/learn/llms/inference-serving/flashattention-speculative): a server remembers what it has already read. With Paragraf, a conversation about a file is long. Each new question sends the whole file along again. If it lands on *the same* server, only the new sentence has to be read. If it lands on another one, everything starts from the beginning.
+
+With five servers that take turns, the right one is hit one time in five.
+
+Both big programs, **vLLM** and **SGLang**, have such a memory, and for both there is a matching **router** that knows about it. Which of the two you take matters less than people think. In a comparison from November 2026, one was up to 64 times slower to the first word, "out of the box". Then the researchers set *one* setting to the same value in both, and up to three quarters of the difference in capacity were gone. So compare settings, not names.
+
+### Where to?
+
+Always sending a conversation to its own server is also wrong. If ten large offices happen to live on server A, it suffocates while B is bored. So two things have to be weighed up: **how much would have to be read again there? And how much is going on there?**
+
+One can build complicated formulas with many adjustable numbers for this. Or simply multiply:
+
+```python
+def where(servers, prompt):
+    """servers: name -> (tokens of this prompt it already knows, requests running)"""
+    score = {name: (prompt - known) * (running + 1) for name, (known, running) in servers.items()}
+    return min(score, key=score.get), score
+
+print(where({"A": (11_600, 30), "B": (0, 3), "C": (0, 8)}, prompt=12_000))
+# ('A', {'A': 12400, 'B': 48000, 'C': 108000})
+print(where({"A": (11_600, 200), "B": (0, 3), "C": (0, 8)}, prompt=12_000))
+# ('B', {'A': 80400, 'B': 48000, 'C': 108000})
+```
+
+In the first case, A wins although it is the busiest one, as it already knows nearly everything. In the second case, it is so full that reading everything again elsewhere is quicker. There is nothing to adjust. This idea comes from a study by Alibaba and a university in Shanghai, and is used there in daily operation.
+
+**Does it always help?** No. If your requests have nothing in common, there is nothing to remember. In another study, a clever distribution brought 2.3 times as many requests for one workload, and for another one nothing at all. So let it listen in on real requests first, and only then switch it on.
+
+### The rush that does not end
+
+Back to Harbin. Why does the server not recover?
+
+The memory for what has been read and the space for running answers are *the same* memory. In the rush, this happens:
+
+1. Many run at the same time. They need space, so remembered files are thrown out.
+2. The next question about such a file comes. It has to be read again, all 12,000 tokens.
+3. This takes longer. So even more are running at the same time.
+4. Back to 1.
+
+After 15 minutes, the server only reads and reads again. Even normal traffic is now too much, because *each question costs many times as much as before*. The rush was only the push. The circle keeps itself going.
+
+What helps? More cards, but they come too late. A queue at the door sounds fair, but it saves the rush for later. The researchers did something that feels wrong at first: **they turned some people away.** But not just anybody:
+
+- **Whoever is in the middle of a conversation is always let in.** Their file has been read. To send them away would throw work away.
+- **Whoever wants to begin a new one** when it is full hears "Please try again shortly" immediately.
+
+With this, the server never collapsed, and after the rush it managed 6.7 times as much as without. 17% were turned away in the rush. The telephone network has done it like this for a hundred years: rather "all lines are busy" than cutting off everybody's calls.
+
+```python
+def door(session, active, most):
+    if session in active: return "come in"                     # in the middle of a conversation: always
+    if len(active) >= most: return "please try again shortly"   # new, and full
+    active.add(session); return "come in"
+
+active = {"file-1", "file-2"}
+print(door("file-1", active, most=2), "|", door("file-9", active, most=2))   # come in | please try again shortly
+```
+
+(In reality, a conversation is also taken off the list again if nobody has asked anything for a while.) And if a server is already caught in the circle? Take it out of distribution, let it run empty, put it back. Restarting works as well. Waiting does not.
+
+## Autoscaling and scale-to-zero
+
+Law offices work during the day. Between 9:00 and 9:10, half the country opens its files. At night, there is a single question now and then. Paragraf pays for five cards, around the clock: 300 euros a day.
+
+You know from [autoscaling](/learn/production/mlops/packaging-serving) that one should look at the *queue*, and not at how busy things are. With language models, this is even more important:
+
+<VideoEmbed id="pKyZCVETXF8" title="The stove is on all day" credit="NaveenOps" start={42} end={104} />
+
+But even with the right number, there is a problem: **a new card needs time.** Machine, program, model: usually between two and ten minutes. Whoever orders help when the queue is there gets it when the queue has been there for a long time.
+
+Try to get Paragraf through the day:
+
+<MorningRush />
+
+What did you find?
+
+- **Reacting comes too late.** With 8 minutes of start-up time, about 1,200 people wait, most of them at 9 o'clock.
+- **Looking ahead costs little and helps a lot.** The rush at 9 o'clock was there yesterday as well. In a test on real cards, this one change ("order for the time *when it is ready*, not for now") brought the share of those who waited too long from 63% to 4%. A simple running average was enough for the prediction. Complicated methods brought hardly anything more.
+- **At night, the last card is the question.** If it is off, 18 people wait for 8 minutes. If it stays on, this costs 16 euros. Per person, that is almost 90 cents.
+
+### Three ways of being "off"
+
+"Off" is not a single thing:
+
+| State | Back in | What does it cost? |
+|---|---|---|
+| **Switched off** | 2 to 10 minutes | Nothing, perhaps a little for storage |
+| **Snapshot:** a photo of the finished, loaded program on disk | about 1 minute | Storage |
+| **Asleep:** the model lies in the normal memory of the machine, the card is empty | seconds | *The machine keeps running* |
+
+Look closely at the last row. vLLM can do this. In one measurement, the model was back in 4 to 7 seconds. But you go on paying for the machine. Sleeping only saves money if **somebody else uses the card in the meantime**: another model that is needed at night, or a training.
+
+And what happens to the person who wakes the card? Here is a nice solution:
+
+<VideoEmbed id="DavQMvijN_s" title="Somebody else answers while it wakes up" credit="Tia | AI Infrastructure" start={82} end={146} />
+
+Would this be something for Paragraf? No! The files must not go to an outside provider, not even for 55 seconds. This is a good example of how a gate from lesson 22.2 has consequences, years later, in a completely different place. So Imani leaves one card on.
+
+**Down slowly.** Each server that you switch off takes its memory with it. All its conversations have to be read again elsewhere. So wait, for example ten quiet minutes, and let it finish its conversations first.
+
+## Many LoRA adapters on one GPU
+
+40 offices have an adapter of their own, in their style and for their area of law. The base model lies on the card only once. That this works at all, and how to release such adapters, you know from the [last lesson](/learn/production/llmops/fine-tuning-pipelines). Now it is about daily life with *many*.
+
+They do not all fit on the card at the same time. So there are three places:
+
+<VideoEmbed id="MBMxp6lZfP0" title="Hot, warm and cold" credit="Production Ready" start={505} end={538} />
+
+In vLLM, these are two numbers: `max_loras` says how many may take part *at the same time*, and `max_cpu_loras` how many wait in the normal memory of the machine. How many do you need? This depends on how unevenly they are used. A few offices ask all the time, many hardly ever:
+
+```python
+import random
+from collections import OrderedDict
+
+def must_load(places, offices=40, questions=20_000, seed=1):
+    r = random.Random(seed); weights = [1 / (i + 1) for i in range(offices)]     # a few ask a lot
+    here, loads = OrderedDict(), 0
+    for o in r.choices(range(offices), weights, k=questions):
+        if o in here: here.move_to_end(o)
+        else:
+            loads += 1; here[o] = True
+            if len(here) > places: here.popitem(last=False)                       # the one unused for longest goes
+    return loads / questions
+
+for places in (4, 8, 16, 32): print(places, "places:", f"{must_load(places):.0%} have to be loaded first")
+# 4 places: 70% have to be loaded first
+# 8 places: 51% have to be loaded first
+# 16 places: 30% have to be loaded first
+# 32 places: 7% have to be loaded first
+```
+
+The more places, the less loading, but each place on the card takes away room for running conversations. What saves you is that an adapter is small. If it is waiting in the normal memory of the machine, it is on the card in a moment. From the disk, it takes noticeably longer. So: **all 40 in the normal memory, and on the card as many as are really needed at the same time.**
+
+Three more things that people only find out in operation:
+
+1. **The largest one decides.** `max_lora_rank` reserves space for the biggest adapter, for *every* place. One office with rank 128, and the other 39 with rank 16 take up eight times too much.
+2. **The memory for what has been read is not shared.** With another adapter, the same file has to be read again, as it was "understood" differently. So the router also has to know which adapter lives where.
+3. **It is not free.** In a large image service at Alibaba, the first adapter made a request 66% slower. For texts, it is usually less. Measure it *with your mixture*. A study looked at 62 publications on this subject: when they claim to be faster "than vLLM", this means at least five different things.
+
+And before you build all this, ask whether 40 adapters are necessary. Often, 5 for groups are enough.
+
+## Capacity and cost
+
+### How much can one card do?
+
+Not what the data sheet says. You find it out like this:
+
+1. Take **real conversations** from last week (with permission), with their real lengths and pauses. Artificial ones that are all the same are remembered wonderfully, and the result is far too good.
+2. Write down the promise: first word after 2 seconds, for 95 of 100.
+3. Increase the number of conversations step by step until the promise breaks.
+4. **Go back again.** This is the step from Harbin: does it recover?
+5. Take 70% of it as your number.
+
+For Paragraf, this is 20 questions per minute for each card. *This* number goes into the planning, and it has to be measured again after each update.
+
+### What does an answer cost?
+
+300 euros a day, 28,600 questions: 1.05 cents per question. With looking ahead and one card at night, it is 124 euros: **0.43 cents**. Nothing about the model has changed.
+
+Cards can be rented in two ways: by the hour for 2.50 euros, or fixed for a year for 1.40, whether you use them or not. How many of which kind?
+
+```python
+needed = [1] * 8 + [2, 6, 5, 4, 2, 2, 4, 4, 3, 2, 1] + [1] * 5            # cards per hour of the day
+
+def per_day(fixed):
+    extra = sum(max(0, n - fixed) for n in needed)
+    return fixed * 24 * 1.40 + extra * 2.50
+
+print({fixed: round(per_day(fixed)) for fixed in range(7)})
+# {0: 120, 1: 94, 2: 102, 3: 121, 4: 142, 5: 170, 6: 202}
+```
+
+One fixed, the rest by the hour. The rule behind it: a fixed card is worth it if it is needed for more than 1.40 / 2.50 = 56% of the hours. The first one is needed always, the second one for 10 of 24 hours, so no longer. (And at weekends? Then it is even less.)
+
+### What else belongs in the bill
+
+- **The night.** The fixed card is bored from 7 in the evening until 7 in the morning. Paragraf now lets it read new files in advance. Nobody is waiting, and the card is paid for.
+- **Not everything is urgent.** Meta reported on a service that sorts posts. When the cards simply *said no* if they were full, and less important work was held back for later, it managed with 43% fewer cards.
+- **One spare,** for failures and for updates.
+- **People.** Somebody has to install security updates and get up at night. For small companies, this is often the largest item.
+
+### An update without anybody noticing
+
+Once a month, there is a new version of vLLM. In the past, Imani's team did this on Sunday evenings. Today, it works on a Tuesday morning, one server after the other:
+
+1. **No new conversations** to this server. The running ones go on.
+2. Wait until it is empty, but at most 20 minutes.
+3. Update. Then the 50 test questions: are the answers the same? Is it as fast as before?
+4. **Warm it up:** let it read the instructions that are the same for everybody. Otherwise, the first people pay for it.
+5. Back into distribution, with a small share at first. Wait for an hour, then the next one.
+
+This needs one spare. That is what it is there for.
+
+**And at Paragraf?** The Monday after the holidays was the test. Twice as many offices as usual opened their files at 9. Seven per cent of the new conversations heard "Please try again in a minute", for a quarter of an hour. Nobody was thrown out of a conversation. At 9:20, everything was normal again. "Was there anything?" asked the manager at noon. In the year before, on the same Monday, the system had stood still until the afternoon.
+
+## Notebook
+
+In the notebook, you build a small imitation of a server that remembers what it has read. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- distribute conversations over servers in three ways, and compare,
+- cause the collapse from Harbin, and see that it stays,
+- put somebody at the door, and repeat the experiment,
+- order cards for the time when they are ready.
+
+<OpenInColab notebook="notebooks/llmops/operating-self-hosted.ipynb" />
+
+### Common mistakes
+
+- **Distributing conversations in turn.**
+- **Testing only the rush,** and not what comes after it.
+- **A long queue at the door** instead of an honest "not now".
+- **Ordering cards for now,** although they are only ready in eight minutes.
+- **Looking at how busy the card is.**
+- **Believing that a sleeping model costs nothing.**
+- **A backup at an outside provider,** although the data may not go there.
+- **Testing with artificial conversations** that are all the same.
+
+## Interview questions
+
+<InterviewQA lesson="22-operating-self-hosted" />
