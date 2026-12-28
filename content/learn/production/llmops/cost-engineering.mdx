@@ -3,10 +3,263 @@ title: "Cost engineering"
 description: "Cut LLM costs without hurting quality."
 id: "22-cost-engineering"
 number: "22.7"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 15
+minutes: 25
 difficulty: advanced
 topics: ["Prompt and semantic caching","Batch APIs","Model cascades","Token budgets"]
 ---
+
+ProjectDiscovery builds software that searches for security holes, with agents that work for a long time and read a lot. In April 2026, the team published two of its tasks side by side. Both had used about 67 million tokens. In one of them, 91.8% of what was read came from the cache, at a fraction of the price. In the other one, it was 3.2%.
+
+The same amount of work, and a completely different bill.
+
+The reason was not a wrong model and not a long prompt. It was the *order*. Things that changed at each step were standing near the top, and so everything below them had to be paid for in full, each time. The team moved the changing things to the end. The share from the cache rose from 7% to 84%, and the costs fell by 59%. No answer had to become worse for this.
+
+This is what cost engineering looks like: not "use less AI", but **knowing what you are paying for**. By the end of this lesson you will be able to:
+
+- pull the four big levers in a sensible order,
+- hand over work at half the price if nobody is waiting for it,
+- let a small model go first, without passing on its mistakes,
+- set limits that protect the bill and not only the bookkeeper.
+
+*Where the tokens of an application go, and how to count them, was the subject of the [last lesson](/learn/production/llmops/llm-observability). The lost-property service in the examples is invented. Prices and limits are as of December 2026.*
+
+## Prompt and semantic caching
+
+Refound looks for things that people have left on trains. By day, a chat takes down reports: "Blue umbrella, wooden handle, somewhere between Gent and Brugge." At night, a second program compares each open report with everything that was found that day. Could this be the same umbrella?
+
+Tarja has the bill of one month in front of them: **17,200 euros**. Before Tarja changes anything, they split it up:
+
+| | By day: the chat | At night: comparing |
+|---|---|---|
+| Calls | 400,000 | 1,000,000 |
+| Read, always the same (instructions) | 4,800 | 4,000 |
+| Read, new | 400 | 1,600 |
+| Written, visible | 600 | 600 |
+| Written, only thought | 1,800 | 3,400 |
+| **Euros** | **7,600** | **9,600** |
+
+(The prices behind it: 2 euros for a million tokens read, 10 for a million written. Reading the instructions from the cache would cost a tenth.)
+
+Without this table, every idea is a guess. With it, you can see that the visible answers, which everybody talks about, are 1,200 of 17,200 euros. Whoever makes them shorter by half saves less than 4%. The biggest pieces are the instructions, which are read again 1.4 million times, and the thoughts.
+
+### Three caches, three questions
+
+You already know the three kinds from [prompt caching](/learn/llms/prompting-context/long-context-caching) and [semantic caching](/learn/rag/advanced-retrieval/semantic-caching). Here is when each of them pays:
+
+| Cache | Pays off if … | At Refound |
+|---|---|---|
+| **Exact:** same question, stored answer | many people send exactly the same thing | "When are you open?" as a button. No model at all |
+| **Semantic:** similar question, stored answer | the answer is the same *for everybody* | Opening hours, yes. "Is my umbrella there?", never |
+| **Prompt:** the same beginning, new answer | the beginning is long and comes often | Nearly everything |
+
+The first two save the whole call. But they can give somebody the answer meant for somebody else. The third one cannot be wrong: the model still answers each question itself. This is why it comes first.
+
+And it asks for only one thing: **what changes goes to the end.** Go through your prompt from top to bottom and ask at each line: "Is this the same in the next call?" The first "no" ends the cheap part. The date, the name of the user, a random number, a list whose order changes: each of them belongs below the instructions.
+
+There is one trap that gives no error message at all. Listen to what happens to a prompt that is *too short*:
+
+<VideoEmbed id="WcS47aacKoI" title="The discount you lose" credit="doodle-monster" start={374} end={443} />
+
+### Fewer tokens, and a higher bill
+
+Since the beginning is so cheap, the usual rule "less text, less money" is no longer always true. Researchers tested tools that shorten what a coding agent reads. The strongest one took away 38% of the text from the tools. The bill became **6.8% higher**. Most of the money had been going through the cache anyway, so there was little to save there. And the agent, now missing something, searched again and took more rounds.
+
+So do not measure tokens. Measure **euros per finished piece of work**.
+
+### Which lever first?
+
+Here is Tarja's bill with the four levers of this lesson. Pull them in different orders, and watch what the others *would still save*:
+
+<LeverStack />
+
+Did you notice?
+
+- **You cannot add up savings.** Alone, the four bring 7,920, 4,800, 6,720 and 3,467 euros. Together, that would be more than the whole bill. Each lever only works on what the others have left over.
+- **So the next lever changes.** Half price for the night is worth 4,800 euros at the start. After the other three, it is worth 560.
+- **Each lever costs something as well.** Somebody has to build it, watch it and explain it. If the last one saves 560 euros a month, ask whether it is worth it. For this one the answer is yes, as you are about to see: it is one afternoon of work.
+
+## Batch APIs
+
+At one o'clock in the morning, the last train is in. Now 33,000 comparisons are waiting. Nobody is sitting in front of them. The results have to be there at seven, when the counters open.
+
+For such cases, providers have a second entrance. You hand in all requests at once, and get them back *some time within 24 hours*. In return, everything costs **half**. The same models, the same answers. The provider simply uses the hours in which its machines are not busy.
+
+One question decides: **is somebody waiting?**
+
+| Work | Second entrance? |
+|---|---|
+| Chat, search, telephone | No |
+| Nightly comparison, monthly reports, sorting old documents | Yes |
+| The big exam before a release | Yes, if it may take until tomorrow |
+| One step of an agent, on which the next one depends | No: each step could take hours |
+
+With Anthropic, one batch may contain up to 100,000 requests or 256 MB. Most are finished within an hour, but this is not promised. What is not finished after 24 hours expires, and costs nothing. The discount for the cache comes on top. As the requests run at the same time and in any order, not all of them will find the beginning in the cache. The longer lifetime of one hour helps.
+
+### Where people fall in
+
+Half the price, and the code is ten lines long. What could go wrong?
+
+<VideoEmbed id="94rMKt0QiR4" title="An error that you see a day later" credit="AI in One Scene" start={69} end={94} />
+
+There are four more traps, and each of them is on the way back:
+
+1. **The results come back in any order.** Whoever takes the first result for the first question gives the umbrella to the owner of the violin. Each request has a name of its own (`custom_id`), and only this name counts.
+2. **"The batch has ended" does not mean "everything worked".** Each single request can have failed or expired.
+3. **Somebody starts the program twice.** Then you pay twice. Write down the number of the batch *before* you wait for it.
+4. **It is seven o'clock and something is missing.** Decide beforehand what happens then.
+
+```python
+def collect(asked, results):
+    """asked: names we sent. results: whatever came back, in any order."""
+    done, again = {}, []
+    for r in results:
+        if r["type"] == "succeeded": done[r["custom_id"]] = r["text"]
+    for name in asked:
+        if name not in done: again.append(name)      # failed, expired, or never came back
+    return done, again
+
+asked = ["report-17/find-3", "report-17/find-9", "report-18/find-3"]
+back = [{"custom_id": "report-18/find-3", "type": "succeeded", "text": "no"},
+        {"custom_id": "report-17/find-3", "type": "expired"},
+        {"custom_id": "report-17/find-9", "type": "succeeded", "text": "yes"}]
+print(collect(asked, back))
+# ({'report-18/find-3': 'no', 'report-17/find-9': 'yes'}, ['report-17/find-3'])
+```
+
+Notice that the loop goes through what was **asked** and not only through what came back. Otherwise, you never see that something is missing.
+
+Refound's plan for seven o'clock: at 1:00, everything goes in as a batch, divided by region. At 5:30, whatever is missing goes through the normal entrance, at the full price. This happens on two or three nights a month, and costs a few euros. On all the other nights, it costs half.
+
+## Model cascades
+
+"Blue umbrella, wooden handle" and "Black child's glove". For this, nobody needs a clever model. "Dark folding umbrella, slightly broken" and "Navy umbrella, one spoke bent" is harder.
+
+In a **cascade**, each request first goes to a small, cheap model. If its answer is good enough, that was it. If not, the request moves up to the big one. This is different from a [router](/learn/production/llmops/llm-gateways): the router decides *before* the first attempt, the cascade *after* it, when there is already something to look at.
+
+The calculation is short. If the small model costs a twentieth, and 25 of 100 requests move up:
+
+> 5% (everybody goes through the small one) + 25% (a quarter pays for the big one) = **30%** of the price
+
+If half move up, it is 55%. And if nearly all of them move up, you pay for two models and wait for two answers. So watch this share. If it climbs over two thirds, it is no longer a cascade.
+
+### Everything depends on the door in the middle
+
+Who decides whether the small answer is good enough? Look at this example of two support tickets:
+
+<VideoEmbed id="6C4wSoY0waE" title="88% sure, and wrong" credit="ai-guru-academy" start={221} end={271} />
+
+From the best door to the worst:
+
+1. **Code checks it.** The report says "found in Gent on 3 May", the loss was on 5 May: impossible. Such a rule is never tired and costs nothing.
+2. **Two cheap attempts agree.** If they contradict each other, move up. It does not help if the model makes the same mistake twice.
+3. **A second model judges.** Better than nothing, with a blind spot that we will come to in a moment.
+4. **The model says how sure it is.** Only useful if you have checked on graded examples that "90% sure" is right more often than "60% sure".
+
+### The mistakes that nobody sees
+
+Tarja tries it out on 100 comparisons with known results. The small model gets 88 right. The door sends 25 upwards, among them 8 of the 12 mistakes. The big model gets 96% right.
+
+```python
+wrong_small, caught, moved_up, big_right = 12, 8, 25, 0.96
+slipped = wrong_small - caught                       # wrong, and the door let it through
+wrong = slipped + moved_up * (1 - big_right)
+print(slipped, round(100 - wrong, 1))                # 4 95.0
+print(round(moved_up / 100 * 1.0 + 0.05, 2))         # 0.3
+```
+
+95 instead of 96 right, for 30% of the price. That is a good deal. But look at the 4 that slipped through. **On the dashboard, they do not exist.** For the door, they were good answers.
+
+In September 2026, a study measured how dangerous this can be. With the same judge at the door, the share of mistakes that it waved through rose from 12% to 55%, the *better* the small model became. Better models make mistakes that look more convincing. And in one run, the dashboard showed about 3% errors all the time, while the true error rate rose to 32%.
+
+There is only one way out: **a sample that does not go through the door.** Each week, Tarja takes 100 comparisons at random from those that the small model was allowed to answer alone, and a person looks at them. These 100 are the only honest number about the cascade.
+
+### Before you build one
+
+- **Try one model with less effort first.** Many models have a setting for how long they think. One model that thinks less is simpler than two models with a door, and the cache does not have to be paid for twice.
+- **Two steps are enough.** In a large comparison, three or more models in a row were no better than the best pair in 118 of 135 cases.
+- **If your exam cannot tell the small model from the big one,** you do not need a cascade. Take the small one.
+
+## Token budgets
+
+The last big piece is the thinking: 5,200 euros a month, for words that nobody ever reads.
+
+<VideoEmbed id="uETQAJJTdtM" title="The tip of the iceberg" credit="Token Margin" start={15} end={57} />
+
+Tarja has an idea and writes into the prompt: "Answer directly, no step-by-step reasoning." The answers become much shorter. Success?
+
+This has been measured, with 432,000 calls and 19 such sentences. Compared with no such sentence (1.00):
+
+| Added to the prompt | Visible answer | Everything that is paid for |
+|---|---|---|
+| "No step-by-step reasoning" | 0.38 | **1.17** |
+| "Return JSON" | 0.24 | 1.02 |
+| "Answer in at most three sentences" | 0.44 | **0.37** |
+
+The first sentence makes the answer shorter and the bill *higher*: the model does its thinking where you cannot see it. The third one, with a clear number, really does save. In another application, the same sentence only brought 12% instead of 63%. So take nothing from this table but the method: **look at the sum of visible and thought, on your own tasks.**
+
+What works more reliably than a sentence is a setting: the effort of the model, if it has one. For the night, Refound chose the lowest level at which the exam did not become worse.
+
+### Limits, from small to large
+
+A budget is a limit with a plan for the moment when it is reached.
+
+| Limit for … | Protects against | When it is reached |
+|---|---|---|
+| **One answer** (`max_tokens`) | A model that does not stop | The answer is cut off. Recognise it, never show half of it |
+| **One conversation** | Somebody who chats for six hours | A friendly end, or a person |
+| **One user per day** | Misuse, and a program gone wild | "More tomorrow" |
+| **One feature per month** | A surprise on the invoice | See below |
+
+Be careful with the first one. With many models, the thoughts count towards the same limit. If it is too tight, the model uses it up for thinking, and *nothing* is left for the answer. You pay for everything and get an empty line. So make the limit generous, as a safety net. Saving is the job of the effort setting.
+
+What happens if a feature reaches its monthly limit on the 20th? Switching everything off is the worst answer. Refound has a ladder:
+
+```python
+LADDER = [(0.8, "tell the team"), (0.9, "night: only reports from the last 30 days"),
+          (1.0, "chat: small model"), (1.2, "chat: form instead of model")]
+
+def steps(spent, budget):
+    return [what for limit, what in LADDER if spent >= limit * budget]
+
+print(steps(2_760, 3_000))
+# ['tell the team', 'night: only reports from the last 30 days']
+```
+
+The things that hurt least go first. And at the very end, there is a form, and not an error message. People can still report their umbrella.
+
+(How several workers share one budget without overdrawing it is explained in [agent cost and latency](/learn/agents/agent-reliability/agent-cost-latency).)
+
+### The number that counts in the end
+
+"We spend 2,640 euros a month" says nothing. Is that a lot? Refound returns 8,800 things to their owners each month. That is **30 cents per thing found**. This is a number about which one can talk with everybody. It rises if the calls become dearer, but also if the matches become worse. So it does not let you save at the wrong end.
+
+**And at Refound?** After the four levers, the bill was at 2,640 euros. Then Tarja looked at *which* reports were being compared at night. 40% were more than half a year old. In two years, not a single one of them had been matched. They now go into a quiet list that is only looked through once a month. It was the simplest change of all, no provider had to offer anything for it, and it should have been the first one: **the cheapest call is the one that nobody needs.**
+
+## Notebook
+
+In the notebook, you calculate Refound's bill yourself and make it smaller. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- build the bill from calls, tokens and prices, and pull the levers in different orders,
+- hand in a night's work as a batch and sort out what comes back,
+- run a cascade and see the mistakes that its dashboard does not show,
+- find the best door for a given number of mistakes.
+
+<OpenInColab notebook="notebooks/llmops/cost-engineering.ipynb" />
+
+### Common mistakes
+
+- **Saving before splitting up the bill.**
+- **Adding up percentages** from several measures.
+- **Something changing at the top of the prompt.**
+- **Matching batch results by their position.**
+- **Building a cascade without a random sample** of the answers that were let through.
+- **Believing that a short answer was a cheap one.**
+- **Using a tight `max_tokens` to save money.**
+- **A budget without a plan** for the day on which it is used up.
+
+## Interview questions
+
+<InterviewQA lesson="22-cost-engineering" />

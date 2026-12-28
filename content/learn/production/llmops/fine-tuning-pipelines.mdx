@@ -3,10 +3,240 @@ title: "Fine-tuning pipelines"
 description: "Build a repeatable pipeline from data curation to deployed adapter."
 id: "22-fine-tuning-pipelines"
 number: "22.8"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 25
 difficulty: advanced
 topics: ["Data curation","Training and eval","Registry","Deploying LoRA adapters"]
 ---
+
+On 15 December 2026, OpenAI closed the entrance through which companies had trained models of their own. From that day on, nobody could start a new training there. The list of old trainings was gone as well, with their intermediate versions and their records. The finished models went on answering, but only until their base model is switched off. For most of them, this is 14 January 2027.
+
+For some teams, this was an unpleasant week. They had the notes, the right answers, the settings and the exam. They trained again, on an open model.
+
+For others, it was the end. They had a model that worked, and nobody could say any more what it had been made of. One colleague had collected the examples back then. The file was called `final_v3_neu.jsonl`.
+
+The difference is the subject of this lesson: **a fine-tuned model is not something you have. It is something you can make again.** By the end of this lesson you will be able to:
+
+- turn daily corrections into training data that do not deceive you,
+- let a new version prove that it is better, and for whom,
+- store an adapter in such a way that it can be made again in two years,
+- put it into operation, and know what to do when its base model gets a successor.
+
+*Whether fine-tuning is the right thing at all is explained in [prompt, RAG or fine-tuning](/learn/llms/post-training-fine-tuning/prompt-rag-finetune), and how LoRA works in [LoRA and QLoRA](/learn/llms/post-training-fine-tuning/lora-qlora). Here, it is about the assembly line around it. The lift company in the examples is invented. Versions are as of December 2026.*
+
+## Data curation
+
+Liftwerk looks after 9,000 lifts. After each job, the technician speaks a sentence into the phone: "Third floor, door closes and opens again, cleaned the light barrier." A small model turns this into a **fault code**: D-14. The codes decide which spare parts are ordered, and when an inspector has to come.
+
+This is a good task for fine-tuning: narrow, always the same form, thousands of times a day. And there is a source of examples that many companies overlook. In the office, somebody looks at the codes and corrects them. **Each correction is a training example that an expert has made during their normal work.**
+
+Malou builds the assembly line. The first idea: collect all corrections, train, done. Four things are wrong with it.
+
+**1. Corrections only show the mistakes.** If you train only on what was wrong, the model learns that everything is an exception. It then changes things that had been right. So take confirmed cases as well, in roughly the mixture of a normal day.
+
+**2. "Not corrected" does not mean "right".** On Friday afternoon, nobody checks anything. So only take a code as confirmed if somebody really looked at it.
+
+**3. Two people, two opinions.** Malou gives 200 notes to two people in the office, separately. They agree on 83%. This is not the fault of the people. For "door noise", there are two codes, and the manual does not say which one applies. First the rule is written down, then the data are cleaned. After that, it is 95%. **A model cannot be more certain than the people it learns from.**
+
+**4. Names.** "Mrs Verhoeven on the fourth floor was stuck for 20 minutes." The name has nothing to do with the fault, and must not end up in a model. It is taken out *before* anything is stored. And whether you may use the notes of your customers for training at all is in the contract. Look first.
+
+### The exam that was too easy
+
+Malou divides the 6,000 notes at random: 90% for training, 10% for the exam. Result: 97%. In daily work: 86%. What has happened?
+
+<VideoEmbed id="QW_RPZqwn-8" title="The silent killer: leakage" credit="@TechLifeWithAI" start={229} end={287} />
+
+At Liftwerk, it is the building. The same lift has the same fault three times, and the same technician describes it with the same words. Two of these notes are in the training, the third one is in the exam. The model has not understood it. It has recognised it.
+
+So whole *buildings* are put on one side or the other. And in such a way that it stays like this forever, even when new notes arrive:
+
+```python
+import zlib
+
+def side(building):
+    """The same building always lands on the same side, today and in two years."""
+    return "exam" if zlib.crc32(building.encode()) % 10 == 0 else "training"
+
+for b in ["Harbour Street 4", "City Hospital", "Market Hall"]:
+    print(b, "->", side(b))
+# Harbour Street 4 -> training
+# City Hospital -> training
+# Market Hall -> exam
+```
+
+There is no list to look after and nothing random. A building that was in the exam once will never slip into the training.
+
+### How many?
+
+Fewer than most people think. For a narrow task, a few hundred good examples are a start. Whether more would help is shown by a simple test: train with a quarter, with half, and with all. If the result still rises clearly from half to all, collect more. If it is flat, more of the same will bring nothing. Then look at *which* cases are wrong and collect those.
+
+And if there are hardly any examples? Then a large model can write some. How that is done, and what to be careful about, is in [distillation and synthetic data](/learn/llms/post-training-fine-tuning/distillation-synthetic-data). It can work very well. A team at Google had a tiny model that was supposed to operate functions of a telephone:
+
+<VideoEmbed id="-TiET_K-E_g" title="From 46% to over 90%" credit="AI Engineer, Cormac Brick (Google)" start={884} end={929} />
+
+## Training and eval
+
+The training itself is the dullest part, and that is how it should be. **One command, one file with all the settings, no clicking.** The file contains: the base model with its exact version, the fingerprint of the data, rank, learning rate, number of rounds, and the random seed. If you change something, you change the file, and somebody else looks at it, as with any other code.
+
+The exciting part comes afterwards. There is a new adapter, v7. Is it better?
+
+Compared with *what*? You always need three rows:
+
+| 1,200 notes in the exam | All | Lifts before 1995 | New codes from January |
+|---|---|---|---|
+| Base model with a good prompt | 71% | 64% | 70% |
+| **v6**, running today | 91% | 88% | 22% |
+| **v7**, the candidate | 92% | **81%** | 86% |
+
+The **first row** asks: do we still need fine-tuning at all? Base models get better. One day, the prompt alone will be enough, and then you can take down the whole assembly line and be happy. If this row is missing, nobody will notice.
+
+The **columns** are more important than the first number. v7 is better on average. But for old lifts, it is 7 points *worse*. Why? In the last few months, almost all corrections concerned the new codes. The old lifts had nearly disappeared from the training data.
+
+This is typical of a pipeline that feeds on corrections: it learns what is new and forgets what has not been mentioned for a while. The remedy is simple. A fixed part of the training data, with examples from *every* group, is included each time.
+
+### Won and lost
+
+v8 has the old lifts back in it, and reaches 92.2% where v6 has 91.0%. A small step. Behind it are two numbers that are worth looking at:
+
+```python
+def flips(old, new):
+    won = sum(n and not o for o, n in zip(old, new))
+    lost = sum(o and not n for o, n in zip(old, new))
+    return won, lost
+
+old = [True] * 1092 + [False] * 108                  # v6: 91.0% right
+new = [True] * 1066 + [False] * 26 + [True] * 40 + [False] * 68
+won, lost = flips(old, new)
+print(won, lost, round(100 * sum(new) / 1200, 1))    # 40 26 92.2
+```
+
+40 notes are now right that had been wrong. And **26 are wrong that had been right yesterday**. In a study with real models, this happened to 1 to 5% of the cases with every new training, even if the average stayed exactly the same. These 26 are what people will complain about. "Yesterday it still knew that!" So look at them, one by one, before you release. If five of them concern emergency brakes, the average does not matter.
+
+And is 1.2 points a real step at all, or luck? Train the same thing with three different seeds. If the results already differ by 1 point among themselves, you know how much a difference of 1.2 points is worth. (How to calculate with it is in [reproducibility](/learn/production/mlops/reproducibility-tracking).)
+
+So the gate at Liftwerk has four rules. Better than the live version overall. In no group more than 2 points worse. No lost case with a safety code. And still clearly better than the base model with a prompt.
+
+## Registry
+
+v8 has passed. It is a file of 60 MB. On its own, this file is worthless.
+
+An adapter is a list of small corrections to *very specific* numbers. On another base model, they correct something that is not there. So the **registry**, the place where the versions are kept, holds more than the file. For each version, it answers three questions:
+
+| Question | What is stored |
+|---|---|
+| **What does it run with?** | Base model with its exact fingerprint, the template for the conversation, rank |
+| **What was it made of?** | Fingerprint of the data, the file with the settings, version of the code |
+| **Why did we trust it?** | Result of the exam per group, version of the exam, who released it, when |
+
+And because nobody reads tables at night, the machine checks the first line itself:
+
+```python
+import hashlib
+def fingerprint(text): return hashlib.sha256(text.encode()).hexdigest()[:8]
+
+card = {"name": "fault-codes", "version": 8,
+        "base": fingerprint("weights of base model, release of March"),
+        "template": fingerprint("<note>{text}</note>")}
+
+def may_load(card, base, template):
+    if fingerprint(base) != card["base"]: return "no: other base model"
+    if fingerprint(template) != card["template"]: return "no: other template"
+    return "yes"
+
+print(may_load(card, "weights of base model, release of March", "<note>{text}</note>"))   # yes
+print(may_load(card, "weights of base model, release of June", "<note>{text}</note>"))    # no: other base model
+print(may_load(card, "weights of base model, release of March", "Note: {text}"))          # no: other template
+```
+
+The third line is the most common mistake in practice. The adapter was trained with one template, and the server uses another one. There is *no error message*. The model simply is a little more stupid, and everybody looks for the reason in the data.
+
+### What has to be on your own disk
+
+Back to 15 December. What would have saved the teams? In this order:
+
+1. **The inputs**: real notes, with permission, without names.
+2. **The right answers** to them.
+3. **The exam**, with the results of each version for each single question.
+4. **The recipe**: settings and code.
+5. The adapter itself.
+
+The adapter comes last. With 1 to 4, you can make a new one on any model. With only number 5, you have something that will stop on a date that somebody else decides.
+
+## Deploying LoRA adapters
+
+At the beginning, Liftwerk had one adapter. Now there are three: fault codes, spare parts, letters to house owners. Do you need three servers for them?
+
+<VideoEmbed id="M-4IglIZw_M" title="One foundation, different furniture" credit="Parag Dhawan" start={181} end={214} />
+
+An adapter is usually less than 1% of the size of its base model. So the server loads the base once, and puts the right adapter on top for each request. With vLLM, for example, you list them when you start it, and each request says in the field `model` which one it wants:
+
+```bash
+vllm serve our-base-model --enable-lora \
+  --lora-modules fault-codes-v7=/adapters/fc-7 fault-codes-v8=/adapters/fc-8
+```
+
+(What is different when it is not three but hundreds is part of the lesson on operating your own models.)
+
+Adapters can also be loaded while the server is running. That is convenient, but the documentation itself warns against it: only in a closed-off environment in which you trust everybody. Whoever may load an adapter decides what your model says.
+
+### Release a version, not a file
+
+Look at the names in the command: `fault-codes-v7` *and* `fault-codes-v8`. Both are loaded. Which one is used is decided by a small table in the [gateway](/learn/production/llmops/llm-gateways):
+
+1. **Ask v8 the same 50 questions as after the training.** The same answers? One or two may differ. If it is ten, the server has a different template, a different rounding or the wrong base. This takes one minute, and finds the most common mistake.
+2. **Let it listen in.** For two days, v8 gets a copy of the requests. Its answers go nowhere, except into a comparison.
+3. **5%, then 50%, then all.** By building, so that a technician does not see two opinions about the same lift.
+4. **Back?** One line in the table. v7 is still loaded.
+
+The other way, overwriting the old file under the same name, is quicker. And then nobody can tell which version gave the answer on Tuesday.
+
+### And then the base model gets a successor
+
+In spring, there is a new base model. It is better, everybody says so. What happens to your adapter?
+
+It depends on things that you may not expect. Play it through. Begin with the sorting task, then change to the one that needs thinking. And then take away the old base model:
+
+<NewBase />
+
+What the study behind it found out, with four generations of real models:
+
+- **For sorting tasks, a new base brought nothing.** The old specialist kept 99 to 101% of what was attainable, over 14 months. Whoever retrains anyway pays for a good feeling.
+- **For tasks that need thinking, it aged quickly.** With queries to databases, it lost up to 59% of its advantage in one single step.
+- **Copying is a trap.** On a model with *exactly the same shape* that had been trained from scratch, the copied adapter fell from 93% to 43%. Without any adapter, it would have been 61%. The file fits, there is no error, and it does harm.
+- **The old one can teach the new one.** You take the notes you have kept, let the old specialist answer them, and train the new one with that. It was as good as with labels from people. But for this you need the *inputs*, and the old one must still be running.
+
+So at each new base model, first ask the cheap question: train *once* on the new one and compare. Does it bring at least one point? If not, stay, and look again in half a year.
+
+### When does the line run?
+
+Not every night just because it can. At Liftwerk, there are three reasons: the list of codes changes (each January), the weekly sample shows more than 3 points less than at the release, or 500 new checked corrections have come together. And each adapter has an owner and a date on which somebody asks: do we still need you? An adapter that nobody looks after is like a lift that nobody inspects. It runs, until it doesn't.
+
+**And at Liftwerk?** On 1 January, 40 new codes came into force. Two years ago, this had been three weeks of work, with a file on somebody's laptop. This time, two people in the office labelled 600 notes in December. Malou started the line on the evening of the 29th. The gate stopped the first attempt because of the old lifts. The second one passed. On 2 January at 6 in the morning, a technician said into the phone: "Fourth floor, the new emergency phone is dead", and got the right code, one that had existed for 30 hours.
+
+## Notebook
+
+In the notebook, you build a tiny assembly line yourself, with a real little model that learns fault codes. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- see how a random split makes the exam too easy, and repair it,
+- train an adapter on a frozen base, and let it go through the gate,
+- copy it onto two new base models, of which one is a trap,
+- let the old specialist teach the new one, without a single label.
+
+<OpenInColab notebook="notebooks/llmops/fine-tuning-pipelines.ipynb" />
+
+### Common mistakes
+
+- **Training only on corrections,** without confirmed cases.
+- **Splitting line by line** when many lines come from the same source.
+- **Releasing because of the average,** without looking at groups and lost cases.
+- **No comparison with the base model** and a good prompt.
+- **Another template on the server** than in the training.
+- **Copying an adapter because the shape fits.**
+- **Overwriting a version** instead of adding a new one.
+- **Leaving the examples with the provider,** and keeping only the model.
+
+## Interview questions
+
+<InterviewQA lesson="22-fine-tuning-pipelines" />

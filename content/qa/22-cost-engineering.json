@@ -1,0 +1,318 @@
+{
+  "lesson": "22-cost-engineering",
+  "researched": "2026-12-28",
+  "questions": [
+    {
+      "id": "first-look-at-the-bill",
+      "tier": "must",
+      "question": "The bill for your LLM feature has tripled in a month, with 10% more traffic. What do you look at first, and in which order do you then save?",
+      "tests": "Diagnose before levers; split by feature/model/token kind; volume x tokens x price x retries; what changed; stop the bleeding; levers order: remove, cache, batch, smaller model, output; measure per completed task; quality gate; budget alert.",
+      "answer": "**First, I split the bill into parts until I can see which one has grown. Only then do I save. Whoever starts with \"Let's take a cheaper model\" may be repairing something that was never broken.**\n\n*Example: a website with recipes. The assistant changes a recipe: \"for six people, without nuts\".*\n\n**The bill is a multiplication:** calls × tokens per call × price per token. Traffic explains a factor of 1.1. So the other 2.7 are in the tokens or the price.\n\n| Question | Where I look | A typical find |\n|---|---|---|\n| More calls than people? | Calls per person | Retries: the format breaks, and the program asks up to five times |\n| More tokens per call? | Read, from the cache, written, thought: separately | Somebody attached \"ten similar recipes\" |\n| Dearer tokens? | Share from the cache, model | The date is now at the very top of the prompt |\n| Who? | Per function, per customer | One customer has a script running |\n\nThen I compare the day before the jump with the day after it. Costs rarely creep. They jump on the day of a release.\n\n**Suppose it was the retries.** I repair these today. That is not saving, that is stopping a leak.\n\n**Only then do I save, and in this order:**\n1. **Leave out** what nobody needs. Costs no quality.\n2. **Cache:** fixed things to the top, changing things to the end. Does not change the answers.\n3. **Batch** for everything that nobody is waiting for. Half the price, same model.\n4. **Think less,** with the effort setting. From here on, quality can suffer, so the exam decides.\n5. **Small model first,** the big one for the rest. The most work, and the most risk.\n\nFrom top to bottom, the danger grows. This is why I do not start at the bottom, even if number 5 sounds the most impressive.\n\n**What stays afterwards:** a number that everybody understands (cents per *finished* recipe), and an alarm if it rises by 30% within a day. Then the next jump is noticed on the same day and not on the invoice.",
+      "followUps": [
+        "The bill cannot be divided by function. What do you do today?",
+        "Which of these steps would you never do without an exam?",
+        "How do you explain to your manager that you are spending two days on measuring first?"
+      ],
+      "mistakes": [
+        "Switching to a cheaper model straight away.",
+        "Only looking at the total number of tokens.",
+        "Not separating a leak from a saving."
+      ],
+      "sources": [
+        "https://ophyai.com/blog/interview-tips/ai-engineer-interview-questions",
+        "https://www.stratascratch.com/blog/50-llm-interview-questions-and-answers",
+        "https://projectdiscovery.io/blog/how-we-cut-llm-cost-with-prompt-caching",
+        "https://aiconceptory.vercel.app/learn/production/llmops/cost-engineering"
+      ],
+      "reported": []
+    },
+    {
+      "id": "half-price-tomorrow",
+      "tier": "must",
+      "question": "Providers offer half the price if you can wait up to a day. Which work do you send there, and what do you have to build around it?",
+      "tests": "Batch criteria; deadline vs promise; custom ids, any order; per item failures; validation dry-run; store batch id/idempotent; plan B with deadline; chunking; caching 1h; evals; dependent steps; data retention.",
+      "answer": "**Everything that nobody is waiting for, and that does not need the result of a step before it. Around it, I need four things: a name for each request, a list of what is missing, a memory for the batch number, and a plan for the morning on which it is not ready.**\n\n*Example: a podcast archive. 40,000 old episodes are to get a summary and keywords.*\n\n**Three questions sort the work:**\n\n| Question | Podcast | Batch? |\n|---|---|---|\n| Is a person looking at the screen? | The archive: no. The search: yes | Archive only |\n| Does it need an answer from before? | Keywords from the *summary*: yes | Two batches, one after the other |\n| When must it be there? | Some time this week | Yes |\n\nA step in the middle of an agent does not belong here. Ten steps, each with up to 24 hours: that would be ten days.\n\n**What I build around it:**\n1. **A name for each request,** for example `episode-812-v2`. The results come back in any order. The place in the list says nothing.\n2. **A comparison: asked against received.** Each request can fail or expire on its own. What is missing goes into the next batch.\n3. **Write down the batch number before waiting.** If my program crashes and starts again, it asks \"Is there already one?\" instead of paying a second time.\n4. **Try one request the normal way first.** A typing mistake in a setting is often only reported when the whole batch is finished. Then a day is lost.\n\n**And if there is a deadline?** \"Most are ready within an hour\" is not a promise. The promise is 24 hours. If something has to be ready at 7, I hand it in at 1. At 5, I send whatever is missing through the normal entrance. The few cases at the full price do not hurt.\n\n**Often forgotten:** the results are stored with the provider for some time (with Anthropic, 29 days). If there are personal data in them, this must fit the contract. And the discount adds to that of the cache. All requests with the same long beginning should therefore be in the same batch.",
+      "followUps": [
+        "Half of the results are missing after 24 hours. What do you do?",
+        "Would you run the exam before a release as a batch?",
+        "How do you prevent two servers from handing in the same batch?"
+      ],
+      "mistakes": [
+        "Matching results by their position.",
+        "Treating 'usually one hour' as a promise.",
+        "Only checking whether the batch as a whole has ended."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+        "https://ophyai.com/blog/interview-tips/ai-engineer-interview-questions",
+        "https://github.com/ombharatiya/ai-system-design-guide/blob/main/00-interview-prep/01-question-bank.md",
+        "https://aiconceptory.vercel.app/learn/production/llmops/cost-engineering"
+      ],
+      "reported": []
+    },
+    {
+      "id": "cascade-in-code",
+      "tier": "must",
+      "question": "Write a classifier in two steps: a cheap model answers if it is sure enough, otherwise a dear one does. Calculate the average costs, and choose the limit for a given budget.",
+      "tests": "Threshold >= boundary; ties lowest index; cheap paid always; cost = c + p*C; validate; choose threshold on labelled data maximize accuracy s.t. cost; calibration; holdout; monitor deferral rate.",
+      "answer": "**The cheap model looks at everything, so I pay for it every time. The dear one is only added for the uncertain ones. The limit is not a matter of taste: I try out all of them on graded examples, and take the most accurate one that stays within the budget.**\n\n*Example: a town sorts photos sent in by residents: pothole, lamp, rubbish.*\n\n```python\ndef best(p): return max(range(len(p)), key=lambda k: (p[k], -k))      # equal? the first one\n\ndef cascade(cheap, dear, limit):\n    if len(cheap) != len(dear) or not 0 <= limit <= 1: raise ValueError\n    up = [max(p) < limit for p in cheap]                              # exactly on the limit: stays\n    return [best(d if u else c) for c, d, u in zip(cheap, dear, up)], up\n\ndef cost(up, cheap_cost, dear_cost):\n    return cheap_cost + dear_cost * sum(up) / len(up)\n\ncheap = [[.92,.05,.03],[.45,.40,.15],[.10,.80,.10],[.35,.33,.32],[.05,.35,.60],[.88,.07,.05]]\ndear  = [[.90,.05,.05],[.10,.85,.05],[.05,.90,.05],[.10,.10,.80],[.05,.15,.80],[.10,.85,.05]]\ntruth = [0, 1, 1, 2, 2, 1]\n\ndef choose(budget):\n    options = []\n    for limit in [0] + sorted({max(p) for p in cheap}) + [1]:\n        said, up = cascade(cheap, dear, limit)\n        right = sum(s == t for s, t in zip(said, truth))\n        if cost(up, 1, 10) <= budget: options.append((right, -cost(up, 1, 10), limit))\n    right, c, limit = max(options); return limit, right, round(-c, 2)\n\nprint(choose(5)); print(choose(11))\n# (0.6, 5, 4.33)\n# (0.92, 6, 9.33)\n```\n\nWith a budget of 5 per photo, the limit is 0.6: two photos move up, five of six are right. With more money, the last one becomes right as well.\n\n**Look at the last photo.** The cheap model is 88% sure, and wrong. Only a limit of 0.92 catches it, and with that, nearly everything goes to the dear one. That is the real weakness: the limit only helps if \"sure\" also means \"right\". I check this beforehand: among the photos with about 90%, are 9 of 10 really right?\n\n**Three details that people like to forget:**\n- *Exactly* on the limit: stays with the cheap one. That has to be decided and tested.\n- The cheap model costs something for the photos that move up as well.\n- I choose the limit on some examples, and measure the quality on **others**. Otherwise, I am praising my own exam.\n\nIn operation, I watch the share that moves up. If it goes from 30% to 60%, either the photos have changed or the model has.",
+      "followUps": [
+        "How would you extend this to three models? Is it worth it?",
+        "The cheap model says 95% for nearly everything. What do you do?",
+        "How many graded examples do you need to choose the limit?"
+      ],
+      "mistakes": [
+        "Not paying for the cheap model when a request moves up.",
+        "Choosing the limit and measuring the quality on the same examples.",
+        "Setting the limit to 0.8 because it sounds good."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/confidence-based-two-stage-cascade-classifier",
+        "https://arxiv.org/abs/2605.06350",
+        "https://arxiv.org/abs/2605.18796",
+        "https://aiconceptory.vercel.app/learn/production/llmops/cost-engineering"
+      ],
+      "reported": []
+    },
+    {
+      "id": "before-or-after",
+      "tier": "must",
+      "question": "A router, a cascade, or simply the same model with less thinking: what is the difference, and which one do you try first?",
+      "tests": "Router decides before; cascade after seeing output; fallback on errors; effort setting single model; latency, cache split, criterion availability; combine; order of trying; break-even.",
+      "answer": "**A router chooses before the first attempt, only from the question. A cascade chooses after it, when there is an answer to look at. And one model with less effort does not have to choose at all. So I try that first.**\n\n*Example: a seed shop. Customers ask when to sow what, and what is wrong with their tomatoes.*\n\n| | Router | Cascade | One model, less effort |\n|---|---|---|---|\n| Decides | Before | After the first answer | Not at all |\n| Needs | A sign in the question | A check of the answer | An exam |\n| Waiting time | One answer | Two, for the hard ones | One answer, often shorter |\n| Fails if | An easy-looking question is hard | A wrong answer looks right | Some questions need more thinking |\n\n**When which one?**\n- **Router,** if you can see it from outside: photo or text, \"Where is my parcel?\" or plant disease. Such a rule is three lines of code.\n- **Cascade,** if you *cannot* see the difficulty beforehand, but can *check* the answer. The sowing date must be a month, and it must be in our table for this plant. If this fails, move up.\n- **Neither** if both are missing. For free advice on sick tomatoes, there is no quick check. A cascade would pass on wrong answers cheaply.\n\n**The calculation for the cascade:** if the small model costs a tenth, and 30% move up, then 0.1 + 0.3 = 40% of the price. It only becomes dearer than the big one alone if more than 90% move up. That sounds like a lot of room. But a small model at *half* the price already loses from 50% on.\n\n**Why less effort first?** One model means one prompt, one exam, one cache. With two models, I pay for the long beginning twice, and each change of the prompt has to be tested twice. Often, this one setting already brings half of the saving.\n\n**In practice, I combine them:** a rule sends everything about poison directly to the big model, no matter how simple it sounds. For the rest, the small one goes first.\n\nAnd what all three are *not*: a **fallback**. This means \"if provider A does not answer, ask B\". It protects against failures, not against costs.",
+      "followUps": [
+        "The questions become longer and longer. Which of the three suffers most?",
+        "How do you find out whether a rule in the router is wrong?",
+        "When is a third step worth it?"
+      ],
+      "mistakes": [
+        "Mixing up a cascade with a fallback.",
+        "Building a cascade without having a check.",
+        "Not trying one model with less effort."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2605.06350",
+        "https://learnandbuildai.com/interview/llmops",
+        "https://www.stratascratch.com/blog/50-llm-interview-questions-and-answers",
+        "https://aiconceptory.vercel.app/learn/production/llmops/cost-engineering"
+      ],
+      "reported": []
+    },
+    {
+      "id": "batch-service-design",
+      "tier": "often",
+      "question": "Design a service that takes in jobs for a language model and delivers the results later: with a number for each job, a status, repetition and limits.",
+      "tests": "API: POST job idempotency key -> id; GET status; results; states; item-level states; queue; worker lease/heartbeat; dynamic batching by length; fairness; result store; exactly-once effect; expiry; cancellation; rate limit in tokens; observability; partial failures.",
+      "answer": "**The heart of it is a decision: the job is only an envelope. What has a state, is repeated and paid for is the single item in it. Once this is clear, half-finished jobs, broken items and crashes are no longer special cases.**\n\n*Example: a service inside a publishing house. Editors hand in up to 50,000 texts each and collect the results later.*\n\n**What one sees from outside:**\n\n| Call | What happens |\n|---|---|\n| Hand in: list of items, model, a key of one's own | Checks *everything immediately*, answers with a job number |\n| Status | \"31,200 done, 12 failed, 18,788 open\" |\n| Results | A file, one line per item, with the name the customer gave it |\n| Cancel | What is running finishes, the rest does not start |\n\nThe **key of one's own** is for the case that the answer gets lost on the way. If the same key comes twice, there is the same job number, and not a second job.\n\n**Inside:**\n1. The items lie in a database, each with a state: open, taken, done, failed, expired.\n2. A **worker** takes items *on loan*, for five minutes. If it crashes, the loan runs out, and somebody else takes them. While it is working, it extends the loan.\n3. It puts items of **similar length** together. Otherwise, the short ones wait for the long ones on the card.\n4. It writes the result under the name \"job + item\". If the same item is calculated twice, the second one does not overwrite anything and does not cost anything.\n\n**Repeating:** if the card fails, up to three times. If the item itself is broken (too long), never, that would only cost money. After three times: \"failed\", with a reason that a person understands.\n\n**Fairness.** An editor with 50,000 texts must not block the one with 20. So there is a queue for each customer, and the workers take from each in turn. The limit counts tokens and not jobs. One job can be tiny or gigantic.\n\n**What I watch:** how old is the oldest waiting item? That says more than the length of the queue. In addition: share of failed items per customer, how well the cards are used, and items that have been on loan for the third time.\n\n**What I promise:** done within 24 hours, or the item expires and costs nothing. This promise gives me the freedom to work when the cards are idle, and that is why the price can be low.",
+      "followUps": [
+        "A single item makes each worker crash. How do you notice?",
+        "The customer wants the results as soon as they are ready, and not only at the end. What changes?",
+        "How do you calculate how many workers you need?"
+      ],
+      "mistakes": [
+        "A state only for the whole job.",
+        "Taking items out of the queue for good before they are done.",
+        "Repeating broken items for ever."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/build-with-claude/batch-processing",
+        "https://learnandbuildai.com/interview/llmops",
+        "https://aiconceptory.vercel.app/learn/production/llmops/cost-engineering"
+      ],
+      "reported": [
+        {
+          "company": "Anthropic",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-batch-inference-api"
+        }
+      ]
+    },
+    {
+      "id": "shorter-and-dearer",
+      "tier": "often",
+      "question": "A colleague has added \"No explanations, no step-by-step reasoning\" to the prompt. The answers are half as long, and the bill is higher. How can that be, and what do you do instead?",
+      "tests": "Hidden thinking billed as output; answer vs reasoning channel; paper numbers; retries from quality loss; cache invalidated on prompt change; effort setting; explicit bound; measure sum per solved; max_tokens shared cap.",
+      "answer": "**The colleague made the visible part shorter. But one also pays for what the model thinks before it answers, and that has become longer. It was forbidden to work things out on paper, so it does it in its head, and the head is billed by the token.**\n\n*Example: an auction house for stamps. The assistant estimates in which category a stamp belongs.*\n\n| Tokens written per stamp | Before | After |\n|---|---|---|\n| Visible | 200 | 90 |\n| Only thought | 500 | 730 |\n| **Paid for** | **700** | **820** |\n\nIn the statistics, there was only \"average length of the answer\". It showed a success.\n\n**Is that a strange special case?** No. A study with 432,000 calls tested 19 such sentences. \"No step-by-step reasoning\" cut the answer to 38%, and raised the total to 117%. \"Return JSON\" made the answer much shorter, and the total stayed the same. But \"Answer in at most three sentences\" really did save, with the total at 37%. So a **clear number** seems to work better than a ban. And in another application the same sentence saved much less. So one has to measure it in one's own.\n\n**I would check two more things:**\n- **Did it get worse?** If more answers are wrong or in the wrong format, and the program asks again, one pays twice.\n- **Did the change touch the beginning of the prompt?** Then the cache was empty for a while. This passes, the thinking does not.\n\n**What I do instead:**\n1. Take the sentence out again.\n2. Turn down the **effort**, the setting intended for this. In steps, with the exam after each step.\n3. Record *visible* and *thought* separately, and as the main number: euros per stamp that was sorted correctly.\n\n**What I do not do:** set a tight `max_tokens`. With many models, thinking and answer share this limit. If the thinking uses it up, the answer is empty, and I have still paid for everything.",
+      "followUps": [
+        "The provider only reports one number for what was written. What do you do?",
+        "For which tasks would you pay for more thinking?",
+        "How large must your test be to believe a saving of 5%?"
+      ],
+      "mistakes": [
+        "Only measuring the visible answer.",
+        "Using max_tokens as a means of saving.",
+        "Adopting numbers from a study without testing them yourself."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2612.33786",
+        "https://platform.claude.com/docs/en/about-claude/pricing",
+        "https://www.stratascratch.com/blog/50-llm-interview-questions-and-answers",
+        "https://aiconceptory.vercel.app/learn/production/llmops/cost-engineering"
+      ],
+      "reported": []
+    },
+    {
+      "id": "quota-for-everybody",
+      "tier": "often",
+      "question": "Design a service that all other services ask before they do something for a customer: \"Is there anything left of the limit?\" With LLMs, one only knows afterwards how much was used. What does that change?",
+      "tests": "Quota types: rate, concurrent, period total; atomic check+consume; reserve estimate then settle; idempotency; lease expiry; sharding by customer; hot customer local allowance/overshoot; fail open vs closed per type; reconciliation; limits config.",
+      "answer": "**Two things decide. \"Ask\" and \"book\" have to be one step, otherwise two slip through at the same time. And since the consumption is only known afterwards, I first book an upper limit and give back the rest.**\n\n*Example: a platform on which 3,000 translation agencies work with language models.*\n\n**There are three kinds of limits, and they behave differently:**\n\n| Kind | Example | Comes back … |\n|---|---|---|\n| Speed | 200,000 tokens per minute | by itself, with time |\n| At the same time | 20 jobs | when a job is finished |\n| Amount | 500 euros per month | on the first of the month |\n\n**The way of one request:**\n1. \"Agency 17 wants at most 6,000 tokens. Number of this request: abc.\" The service checks and books in one step. It answers \"yes, booking 881\".\n2. The model writes. It was 2,100.\n3. \"Booking 881: 2,100.\" The remaining 3,900 go back.\n4. If step 3 never comes, because the caller crashed, the booking runs out after ten minutes. Then the *upper limit* counts, until the bill of the provider corrects it.\n\nIf the same number \"abc\" comes twice, there is the same answer, and nothing is booked twice.\n\n**If it grows:** each customer has a fixed home on one of the servers. So a customer's bookings never have to be coordinated between two servers. The problem is the *one* huge customer who makes half of all requests. For this one, I hand out portions: each calling service gets 100,000 tokens for a few seconds, and counts by itself. It becomes quicker, and the limit can be exceeded slightly. How much? At most by the portions that have been handed out. I tell people this number beforehand.\n\n**If the service fails, do the others stop?** That is a business decision, and different for each kind:\n- *Speed:* let it through, with a rough limit in the calling service. One minute too much does not hurt.\n- *Money:* let small things through and note them down, stop large jobs.\n- *Limits for safety:* stop.\n\n**And every night** I compare my own counting with the provider's bill. Two systems that count independently of each other will drift apart. It is only a question of whether one notices it.",
+      "followUps": [
+        "A customer raises their limit. How quickly must this take effect?",
+        "What do you show a customer who has 5% left?",
+        "The estimate is always much too high. What are the consequences?"
+      ],
+      "mistakes": [
+        "First asking and then booking, in two steps.",
+        "A single counter for all customers.",
+        "Not deciding beforehand what happens in a failure."
+      ],
+      "sources": [
+        "https://docs.litellm.ai/blog/security-update-march-2026",
+        "https://learnandbuildai.com/interview/llmops",
+        "https://aiconceptory.vercel.app/learn/production/llmops/cost-engineering"
+      ],
+      "reported": [
+        {
+          "company": "Snowflake",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-quota-service-that-enforces-per-customer-usage-limits"
+        },
+        {
+          "company": "Snowflake",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-multi-tenant-quota-system"
+        }
+      ]
+    },
+    {
+      "id": "free-calls-and-cents",
+      "tier": "often",
+      "question": "Write a small billing system: each customer has a number of free calls and a price for each further one. How many calls were there between two points in time, and what is the bill?",
+      "tests": "Sorted timestamps + bisect both ends inclusive; ints cents; re-register keeps log; unregistered 0; late logs; complexity; extension tokens fractional prices; price change over time; per-month.",
+      "answer": "**The calls of a customer arrive in the order of time. So their list is already sorted, and I can find the beginning and the end by halving instead of counting through. Money is always in whole cents, never with decimals.**\n\n```python\nfrom bisect import bisect_left, bisect_right\nfrom collections import defaultdict\n\nclass Billing:\n    def __init__(self): self.plan, self.calls = {}, defaultdict(list)\n    def register(self, who, free, cents): self.plan[who] = (free, cents)      # again? new plan, old calls stay\n    def log(self, who, t):\n        if who in self.plan: self.calls[who].append(t)\n    def usage(self, who, start, end):                                         # both ends count\n        c = self.calls.get(who, [])\n        return max(0, bisect_right(c, end) - bisect_left(c, start))\n    def bill(self, who):\n        if who not in self.plan: return 0\n        free, cents = self.plan[who]\n        return max(0, len(self.calls.get(who, [])) - free) * cents\n\nb = Billing(); b.register(\"choir\", 2, 7)\nfor t in [10, 10, 25, 40]: b.log(\"choir\", t)\nprint(b.usage(\"choir\", 10, 25), b.usage(\"choir\", 11, 24), b.bill(\"choir\"))\nb.register(\"choir\", 5, 7); print(b.bill(\"choir\"), b.usage(\"nobody\", 0, 99))\n# 3 0 14\n# 0 0\n```\n\n**What the test cases are about:** two calls at the same second (10 and 10) both count. The end belongs to it: that is why there is `bisect_right` at the end and `bisect_left` at the beginning. And whoever does not exist gets 0 and not an error. I would ask one thing: do calls count that arrive before the registration? Here, they do not.\n\n**How fast?** Logging: immediately. Counting: with a million calls, about 20 steps for each end.\n\n**And now for real, with a language model.** Three things break the simple version:\n1. **You pay per token, not per call.** A price of 0.20 euros for a million tokens is far less than a cent for each request. So I add up the *tokens* as whole numbers, and only calculate the money at the very end, once. If you round each call to cents, you give everything away or charge far too much.\n2. **Prices change.** Each entry therefore needs the price that applied *at that time*. Otherwise, the bill for March changes in May.\n3. **Messages come twice or late.** Then the list is no longer sorted, and the same call is in it twice. Each entry needs a number of its own, and late ones are sorted in.\n\nWith millions of customers, nobody keeps all individual calls in memory. Then there are sums per hour, and only the two hours at the edges are looked up exactly.",
+      "followUps": [
+        "The customer disputes the bill. What do you have to be able to show?",
+        "How would you deduct refunds?",
+        "What changes if there are three price levels instead of one?"
+      ],
+      "mistakes": [
+        "Decimals for money.",
+        "Counting through the whole list for each question.",
+        "Rounding every single call."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/about-claude/pricing",
+        "https://aiconceptory.vercel.app/learn/production/llmops/cost-engineering"
+      ],
+      "reported": [
+        {
+          "company": "Zapier",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-api-billing-and-usage-system-with-free-quotas"
+        }
+      ]
+    },
+    {
+      "id": "ten-times-better-ten-times-dearer",
+      "tier": "often",
+      "question": "A new model can do ten times as much, and costs ten times as much. What do you do?",
+      "tests": "Clarify both tens; cost per completed task not per call; which tasks gain; segment; unit economics; packaging; limits; default vs opt-in; time decay of price; guardrails; decision triggers.",
+      "answer": "**The two tens do not cancel each other out. The higher price applies to every request, the better skill only to those at which the old model fails. So I look for exactly these, and offer the new model there. I replace nothing.**\n\n*Example: a program that helps small firms with their tax return. 100,000 questions a month.*\n\n**First, I ask back.** Ten times as much *of what*? If the old one gets 90 of 100 right, \"ten times better\" can at most mean: 1 mistake instead of 10. And ten times dearer: for us, per question?\n\n**Then I divide up the questions:**\n\n| Kind (share) | Old, 1 cent | New, 10 cents | What is a right answer worth? |\n|---|---|---|---|\n| \"Until when?\" (70%) | 99% right | 99% | Little |\n| \"May I deduct this?\" (25%) | 90% | 98% | A phone call saved: 4 euros |\n| Checking a whole return (5%) | 40% | 90% | A tax adviser saved: 60 euros |\n\nFor the first row, the new one brings nothing. For the second one, 9 cents more buy 8% × 4 euros = 32 cents. Worth it. For the third one, 9 cents more buy 50% × 60 euros = 30 euros. That is not an improvement, that is a **new product**.\n\n**So my decision is:**\n1. Everything simple stays with the old model.\n2. \"May I deduct this?\" goes to the new one, after a trial with 5% of the people.\n3. \"Have your return checked\" is sold separately. At a price per return, not in the monthly fee. If it were included without a limit, the most active customers would eat up the profit.\n\nIf I had moved *everything*, it would be 10,000 euros instead of 1,000. With the division, it is 700 + 2,500 + 500 = 3,700 euros.\n\n**What would change my mind?** I write it down beforehand. If fewer than 3% buy the check within three months, we stop. If the new model becomes three times cheaper, which often happens within a year, I calculate the first row again.\n\n**Two dangers:** a mistake in the second row can be *worse* than none at all, as people rely on it. So there is a source with every answer. And: customers see \"the better model\" and want it everywhere. I would talk about *what* one gets and not about the name of the model.",
+      "followUps": [
+        "Usage grows faster than income. What do you change first?",
+        "A competitor offers the same for a third. And now?",
+        "When do you switch off the old model?"
+      ],
+      "mistakes": [
+        "Calculating 10 divided by 10 = 1 and shrugging.",
+        "Moving everything to the new model.",
+        "Offering it without a limit in a monthly fee."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/about-claude/pricing",
+        "https://ophyai.com/blog/interview-tips/ai-engineer-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/llmops/cost-engineering"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/releasing-and-pricing-an-ai-model-with-tenfold-capability-at-tenfold-cost"
+        }
+      ]
+    },
+    {
+      "id": "three-percent-and-angry-customers",
+      "tier": "senior",
+      "question": "Your cascade has reported 3% errors for months. But complaints are rising. How can both be true, and how do you find the real number?",
+      "tests": "Metric computed through own verifier; blind spot grows as small model improves; retraining on rejects makes it worse; audit sample from accepted ones independent; stratified estimate; interval; fix door; paper; who grades; cadence.",
+      "answer": "**Because the 3% come from the same check that lets the answers through. What it does not recognise as wrong does not appear in its statistics. I need a number that does not go through this door: a random sample of the accepted answers, graded by people.**\n\n*Example: a radio station has contributions sorted by topic. A small model proposes, a judge checks, doubtful cases go to a big model.*\n\n**How the blind spot arises.** The judge waves through 80 of 100. Among these are answers that sound convincing and are wrong. For the judge, they are \"right\". It reports what it has *found*, not what is there.\n\n**What I do today:** I take 200 of the accepted ones at random, and two people grade them, without seeing what the judge said. 22 are wrong. In addition, I take 100 of those that went to the big model: 4 wrong.\n\n```python\nimport math\naccepted, n1, wrong1 = 0.80, 200, 22\nmoved_up, n2, wrong2 = 0.20, 100, 4\np1, p2 = wrong1 / n1, wrong2 / n2\ntotal = accepted * p1 + moved_up * p2\nspread = 1.96 * math.sqrt(accepted**2 * p1 * (1 - p1) / n1 + moved_up**2 * p2 * (1 - p2) / n2)\nprint(f\"{100 * total:.1f}% (between {100 * (total - spread):.1f} and {100 * (total + spread):.1f})\")\n# 9.6% (between 6.0 and 13.2)\n```\n\nSo not 3%, but around 10%. Even the lower end is far above it. The complaints were right.\n\n**Why has it been rising?** Three suspects:\n1. **The small model has got better.** This sounds absurd, but it has been measured. With the same judge, the share of mistakes that were waved through rose from 12% to 55% when the small model became larger. Fewer mistakes, but more elegant ones.\n2. **It was trained on what the judge rejected.** Then it learns to please the judge, and not to be right. In the same study, this made the real error rate climb to 32%, and the dashboard still showed 3%.\n3. **The contributions have changed,** and the judge has never seen the new topics.\n\n**What I change:**\n- The 22 wrong ones show a pattern. Often, one can make a *rule in code* out of it: \"place name in the text, but topic 'international'\". Code cannot be persuaded.\n- A better judge? Yes, but calculated. In the study, a very strong one found almost everything, but then sent 46% upwards. The saving was gone.\n- And for good: 100 random accepted answers every week, graded by people. This number is at the top. The old one is now called \"found by the judge\".\n\n**What I say openly:** for some time, we have reported a number that could not go wrong. That was my mistake, and not that of the model.",
+      "followUps": [
+        "Grading costs time. How do you get by with fewer than 100 a week?",
+        "The two people disagree on 15%. What does this mean for the 10%?",
+        "May you train the small model on the 22 mistakes?"
+      ],
+      "mistakes": [
+        "Letting the same judge grade the sample.",
+        "Only sampling answers that moved up.",
+        "Taking a stronger judge without calculating the costs again."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2609.01345",
+        "https://eugeneyan.com/writing/llm-evaluators/",
+        "https://arxiv.org/abs/2605.06350",
+        "https://aiconceptory.vercel.app/learn/production/llmops/cost-engineering"
+      ],
+      "reported": []
+    },
+    {
+      "id": "suddenly-everything-moves-up",
+      "tier": "senior",
+      "question": "On Saturday, the share of requests that go to the expensive model jumped from 25% to 85%. Nobody released anything. What are the possible reasons, and what do you do in the first hour?",
+      "tests": "Hypotheses: small model/provider change or outage, format break, validator, input mix, threshold, attack forcing escalation; contain spend first w/ cap; slice; replay; attack signs; circuit breaker; escalate budget; degrade to human/form.",
+      "answer": "**First, I limit the damage, then I look for the reason. The expensive model gets a ceiling. After that, one question sorts the suspects: do all requests move up, or only a certain kind?**\n\n*Example: a chain of dental practices. A small model reads e-mails and proposes appointments.*\n\n**Minutes 0 to 10: a ceiling.** The big model costs 20 times as much. At 85% instead of 25%, the day costs three times as much. So: at most 40% may move up. What is beyond that does *not* go to the small model without a check. It lands with the reception, with the note \"please read\". Slower, but not wrong.\n\n**Minutes 10 to 40: divide up.**\n\n| What I see | Suspect | How I check it |\n|---|---|---|\n| Everything fails, from one minute to the next | The small model answers differently or not at all | Send 20 old e-mails with known answers |\n| Always the same rule fails | The rule itself: a date, a list, a certificate | Read the rejected answers |\n| Only one language, one practice | The mixture of the e-mails has changed | Compare by group with last Saturday |\n| Few senders, similar strange texts | Somebody is doing it on purpose | Look at the senders |\n\n**The first row is more frequent than one thinks.** \"Nobody released anything\" only applies to *us*. If a name like \"latest\" is used, the provider can exchange the model without our doing anything. And if the small one cannot be reached at all, many programs treat that as \"not good enough, move up\".\n\n**The last row really exists.** In a cascade, one can cause costs without breaking in. One writes texts that look difficult: contradictory, half in another language, with strange characters. Each request then costs twenty times as much. It has been shown in studies that such texts can be constructed deliberately. A limit on the *total number* of requests does not help, as there are not many. What helps is a limit per sender on the *expensive* ones.\n\n**The solution in our example:** on Saturday, a rule had failed that checks whether the proposed date is \"within the next 6 months\". The list of public holidays ended on 31 December. Every date in January was \"unknown\", so every e-mail moved up. The model had been innocent.\n\n**What stays:**\n- An alarm for the share that moves up, compared with the same weekday, *in both directions*. If it falls to 5%, this is no reason to be happy. Perhaps the check is broken.\n- \"Not reachable\" and \"not good enough\" are two different paths.\n- The ceiling is always there, and not only after an accident.",
+      "followUps": [
+        "The share falls from 25% to 5%. What do you do?",
+        "How do you choose the ceiling?",
+        "How do you tell an attack from a new group of customers?"
+      ],
+      "mistakes": [
+        "Looking for the reason first and letting the bill run on.",
+        "Lowering the limit so that fewer requests move up.",
+        "Assuming that nothing has changed, as nobody released anything."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2606.15308",
+        "https://arxiv.org/abs/2609.00035",
+        "https://learnandbuildai.com/interview/llmops",
+        "https://aiconceptory.vercel.app/learn/production/llmops/cost-engineering"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-forecast-for-finance",
+      "tier": "senior",
+      "question": "Finance asks: \"What will the assistant cost next year, if we have five times as many customers?\" Your colleague says: \"Five times as much.\" What do you answer?",
+      "tests": "Drivers tree: customers x active share x conversations x turns x tokens(growing with history) x price; nonlinear history; price falls; cache share rises with traffic; committed limits; ranges/scenarios; biggest uncertainty; unit cost vs revenue; checkpoints; budget rule.",
+      "answer": "**I give a range, and say what it depends on. \"Five times\" is only right if each customer uses it exactly as much as today, and that is almost never the case. The biggest surprise is usually not the number of customers but the length of the conversations.**\n\n*Example: a language school. Learners practise conversations with an assistant.*\n\n**Costs = learners × conversations per learner × costs per conversation.** I look at each factor separately.\n\n**The last one is treacherous.** In a conversation, the model reads everything said so far again with each sentence. Twice as long does not mean twice as dear:\n\n```python\ndef conversation(turns, fixed=3_000, per_turn=250, answer=120, read=2.0, cached=0.2, write=10.0, cache=True):\n    euros = 0\n    for t in range(turns):\n        old, new = fixed + t * per_turn, per_turn - answer\n        euros += (old * (cached if cache else read) + new * read + answer * write) / 1e6\n    return 100 * euros\n\nfor turns in [5, 10, 20, 40]:\n    print(turns, \"turns:\", round(conversation(turns), 2), \"cents, without cache:\", round(conversation(turns, cache=False), 2))\n# 5 turns: 1.08 cents, without cache: 4.23\n# 10 turns: 2.29 cents, without cache: 9.71\n# 20 turns: 5.07 cents, without cache: 24.42\n# 40 turns: 12.14 cents, without cache: 68.84\n```\n\nFrom 5 to 40 turns is 8 times as long, and with the cache 11 times as dear. Without it, 16 times. If the learners like the assistant, they talk for longer. **Success makes it more expensive per person.**\n\n**Then I calculate three cases** (today: 2,000 learners, 12 conversations a month of 10 turns, so about 550 euros a month):\n\n| | Low | Middle | High |\n|---|---|---|---|\n| Learners | 10,000 | 10,000 | 10,000 |\n| Conversations a month | 8 | 12 | 20 |\n| Turns | 10 | 12 | 20 |\n| Prices | a third lower | same | same |\n| **Euros a month** | **1,200** | **3,400** | **10,100** |\n\nBetween low and high there is a factor of 8, and *none of it* comes from the number of customers. That is the real answer to finance: \"I can tell you the middle. But if you want to know whether it will be 1,200 or 10,000, we need to watch the length of the conversations.\"\n\n**What I offer in addition:**\n- **A price per head:** 34 cents per learner and month in the middle case. With a fee of 12 euros, this is no problem, and even the high case is not (1 euro).\n- **A limit that carries us:** after 40 turns, the assistant ends the conversation in a friendly way. This also cuts off the upper end of the calculation.\n- **A date:** in March, I compare it with reality. If we are above 5,000, I come by myself.\n\n**What I leave out on purpose:** I do not promise that prices will fall. They have done so often, but I cannot put this into a plan. It is only in the low case, and labelled as such.",
+      "followUps": [
+        "Which number do you put into the budget: the middle or the high one?",
+        "1% of the learners cause 30% of the costs. What do you do?",
+        "From when on would you think about a model of your own?"
+      ],
+      "mistakes": [
+        "Simply multiplying today's costs by five.",
+        "One number without a range.",
+        "Forgetting that the history is read again each time."
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/about-claude/pricing",
+        "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+        "https://www.stratascratch.com/blog/50-llm-interview-questions-and-answers",
+        "https://aiconceptory.vercel.app/learn/production/llmops/cost-engineering"
+      ],
+      "reported": []
+    }
+  ]
+}

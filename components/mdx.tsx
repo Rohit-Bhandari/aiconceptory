@@ -139,6 +139,8 @@ import { RetryWave } from '@/components/lesson/RetryWave';
 import { OneLineLess } from '@/components/lesson/OneLineLess';
 import { SlowSlide } from '@/components/lesson/SlowSlide';
 import { WhichClock } from '@/components/lesson/WhichClock';
+import { LeverStack } from '@/components/lesson/LeverStack';
+import { NewBase } from '@/components/lesson/NewBase';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -311,6 +313,8 @@ export function getMDXComponents(components?: MDXComponents) {
     OneLineLess,
     SlowSlide,
     WhichClock,
+    LeverStack,
+    NewBase,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,
