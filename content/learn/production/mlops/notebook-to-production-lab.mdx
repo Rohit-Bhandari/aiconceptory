@@ -3,10 +3,302 @@ title: "Lab: notebook to production"
 description: "Take a trained model to a tested, Dockerised and monitored service with CI."
 id: "21-notebook-to-production-lab"
 number: "21.14"
-status: planned
+status: published
 hot: false
 lab: true
 minutes: 30
 difficulty: advanced
 topics: ["Refactor notebook into code","Tests and Docker image","CI pipeline","Monitoring"]
 ---
+
+If any code in the world is written carefully, it must be the code behind articles in *Nature*, one of the most famous scientific journals. In 2026, researchers tried to run 19 notebooks that belonged to such articles. **Two** of them still worked.
+
+These were not careless people. A notebook is simply made for thinking, and not for running at noon every day while nobody is watching.
+
+This is exactly what a mountain hut needs. Every day at noon, the cook has to decide: how many dinners tonight? Those who have booked do not always come, and when the sun shines, twenty more people are suddenly at the door. Jonas has built a model for this, in a notebook, on his laptop. "Off by only 3.4 dinners!" The cook is delighted. *"And how do I get the number when Jonas isn't here?"*
+
+In this lab, you turn it into a service: tested, packed in a container, checked automatically, and with an alarm. It is the whole module in one small project.
+
+In interviews, this is one of the most frequent tasks. OpenAI hands you messy code: "Tidy this up." Meta wants a small web service. Capital One asks what is wrong with this script, and for three tests. By the end of this lab you will be able to:
+
+- turn a notebook into code without breaking it by accident,
+- find the mistakes that a notebook hides,
+- pack a service so that it is small and quick to build,
+- let a computer check every change, and notice when the world changes.
+
+**The finished project is on GitHub:** [labs/hut-dinners](https://github.com/Rohit-Bhandari/aiconceptory/tree/main/labs/hut-dinners). You can copy it and use it as a template. You need [uv](https://docs.astral.sh/uv/), and for one step Docker.
+
+*The hut and its data are invented. Studies and versions are as of December 2026: Python 3.13, FastAPI 0.169, uv 0.14.*
+
+## Refactor notebook into code
+
+Here is what Jonas's notebook looks like. Read the numbers in the brackets from top to bottom:
+
+```text
+[ 3]  df = pd.read_csv('C:/Users/jonas/Desktop/dinners.csv')
+[14]  df['weekend'] = pd.to_datetime(df['day']).dt.dayofweek >= WEEKEND_FROM
+[ 6]  WEEKEND_FROM = 5
+[13]  WEEKEND_FROM = 4   # friday counts too!
+[15]  X = df[['booked_at_noon', 'weekend', 'rain_measured', 'rain_and_booked']] …
+[16]  model = LinearRegression().fit(X_train, y_train)
+      off by 3.4 dinners
+```
+
+These numbers say in which order Jonas really ran the cells. It is a small detective story:
+
+<VideoEmbed id="wnJ4AnVp2kI" title="The number in the brackets is a receipt" credit="Beyond Code & Karma" start={96} end={146} />
+
+If you run the page from top to bottom, it crashes at the second cell: `WEEKEND_FROM` does not exist yet.
+
+### Step 1: first a safety net
+
+The strongest urge now is to improve everything at once. Resist it. **Refactoring** means: a different shape, the *same* behaviour. If you tidy up and correct at the same time, and the numbers change, you do not know why.
+
+So first restart the notebook, put the cells in order, and write down what comes out for 20 days. These answers are your safety net. After each step of tidying up, they have to be exactly the same. Even if they are wrong! You correct them afterwards, one by one, on purpose.
+
+### Step 2: one file, one task
+
+| File | Task | Does not do |
+|---|---|---|
+| `data.py` | Read the file and check it | Calculate |
+| `features.py` | Turn inputs into numbers | Read files |
+| `train.py` | Learn, take the exam, save | Answer questions |
+| `service.py` | Answer questions | Learn |
+| `monitor.py` | Ask five questions every morning | Repair anything |
+
+The most important one is `features.py`. Training *and* service use it, so they cannot calculate differently. You know this mistake from [feature stores](/learn/production/mlops/feature-stores): here, one shared file is enough.
+
+```python
+import datetime as dt
+USUAL_BOOKED = 36                                   # for days on which the list is missing
+
+def features(day: dt.date, booked: int | None, rain_forecast: float) -> list[float]:
+    if booked is None:
+        booked = USUAL_BOOKED
+    if booked < 0 or rain_forecast < 0:
+        raise ValueError("bookings and rain cannot be negative")
+    weekend = day.weekday() >= 4                    # Friday, Saturday, Sunday
+    return [float(booked), float(weekend), float(rain_forecast), booked * rain_forecast]
+
+print(features(dt.date(2026, 8, 7), 40, 2.0))       # [40.0, 1.0, 2.0, 80.0]
+```
+
+Look at how little there is in it. No file, no global variable, nothing from outside. What goes in is in the brackets, and what comes out follows `return`. That is why you can test it in a millisecond.
+
+Do you have to give up notebooks now? No, they are still the best place for trying things out. Only the direction matters:
+
+<VideoEmbed id="gscmxAC1Dhc" title="Explore in the notebook, then move it" credit="Georgii Kharlampiiev" start={449} end={473} />
+
+### Step 3: the mistake that comes to light
+
+While writing `features.py`, you have to give each input a name and ask: *where does it come from at noon?*
+
+- `booked`: from the list. Good.
+- `weekend`: from the calendar. Good.
+- `rain_measured`: the rain that was **measured in the evening**.
+
+At noon, nobody can know it! Jonas's model had looked into the future. The service will only get a *forecast*, and that is sometimes wrong. So let's measure again honestly:
+
+| What the notebook did | Off by |
+|---|---|
+| Measured rain, exam on random days | **3.4** |
+| Forecast instead of measured rain | 6.4 |
+| … and the exam on the last summer, which the model has never seen | **6.8** |
+| For comparison, the cook's old rule: "bookings plus 14" | 8.4 |
+
+The model has not got worse. It was *never* better than 6.8. You have only found out now, instead of in August with 20 dinners too few. And it is still clearly better than the rule, so it is worth going on.
+
+This happens in nearly every project of this kind. **Tidying up is not cosmetics. It is the first real check.**
+
+## Tests and Docker image
+
+There are 29 tests in the project, and together they take a few seconds. You know the kinds from the [lesson on testing](/learn/production/mlops/testing-ml-systems). These four are the most valuable ones here:
+
+| Test | What it prevents |
+|---|---|
+| `rain_measured` does not exist in the data that the model sees | That somebody builds the old mistake in again |
+| Service and training say the same for 30 real days | Two different calculations |
+| `rain = -1` or `booked = 5000` → an error, and not a number | Nonsense that looks like an answer |
+| More bookings → not fewer dinners | A model that has learned something absurd |
+
+The first one is the most important idea: **every mistake that you find becomes a test.**
+
+### The service
+
+```python
+MODEL = load(Path(os.environ.get("MODEL_PATH", "model/model.json")))     # once at the start
+app = FastAPI(title="Dinners at the hut")
+
+class Evening(BaseModel):
+    day: dt.date
+    booked: int | None = Field(default=None, ge=0, le=120)               # 5000 is refused here
+    rain_forecast: float = Field(ge=0, le=200)
+
+@app.post("/predict")
+def dinners(e: Evening) -> dict:
+    answer = {"dinners": predict(MODEL, features(e.day, e.booked, e.rain_forecast)), "version": VERSION}
+    log.info(json.dumps({"event": "prediction", **e.model_dump(mode="json"), **answer}))
+    return answer
+```
+
+Three details that interviewers look for:
+
+- The model is loaded **once**, and not with each question.
+- `Evening` describes what is allowed. FastAPI refuses everything else by itself, with an understandable message.
+- Each answer carries its **version**, and leaves a line in the log. You will need both at the end.
+
+### What belongs in the parcel?
+
+Here is a decision that saves a lot. The model is only five numbers: a start and four weights. So `train.py` saves it as a small text file, and the service multiplies by itself. It needs *no* scikit-learn at all:
+
+| | Size of the packages |
+|---|---|
+| For developing: scikit-learn, tests, tools | 229 MB |
+| For the service | **13 MB** |
+
+With a large model this does not work so easily. There, you use [ONNX](/learn/production/mlops/packaging-serving) for the same purpose. The question stays the same: *what does the service need in order to answer?* Not: *what did I need in order to train?*
+
+Hardly anybody asks this. In a study from 2026, nearly 2,000 Dockerfiles from ML projects were examined. The average image was **10.3 GB**. And when something was built again, **71%** of the work was for nothing: the same packages, installed once more.
+
+Why does this happen? Docker remembers each line. But if one has to be done again, all the lines *after* it are done again too:
+
+<VideoEmbed id="xAl9idkVo8s" title="One changed line, and everything is installed again" credit="DevOps Simplified" start={61} end={139} />
+
+Try it out. What is it like for you, if you change one line in the code ten times a day?
+
+<BuildAgain />
+
+So our Dockerfile has two parts. In the *workshop*, everything is installed. Into the *parcel* goes only the result:
+
+```dockerfile
+FROM python:3.13-slim AS build
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /bin/uv
+WORKDIR /app
+COPY pyproject.toml uv.lock ./                          # changes rarely, takes long: so first
+RUN uv sync --locked --no-dev --no-install-project
+COPY src ./src                                          # changes often: so last
+RUN uv sync --locked --no-dev --no-editable
+
+FROM python:3.13-slim
+WORKDIR /app
+COPY --from=build /app/.venv ./.venv
+COPY model/model.json ./model/model.json
+ENV PATH="/app/.venv/bin:$PATH"
+USER 1000                                               # not as administrator
+CMD ["uvicorn", "hut.service:app", "--host", "0.0.0.0", "--port", "8000"]
+```
+
+`--locked` means: exactly the versions in `uv.lock`, or stop. Without it, you get whatever is newest on that day, and one morning something breaks although nobody has changed anything. (The file in the project also has a health check and the version number.)
+
+## CI pipeline
+
+Up to now, everything depends on *you* remembering to start the tests. **CI** hands this over to a computer: with every change, it takes a fresh machine and does everything from the beginning. In a project on GitHub, one file is enough for this:
+
+<VideoEmbed id="sVbFyesPmEo" title="From the push to the red cross" credit="islandops" start={15} end={93} />
+
+Our file `.github/workflows/hut-dinners.yml` does this, in this order:
+
+| Step | Stops if |
+|---|---|
+| Install from `uv.lock` | The list does not match |
+| Tidy? | The code is formatted differently |
+| **Tests** | One of the 29 fails |
+| **Train and take the exam** | Not at least 15% better than the cook |
+| Build the image | A file is missing |
+| **Start it and ask it, like a customer** | No answer, or `-5` mm of rain is accepted |
+| Show the size | (never) |
+
+The steps go from quick to slow, so that a typing mistake is reported after seconds. And two of them are different from an ordinary project:
+
+**The model has to take an exam.** This is one `if` in `train.py`. If the model is not clearly better than the simple rule, the program ends with an error, and nothing is saved. A bad model never even gets into the parcel:
+
+```python
+if report["error"] > report["error_rule"] * (1 - 0.15):
+    print("STOP: not clearly better than the cook's rule. No model was saved.")
+    return 1                                            # anything but 0 stops the pipeline
+```
+
+Training here only takes a second. If yours takes hours, train separately, and let CI only test with 200 rows that everything runs through.
+
+**The finished parcel is tested,** and not just the code. The container is started and gets a real question. This finds what no other test can: a forgotten file, a wrong path, a port that is not open.
+
+### Four habits
+
+1. **Pin foreign building blocks** to their long number (`actions/checkout@3d3c42e…`) and not just to `v7`. A name can be moved to something malicious, a number cannot.
+2. **As few rights as possible.** Ours may only read (`permissions: contents: read`).
+3. **No passwords in the file.** They belong in the settings, under *Secrets*.
+4. **Do not get used to red.** If CI is red for days, nobody looks any more. And it is not always your fault: in a study of 30 million runs, a third of the red phases began *without any change to the code*. A download server is down, or a package has disappeared. So first read the message, and only then search in your code.
+
+The computers for this are free on GitHub for public projects.
+
+## Monitoring
+
+The container is running in the valley, and the cook gets the number every day at noon. Now comes the part that nobody sees in a demo.
+
+In the [lesson on monitoring](/learn/production/mlops/monitoring-drift), you had thousands of values per day. Here it is **one**. All the clever statistics are useless with this. So `monitor.py` asks five simple questions every morning:
+
+| Question | What it finds |
+|---|---|
+| Was there a prediction yesterday? | Service down, or nobody asked |
+| Was the booking list missing on 3 of the last 14 days? | The connection to the booking system |
+| Has the forecast been "0 mm" for 14 days? | The weather service is broken and politely sends zeros |
+| Two weeks: twice as far off as usual? | Something big has changed |
+| Four weeks: worse than the **cook's rule**? | We would be better off *without* the model |
+
+How do you know that these are the right numbers: 14 days, 4 weeks, twice? Not by feeling. **You play the old summers again,** morning by morning, and see when it would have rung. This is a test like any other one in the project, and it was a surprise.
+
+In the first version, the last question looked at *two* weeks instead of four. It rang on 23 days in three completely normal summers. Whoever gets such messages turns them off in the second week. With four weeks: not once.
+
+And the comparison with the cook had a gap. When 35% more guests came in the test, it stayed silent. Of course: then the cook's rule is wrong too! That is why the fourth question was added. No single alarm finds everything.
+
+You already have what is needed for it: the line in the log.
+
+```text
+{"event": "prediction", "day": "2026-08-07", "booked": 40, "rain_forecast": 0.0, "dinners": 66, "version": "abc1234"}
+```
+
+Everything is in it: what was asked, what was answered, and *which version* it was. In the evening, the cook writes down the real number. More is not necessary.
+
+### And when the alarm rings?
+
+This must be clear beforehand, in three lines, on the kitchen wall:
+
+1. **Today:** take the rule, bookings plus 14. Dinner is at seven, model or no model.
+2. **Tomorrow:** look at the last ten lines of the log. Is it an input? It nearly always is.
+3. **If the change was ours:** start the previous version. Since every image carries its number, this is one command.
+
+**Three weeks later,** the third question rang. 0 mm for 14 days, and it was pouring outside. The weather service had moved its address. The old one still answered: with zeros. The cook had long since switched to the rule, as they had looked out of the window. But next summer, somebody else will be cooking.
+
+## Notebook
+
+In the notebook, you do the most important steps on a small scale. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- run Jonas's cells in his order, and in yours,
+- tidy up with a safety net, and find the look into the future,
+- build in five mistakes on purpose, and see which ones the tests catch,
+- simulate a summer in which the weather service breaks, and one in which nothing happens.
+
+<OpenInColab notebook="notebooks/mlops/notebook-to-production-lab.ipynb" />
+
+**And then the real thing.** Copy the [project](https://github.com/Rohit-Bhandari/aiconceptory/tree/main/labs/hut-dinners), and do this:
+
+1. Get all the tests to run with `uv run pytest`.
+2. Build in `rain_measured` again. Which test stops you?
+3. Add an input, such as "public holiday". Where do you have to change something, and where not?
+4. Replace the hut by a notebook of your own. This is the project that you can talk about in an interview.
+
+### Common mistakes
+
+- **Tidying up and correcting at the same time.**
+- **Copying the features** into the service instead of sharing them.
+- **An input that does not exist yet** at the time of the question.
+- **Loading the model with each request.**
+- **`COPY . .` before installing.**
+- **Everything needed for training** in the image.
+- **Only testing the code,** and not the finished container.
+- **No line in the log,** and later nobody knows what was asked.
+- **An alarm that was never tried out** on the past.
+
+## Interview questions
+
+<InterviewQA lesson="21-notebook-to-production-lab" />

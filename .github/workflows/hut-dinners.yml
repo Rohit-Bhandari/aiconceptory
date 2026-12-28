@@ -1,0 +1,50 @@
+# The CI pipeline of lesson 21.14. It only runs when something in the lab changes.
+name: hut-dinners
+on:
+  push:
+    branches: [main]
+    paths: ["labs/hut-dinners/**", ".github/workflows/hut-dinners.yml"]
+  pull_request:
+    paths: ["labs/hut-dinners/**", ".github/workflows/hut-dinners.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: labs/hut-dinners
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+      - name: Install exactly what is in uv.lock
+        run: uv sync --locked
+      - name: Tidy?
+        run: uv run ruff check . && uv run ruff format --check .
+      - name: Tests
+        run: uv run pytest -q
+      - name: Train, and stop if the model is not clearly better than the cook
+        run: uv run python -m hut.train
+      - name: Build the image
+        run: docker build --build-arg VERSION="${GITHUB_SHA::7}" -t hut .
+      - name: Start it and ask it, like a customer
+        run: |
+          docker run -d --name hut -p 8000:8000 hut
+          for i in $(seq 20); do curl -sf localhost:8000/health && break; sleep 1; done
+          curl -sf localhost:8000/health | grep '"ok":true'
+          curl -sf localhost:8000/predict -H 'content-type: application/json' \
+            -d '{"day": "2026-08-07", "booked": 40, "rain_forecast": 0}' | grep '"dinners":'
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8000/predict -H 'content-type: application/json' \
+            -d '{"day": "2026-08-07", "booked": 40, "rain_forecast": -5}')" = 422
+          docker logs hut | grep '"event": "prediction"'
+      - name: How big is it?
+        run: docker image inspect hut --format '{{.Size}}' | awk '{printf "%.0f MB\n", $1/1e6}' | tee -a "$GITHUB_STEP_SUMMARY"

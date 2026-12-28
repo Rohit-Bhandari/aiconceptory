@@ -1,0 +1,347 @@
+{
+  "lesson": "21-notebook-to-production-lab",
+  "researched": "2026-12-28",
+  "questions": [
+    {
+      "id": "five-lines-five-problems",
+      "tier": "must",
+      "question": "Here is a script that adds up a column of a CSV file: fixed path, global variable, `if x == ''`, `print` instead of `return`. Name at least five problems, tidy it up, and write three tests.",
+      "tests": "Capital One: global path, unused global, loads whole file, == '' vs NaN bug, prints not returns, runs on import, no col check, float money, loop; refactor small pure; ValueError vs assert; 3 tests; complexity; keep behaviour vs fix; order.",
+      "answer": "**The worst problem is not the ugly one, but the wrong one: empty cells become \"not a number\" when reading, so the check for an empty text never applies, and the whole sum becomes \"not a number\". I name the problems by severity, then separate reading from calculating, and then the tests write themselves.**\n\n```\nDATA_PATH = 'data.csv'\nresult = None\ndef compute_total(col):\n    df = pd.read_csv(DATA_PATH)\n    total = 0\n    for x in df[col]:\n        if x == '': total += 0\n        else: total += float(x)\n    print(total)\ncompute_total('amount')\n```\n\n**What is wrong, by severity:**\n\n| | Problem | Consequence |\n|---|---|---|\n| **Wrong** | `x == ''` never applies, as pandas makes `nan` out of empty cells | Result: `nan` |\n| **Dangerous** | The last line runs when somebody only *imports* the file | A test starts the job |\n| **Hinders** | `print` instead of `return` | Nobody can use or test the result |\n| **Hinders** | Path fixed inside, only works in one folder | Not testable with small data |\n| Ugly | `result` is never used, reads all columns, slow loop | |\n\n**Tidied up:**\n\n```python\nimport csv, io\ndef total(rows, column):\n    rows = list(rows)\n    if rows and column not in rows[0]: raise ValueError(f\"no column '{column}'. There are: {', '.join(rows[0])}\")\n    result = 0.0\n    for number, row in enumerate(rows, start=2):                      # line 1 is the header\n        text = (row[column] or \"\").strip()\n        if not text: continue                                         # decision: empty counts as nothing\n        try: result += float(text)\n        except ValueError: raise ValueError(f\"line {number}: '{text}' is not a number\") from None\n    return result\ndef read(text): return csv.DictReader(io.StringIO(text))             # in real life: an open file\n\ndef test_ordinary(): assert total(read(\"amount,shop\\n10,a\\n2.5,b\\n\"), \"amount\") == 12.5\ndef test_empty_cells(): assert total(read(\"amount,shop\\n10,a\\n,b\\n\"), \"amount\") == 10\ndef test_nonsense_says_where():\n    try: total(read(\"amount,shop\\n10,a\\nten,b\\n\"), \"amount\")\n    except ValueError as e: assert \"line 3\" in str(e)\n    else: assert False, \"should have been refused\"\nfor test in (test_ordinary, test_empty_cells, test_nonsense_says_where): test(); print(test.__name__, \"ok\")\n# test_ordinary ok\n# test_empty_cells ok\n# test_nonsense_says_where ok\n```\n\n**Why is reading separate from calculating?** `total` does not know where the rows come from. So the tests need no file, and take no time.\n\n**`assert` or an exception?** `assert` is for \"this cannot happen, otherwise I have made a mistake in my thinking\". It can be switched off when Python is started. Bad *data* are to be expected, and so they get a real exception with a line number.\n\n**The decision that I would not make alone:** does an empty cell count as 0? For donations perhaps, but not for measurements. The old code *wanted* this, so I keep it, but say it out loud.\n\n**In which order?** First a test that shows the `nan`. Then tidy up. Then correct. This way, I can prove at every step what has changed.\n\n**With pandas,** it would be a single line: `pd.read_csv(path, usecols=[col])[col].sum()`. It is quicker, and skips empty cells silently. For large files I would take this, plus a check of how many were skipped.",
+      "followUps": [
+        "The file has 50 GB. What changes?",
+        "The amounts are money. What bothers you now?",
+        "How would you make a command for the terminal out of it?"
+      ],
+      "mistakes": [
+        "Only naming style problems.",
+        "Overlooking the `nan`.",
+        "Tests that need a real file."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/refactor-code-and-enforce-robustness",
+        "https://github.com/Rohit-Bhandari/aiconceptory/tree/main/labs/hut-dinners",
+        "https://aiconceptory.vercel.app/learn/production/mlops/notebook-to-production-lab"
+      ],
+      "reported": [
+        {
+          "company": "Capital One",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/refactor-code-and-enforce-robustness"
+        }
+      ]
+    },
+    {
+      "id": "the-demo-was-a-success",
+      "tier": "must",
+      "question": "Your prototype has convinced everybody. \"Great, when does it go live?\" How do you get from there to a product?",
+      "tests": "Cresta: what did it prove; gaps list ranked; gates; decide rewrite vs harden; keep eval set & learnings; owner; failure behaviour; security; load; data contracts; first small release; rollback; say date w/ ranges; what not to do.",
+      "answer": "**First I clear up what the prototype has really proved. Usually only: \"It works for our ten examples, if I am sitting next to it.\" Then I make a list of the gaps, sort them by the damage they can cause, and turn the worst ones into conditions for going live. And I begin with a small group of real users, not with a complete rebuild.**\n\n*Example: a tool reads damage reports for a tram company and suggests which workshop is responsible. The demo was brilliant.*\n\n**1. What do we know, and what not?**\n\n| Proved | Not proved |\n|---|---|\n| 9 of 10 suggestions were right | On reports that I *chose myself* |\n| People want it | Whether they would notice mistakes |\n| It takes 2 seconds | With one user |\n\n**2. The gaps, sorted by damage and uncertainty:**\n\n| Gap | Condition for going live |\n|---|---|\n| Is it right for *all* reports? | 300 random old reports, over 85%, brakes over 98% |\n| What if it is wrong? | A person confirms. Brakes always go to people as well |\n| What if it fails? | The old list by hand, tried out once |\n| Who looks after it? | A name. Without a name, no launch |\n| Personal data in the reports? | Checked by the data protection officer |\n| 200 users at once | Load test with 400 |\n| Nobody understands the code | The core tidied up and tested |\n\nWithout the first condition, all the others are pointless. So it comes first: two days, and it may turn out that the project is over.\n\n**3. Rebuild or tidy up?** I keep what was *learned*: the examples, the prompts or features, the exam. I look at the code part by part. The calculating core is often good. The web interface from a weekend is thrown away. \"We'll rewrite everything properly\" takes three times as long as expected, and in the end does the same thing.\n\n**4. In small steps:**\n- *Weeks 1 and 2:* exam with 300 reports, tidied-up core, tests.\n- *Weeks 3 and 4:* container, automatic checks, log, alarm, way back. One workshop uses it, and everything is confirmed by a person.\n- *Weeks 5 to 8:* all the workshops, one per week.\n\n**5. What do I say to \"When does it go live?\"** \"In four weeks for one workshop, if the exam is passed. I'll know that on Thursday. For all of them, in about eight.\" A date with a condition is honest. \"We're nearly finished\" is how prototypes end up in operation unchecked.\n\n**What I guard against:** somebody already using the prototype secretly, because it is so practical. That is a compliment, and dangerous. So it gets a clear label, \"Test, do not rely on it\", or it is switched off.",
+      "followUps": [
+        "The exam only gives 78%. What do you suggest?",
+        "The management wants it in two weeks. What do you leave out, and what not?",
+        "How do you prevent the prototype from being used in the meantime?"
+      ],
+      "mistakes": [
+        "\"Rewrite everything.\"",
+        "Only technical gaps.",
+        "No name of somebody who looks after it."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/productionize-a-successful-proof-of-concept",
+        "https://www.kore1.com/mlops-interview-questions-2026/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/notebook-to-production-lab"
+      ],
+      "reported": [
+        {
+          "company": "Cresta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/productionize-a-successful-proof-of-concept"
+        }
+      ]
+    },
+    {
+      "id": "small-test-big-test",
+      "tier": "must",
+      "question": "What is a unit test, and what is an integration test? Show both for the same piece of code.",
+      "tests": "Canonical: scope/real deps; speed; localisation; what each misses; example forecasting features+db (sqlite real); mocks risk; ratio; contract; ML: train-serve; container smoke; when mock; flaky.",
+      "answer": "**A unit test checks one part on its own, without a database, network or files. It is quick, and tells me exactly where the mistake is. An integration test checks whether real parts fit together. It is slower, and finds what each part cannot know about the other. I need both, but many of the first and few of the second.**\n\n*Example: a library calculates the fine for overdue books.*\n\n```python\nimport sqlite3\ndef fine(days_late):                                          # calculates, knows no database\n    return 0 if days_late <= 0 else min(10.0, 0.2 * days_late)\ndef total_fine(db, member):                                   # connects both\n    rows = db.execute(\"SELECT days_late FROM loans WHERE member = ?\", (member,))\n    return sum(fine(d) for (d,) in rows)\n\ndef unit_test():\n    assert fine(0) == 0 and abs(fine(3) - 0.6) < 1e-9\n    assert fine(-2) == 0                                      # returned early: no money back\n    assert fine(500) == 10                                    # upper limit\ndef integration_test():\n    db = sqlite3.connect(\":memory:\")                          # a real database, only small and in memory\n    db.execute(\"CREATE TABLE loans (member TEXT, days_late INT)\")\n    db.executemany(\"INSERT INTO loans VALUES (?, ?)\", [(\"Ida\", 3), (\"Ida\", 500), (\"Omar\", 7)])\n    assert abs(total_fine(db, \"Ida\") - 10.6) < 1e-9\nfor t in (unit_test, integration_test): t(); print(t.__name__, \"ok\")\n# unit_test ok\n# integration_test ok\n```\n\n**Which mistake does which one find?**\n\n| Mistake | Unit | Integration |\n|---|---|---|\n| `<` instead of `<=` in the limit | **Yes**, and says where | Perhaps |\n| Column is called `late_days` | No | **Yes** |\n| Omar's books are added to Ida's | No | **Yes** |\n| 0.2 instead of 0.02 | **Yes** | Yes, but where is it? |\n\n**How many of each?** Rule of thumb: whatever can be tested as a unit is tested as a unit. All the edge cases there, in milliseconds. For each *connection*, one or two integration tests. If I had to test twelve edge cases through the database, I would first separate the calculating from the reading.\n\n**The trap with substitutes (mocks).** I could replace the database with an object that always answers `[(3,), (500,)]`. The test is then green even if the table does not exist at all. So: replace only what is slow, expensive or belongs to others, such as a payment service. For databases, I would rather take a real small one.\n\n**With ML, there are two more** that nearly everybody forgets:\n- *Training and service give the same answer* for 30 real cases. This is an integration test, and the most valuable of all.\n- *Start the finished container and ask it one question.* It finds forgotten files and wrong ports.\n\n**And if an integration test is sometimes red for no reason?** Repair it or delete it. A test that people start again until it is green teaches everybody to ignore red.",
+      "followUps": [
+        "When would you replace the database with a mock after all?",
+        "Your integration tests take 25 minutes. What do you do?",
+        "Where does a test belong that checks the quality of the model?"
+      ],
+      "mistakes": [
+        "Only definitions.",
+        "Everything with mocks.",
+        "\"Integration tests are better because they test more.\""
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/unit-tests-vs-integration-tests-scope-dependencies-and-a-worked-example",
+        "https://arxiv.org/abs/2005.04118",
+        "https://fastapi.tiangolo.com/tutorial/testing/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/notebook-to-production-lab"
+      ],
+      "reported": [
+        {
+          "company": "Canonical",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/unit-tests-vs-integration-tests-scope-dependencies-and-a-worked-example"
+        }
+      ]
+    },
+    {
+      "id": "tell-me-about-your-project",
+      "tier": "must",
+      "question": "Tell me about an ML project of your own: the problem, what you built, your decisions and the result. (The interviewer will interrupt.)",
+      "tests": "Pinterest: choose defendable; 2-min structure; problem before model; I vs we; decision+alternative+evidence; mistake found; numbers w/ baseline; impact; deep probes list; honest scope of toy project; example from lab; prepare.",
+      "answer": "**I choose the project that I can still explain three questions deeper, and not the one with the biggest name. Then two minutes: the problem, one number before, what I did, one difficult decision, one number after. And then I stop, as the interesting part is their questions.**\n\n*Example, with a small project of one's own (such as the lab of this lesson):*\n\n\"A mountain hut has to decide at noon how many dinners to cook. The cook used to take the bookings plus 14, and was off by 8.4 on average. I built a service that is off by 6.8, tested on a summer that the model had not seen.\n\nThe most important moment was when I tidied up. The notebook had said 3.4. While writing the function for the inputs, I asked of each one: do we know this at noon? The rain did not pass: it had been measured in the evening. The honest value was twice as bad, and still better than the rule.\n\nI deliberately took a linear model with four inputs. It can be explained to the cook, the container needs 13 MB of packages, and with 324 days, something larger would have learned chance.\n\nThe data are invented, by the way. I wanted to practise the whole way, from the notebook to the alarm.\"\n\n**Why does this work?**\n\n| Part | What the interviewer hears |\n|---|---|\n| \"bookings plus 14: 8.4\" | Knows that a number needs a comparison |\n| \"a summer it had not seen\" | Has understood testing |\n| \"the honest value was twice as bad\" | Finds their own mistakes, and says so |\n| \"deliberately linear\" | Decides, and gives reasons |\n| \"the data are invented\" | Can be trusted |\n\nThe last one is important. Practice projects are fine. A practice project that is sold as a company project falls apart at the second question.\n\n**The questions that will come. I prepare one sentence and one number for each:**\n1. Why this model, and what did you try instead?\n2. How do you know that it is not chance? *(108 days in the exam, better in 3 of 3 summers)*\n3. What did *you* do, and what did others do?\n4. What went wrong?\n5. What happens if the weather service fails?\n6. What would you do with ten times as much time? With only one week?\n\n**With a project from work:** \"I\" for what I did, \"we\" for the team. If I did not decide something, I say who did and why I thought it was right or wrong. And I ask beforehand what I may tell; percentages instead of real figures are nearly always all right.\n\n**If they interrupt, that is good.** I answer briefly, and ask: \"Shall I go deeper here, or carry on?\" Whoever insists on finishing their prepared story loses the conversation.",
+      "followUps": [
+        "What would you do differently today?",
+        "What was the most difficult disagreement in the project?",
+        "How did you decide that it was good enough?"
+      ],
+      "mistakes": [
+        "Starting with the model.",
+        "\"We\" all the time.",
+        "A result without a comparison."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/walk-through-an-ml-project-you-owned-key-decisions-evaluation-and-impact",
+        "https://github.com/Rohit-Bhandari/aiconceptory/tree/main/labs/hut-dinners",
+        "https://aiconceptory.vercel.app/learn/production/mlops/notebook-to-production-lab"
+      ],
+      "reported": [
+        {
+          "company": "Pinterest",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/walk-through-an-ml-project-you-owned-key-decisions-evaluation-and-impact"
+        }
+      ]
+    },
+    {
+      "id": "a-small-service",
+      "tier": "often",
+      "question": "Write a small service with FastAPI: a text goes in, a summary comes out. The logic may be a placeholder. What matters is structure, checking of the inputs, and errors.",
+      "tests": "Meta: router/service/model layers; pydantic limits; store in memory bounded + lock/concurrency; error handling 422/503; dependency injection; no stack trace; tests with TestClient; file structure; sync def threadpool; health; what is missing for prod.",
+      "answer": "**I separate three things: what comes in and goes out, the calculating, and the web. The calculating knows nothing about the web, so I can test it on its own and exchange it later for a real model. FastAPI does the checking of the inputs if I describe precisely what is allowed.**\n\n**Files:**\n\n| File | Contains |\n|---|---|\n| `schemas.py` | What a question and an answer look like |\n| `summarise.py` | The logic. No FastAPI in here |\n| `main.py` | The addresses, errors, start |\n\n*(Here in one piece, so that you can try it out.)*\n\n```python\nfrom collections import deque\nfrom fastapi import Depends, FastAPI, HTTPException\nfrom fastapi.testclient import TestClient\nfrom pydantic import BaseModel, Field\n\nclass Question(BaseModel):                                      # schemas.py\n    text: str = Field(min_length=1, max_length=20_000)\nclass Answer(BaseModel):\n    summary: str\n\nclass Summariser:                                               # summarise.py\n    def __init__(self, keep=1000): self.history = deque(maxlen=keep)      # never grows without end\n    def __call__(self, text):\n        words = text.split()\n        if not words: raise ValueError(\"the text only consists of spaces\")\n        summary = \" \".join(words[:8]) + (\" ...\" if len(words) > 8 else \"\")\n        self.history.append((text, summary)); return summary\n\napp, one = FastAPI(), Summariser()                              # main.py\ndef get_summariser(): return one\n@app.post(\"/summarize\")\ndef summarize(q: Question, summariser=Depends(get_summariser)) -> Answer:\n    try: return Answer(summary=summariser(q.text))\n    except ValueError as e: raise HTTPException(422, str(e))\n    except TimeoutError: raise HTTPException(503, \"please try again in a moment\")\n\nc = TestClient(app)\nprint(c.post(\"/summarize\", json={\"text\": \"The cat sat on the mat and looked at the bird outside\"}).json())\nfor wrong in ({\"text\": \"\"}, {\"text\": \"   \"}, {\"txt\": \"hello\"}): print(wrong, \"->\", c.post(\"/summarize\", json=wrong).status_code)\ndef too_slow(text): raise TimeoutError\napp.dependency_overrides[get_summariser] = lambda: too_slow\nprint(\"model too slow ->\", c.post(\"/summarize\", json={\"text\": \"hello\"}).status_code)\n# {'summary': 'The cat sat on the mat and looked ...'}\n# {'text': ''} -> 422\n# {'text': '   '} -> 422\n# {'txt': 'hello'} -> 422\n# model too slow -> 503\n```\n\n**What I would point out:**\n- **`deque(maxlen=1000)`**: \"Store in memory\" without a limit is a slow crash. After a month, the memory is full.\n- **`Depends`**: in the test, I exchange the real model for a broken one, and see whether the error is dealt with. Without it, I would have to wait for a real failure.\n- **422 or 503?** The first one says \"your question is wrong\", the second one \"it's us, try again\". Whoever calls me has to be able to tell the difference.\n- **`def` instead of `async def`**: a calculating model blocks. With `def`, FastAPI puts it in a thread of its own, and the other users do not have to wait.\n- Unexpected errors: the user only sees \"internal error\", and the details go to the log. A complete error message shows strangers how we are built.\n\n**What is still missing for real operation?** I say this without being asked: login and limits per user, a time limit for the model, a health check, a log *without* the texts (they may be private), and that the history is gone after a restart and different in each copy.",
+      "followUps": [
+        "Two copies are running. What happens to the history?",
+        "The real model takes 20 seconds. How do you change the interface?",
+        "How do you prevent somebody from sending 1,000 texts a second?"
+      ],
+      "mistakes": [
+        "Everything in one function.",
+        "An unlimited list.",
+        "Sending the complete error message to the user."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/build-a-fastapi-summarization-service",
+        "https://fastapi.tiangolo.com/tutorial/testing/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/notebook-to-production-lab"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/build-a-fastapi-summarization-service"
+        }
+      ]
+    },
+    {
+      "id": "sometimes-red",
+      "tier": "often",
+      "question": "Two tests are sometimes red and sometimes green, depending on the order. The function has a global `STATE = {}` and `discounts=[]` as a default value. Explain what is happening, prove it with a test, and repair it.",
+      "tests": "Capital One: mutable default created once at def; global shared; leak across tests; order dependence; minimal test; fix None + pure function split; do not mutate caller's list; run random order; root cause vs rerun; other flaky causes.",
+      "answer": "**Both are memories that outlive a call. The global basket is the same one for all the tests. And the empty list as a default value is created only once, when Python reads the function, not anew with each call. So one test leaves something behind, and the next one finds it. Which one is red depends on who goes first.**\n\n```python\ndef add_item(item, price, basket=None, discounts=[]):          # the trap is on this line\n    basket = [] if basket is None else basket\n    if price > 100: discounts.append(5)                        # changes the ONE list for everybody\n    basket.append(price); return sum(basket) - sum(discounts)\n\ndef test_cheap(): assert add_item(\"pen\", 10) == 10\ndef test_expensive(): assert add_item(\"chair\", 200) == 195\ndef run(*tests):\n    add_item.__defaults__ = (None, [])                         # like a fresh start of Python\n    out = []\n    for t in tests:\n        try: t(); out.append(f\"{t.__name__} green\")\n        except AssertionError: out.append(f\"{t.__name__} RED\")\n    return \", \".join(out)\nprint(run(test_cheap, test_expensive)); print(run(test_expensive, test_cheap))\n\ndef total(prices, discounts=()):                               # repaired: calculates, remembers nothing\n    extra = sum(5 for p in prices if p > 100)\n    return sum(prices) - sum(discounts) - extra\nprint(total([10]), total([200]), total([10]))\n# test_cheap green, test_expensive green\n# test_expensive green, test_cheap RED\n# 10 195 10\n```\n\n**The proof** is the second line: the same tests, only in a different order, and one of them is red.\n\n**The repair, in three steps:**\n1. **At once:** `discounts=None`, and inside `if discounts is None: discounts = []`. This removes the trap.\n2. **Properly:** separate changing from calculating. `total` gets the prices and gives back a number. There is nothing left that could be remembered.\n3. **The global basket** goes completely. Whoever needs a basket makes one and hands it over.\n\nI pay attention to one more thing: even with a list *handed over*, `discounts.append` would change the caller's list. They would be surprised.\n\n**So that it does not come back:**\n- Let the tests run in a **random order** (for pytest, there is an extension for this). Then such mistakes show themselves on the day they are made.\n- A check such as ruff reports lists as default values (rule B006).\n\n**What I do not do:** \"Just start it again until it is green.\" It would be a pity here, as the test was *right*. In the real shop, a customer would have got the discount of the previous one.\n\n**Other reasons for tests that are sometimes red,** in case it was not this one: the time (a test at midnight), chance without a fixed seed, order in sets, several processes on the same file, the network. My question is always the same: *what does this test share with others that I cannot see?*",
+      "followUps": [
+        "How do you find the guilty test among 800?",
+        "Would the problem also occur with `discounts=()`?",
+        "A test is only red on the build server. How do you proceed?"
+      ],
+      "mistakes": [
+        "\"Start it again.\"",
+        "Only naming the default value, and overlooking the global variable.",
+        "Clearing the state in each test instead of removing it."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/fix-failing-tests-and-refactor-code",
+        "https://arxiv.org/abs/2610.41863",
+        "https://aiconceptory.vercel.app/learn/production/mlops/notebook-to-production-lab"
+      ],
+      "reported": [
+        {
+          "company": "Capital One",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/fix-failing-tests-and-refactor-code"
+        }
+      ]
+    },
+    {
+      "id": "review-out-loud",
+      "tier": "often",
+      "question": "Read this function aloud and tell the author what you notice. What has to be changed, what could be better, and what is just a matter of taste?",
+      "tests": "Crowdstrike: SQL injection, cache forever/no eviction & cross-user, no timeout, bare except swallow, None row; severity labels: must/should/nit; ask intent first; praise; concrete fix; tests; tone; order.",
+      "answer": "**I first say what the function is supposed to do, so that we mean the same thing. Then the findings, sorted: \"must be changed\", \"would be better\", \"a matter of taste, you decide\". With each serious one, I say what will happen, and not only which rule is broken. And I say what is good.**\n\n```\n_cache = {}\ndef get_profile(user_id, db):\n    if user_id in _cache:\n        return _cache[user_id]\n    row = db.execute(f\"SELECT * FROM users WHERE id = {user_id}\").fetchone()\n    try:\n        plan = requests.get(BILLING_URL + \"/\" + str(user_id)).json()\n    except:\n        plan = {}\n    p = {\"name\": row[1], \"plan\": plan}\n    _cache[user_id] = p\n    return p\n```\n\n\"It fetches a user and their plan, and remembers the result so that it goes faster the second time. Is that right?\"\n\n**🔴 Must be changed before it goes in:**\n\n| What | What will happen |\n|---|---|\n| The number is inserted directly into the SQL text | Somebody sends `1 OR 1=1` and reads other people's data. → `WHERE id = ?` |\n| No time limit when fetching the plan | If the billing service hangs, *our* whole service hangs |\n| `except:` swallows everything, **and the empty result is remembered** | One second of failure, and a paying customer has no plan until the next restart |\n| `row` can be `None` | Unknown user → crash with an unhelpful message |\n\nThe third one is the nastiest, as it only arises from the combination of two lines. Each one on its own looks harmless.\n\n**🟡 Would be better:**\n- The memory never forgets. Changed names stay old, and it grows without end. → An expiry of 60 seconds and an upper limit.\n- `SELECT *` and `row[1]`: if a column is added at the front, the name suddenly contains the e-mail address. → Name the columns.\n\n**⚪ A matter of taste, you decide:** I would call `p` `profile`.\n\n**What is good:** `db` is handed over, and so the function can be tested easily. Which leads me to a request: a test for \"billing service fails\", as that is where the difficult mistake is.\n\n**How do I say it?** Not \"You forgot the time limit\", but \"What happens here if the billing service does not answer?\" Often, the author finds it themselves. And I do not write 20 comments about names next to the hole in the security. Otherwise, the important one gets lost.\n\n**If I am not sure,** I say that too: \"I think two threads could do the same work twice here. Is that a problem for you?\"",
+      "followUps": [
+        "The author disagrees with your most important point. What do you do?",
+        "The change is urgent. Which points may wait?",
+        "How does your review change if an AI has written the code?"
+      ],
+      "mistakes": [
+        "Starting with names and spaces.",
+        "Not distinguishing between serious and taste.",
+        "Overlooking that the error is remembered."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/review-a-sample-python-function-aloud-and-label-every-finding-by-severity",
+        "https://google.github.io/eng-practices/review/reviewer/",
+        "https://aiconceptory.vercel.app/learn/production/mlops/notebook-to-production-lab"
+      ],
+      "reported": [
+        {
+          "company": "Crowdstrike",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/review-a-sample-python-function-aloud-and-label-every-finding-by-severity"
+        }
+      ]
+    },
+    {
+      "id": "not-the-same-result",
+      "tier": "often",
+      "question": "You get a project with a training script. Two people start it and get different models. You have 45 minutes to find out why. How do you proceed?",
+      "tests": "KORE1: reproduce yourself twice; narrow by halves: same machine twice → code randomness; hash data, env, code, config, seed; compare stage fingerprints; usual suspects order; fix; prevent CI check; not chase bitwise GPU; narration.",
+      "answer": "**I halve the search area with each step. First: do I get the same thing twice, on one machine? If not, it is chance in the code. If yes, the two people have something different: data, versions, settings or code. For this, I calculate a fingerprint after each stage, and look for the first one that differs.**\n\n*Example: a model estimates how long a repair in a bicycle workshop will take.*\n\n**Minutes 0 to 5: read, do not touch.** README, how is it started? Which files are read? Is there a list of versions? I say out loud what I am looking at.\n\n**Minutes 5 to 10: start it twice, the same way.**\n\n**Minutes 10 to 30: fingerprints.** I write this small tool and hang it in after each stage:\n\n```python\nimport hashlib, json, random\ndef mark(x): return hashlib.sha256(json.dumps(x, sort_keys=True, default=str).encode()).hexdigest()[:6]\ndef pipeline(data, seed=None, sort=True):\n    marks = {\"data\": mark(data)}\n    rows = sorted(data) if sort else list(data); marks[\"read\"] = mark(rows)\n    r = random.Random(seed); r.shuffle(rows); train = rows[:6]; marks[\"split\"] = mark(train)\n    marks[\"model\"] = mark(round(sum(train) / len(train), 6)); return marks\ndef compare(a, b):\n    first = next((k for k in a if a[k] != b[k]), None)\n    return \"identical\" if first is None else f\"different from '{first}' on\"\nana, ben = [30, 45, 20, 90, 60, 15, 75, 50], [45, 30, 20, 90, 60, 15, 75, 50]      # the same rows, in another order\nprint(\"Ana twice:                   \", compare(pipeline(ana), pipeline(ana)))\nprint(\"Ana twice, with a fixed seed:\", compare(pipeline(ana, 1), pipeline(ana, 1)))\nprint(\"Ana and Ben, not sorted:     \", compare(pipeline(ana, 1, False), pipeline(ben, 1, False)))\na, b = pipeline(ana, 1), pipeline(ben, 1); print(\"Ana and Ben, sorted:          model\", \"identical\" if a[\"model\"] == b[\"model\"] else \"different\")\n# Ana twice:                    different from 'split' on\n# Ana twice, with a fixed seed: identical\n# Ana and Ben, not sorted:      different from 'data' on\n# Ana and Ben, sorted:          model identical\n```\n\n**The usual suspects, by frequency:**\n\n| Suspect | How do I check it? |\n|---|---|\n| No fixed seed | The same person, twice |\n| Other **data**: \"the newest file\" is a different one today | Fingerprint of the file |\n| The order of the rows (databases promise none!) | Sort, then compare |\n| Other **versions** | Compare `pip freeze` from both |\n| A setting from the environment, or a changed line that was never saved | `git status`, print all the settings |\n| Graphics card, several threads | On the processor, with one thread |\n\nIn my experience, it is one of the first four in nine out of ten cases.\n\n**Minutes 30 to 40: repair, and prove it.** Not \"it should work now\", but: start it twice, fingerprints identical.\n\n**Minutes 40 to 45: what remains?** A lock file for the versions, the data with a version, the seed in the settings. And a test that trains twice with 200 rows and compares. Then this will never happen again without being noticed.\n\n**When do I stop?** If the models only differ in the seventh decimal place because of the graphics card, and *decide* the same, I leave it. Forcing exact equality costs speed and helps nobody.\n\n**What the interviewer really wants to see:** that I think aloud, change *one* thing at a time, and do not guess for 40 minutes.",
+      "followUps": [
+        "Both use exactly the same container, and it is still different. What now?",
+        "Which of the two models is the right one?",
+        "How do you explain to the team why this is worth the time?"
+      ],
+      "mistakes": [
+        "Changing five things at once.",
+        "Fixing the seed immediately and being satisfied.",
+        "Not proving that it is solved."
+      ],
+      "sources": [
+        "https://www.kore1.com/mlops-interview-questions-2026/",
+        "https://arxiv.org/abs/2602.07195",
+        "https://docs.pytorch.org/docs/stable/notes/randomness.html",
+        "https://github.com/Rohit-Bhandari/aiconceptory/tree/main/labs/hut-dinners",
+        "https://aiconceptory.vercel.app/learn/production/mlops/notebook-to-production-lab"
+      ],
+      "reported": []
+    },
+    {
+      "id": "what-belongs-in-the-log",
+      "tier": "often",
+      "question": "Our checkout consists of a dozen services. What do you write to the log, on which level, and how do you make sure that nothing confidential gets in?",
+      "tests": "prachub: structured JSON; request id across; events not prose; levels table w/ who acts; what: decision, version, duration, outcome; never: card, tokens, full bodies; allow-list; redact central; sampling; retention; cost; ML line; test; correlation.",
+      "answer": "**I ask of each line: who will read it, and what will they do with it? The most important thing with several services is a common number for each purchase, so that I can follow it through all twelve. And for confidential things, a list of what is allowed protects better than a list of what is forbidden.**\n\n*Example: a customer writes: \"I paid at 14:03, but have no order.\"*\n\n**What a line looks like:** not a sentence, but fields.\n\n```python\nimport json\nALLOWED = {\"event\", \"purchase\", \"service\", \"version\", \"ms\", \"result\", \"reason\", \"amount\"}\ndef line(**fields):\n    dropped = sorted(set(fields) - ALLOWED)\n    return json.dumps({k: v for k, v in fields.items() if k in ALLOWED} | ({\"dropped\": dropped} if dropped else {}))\nprint(line(event=\"payment\", purchase=\"p-812\", service=\"pay\", version=\"a3f9\", ms=212, result=\"refused\", reason=\"bank_timeout\", amount=34.5))\nprint(line(event=\"payment\", purchase=\"p-813\", service=\"pay\", card_number=\"4000 0000 0000 0000\", email=\"ida@example.org\", result=\"ok\"))\n# {\"event\": \"payment\", \"purchase\": \"p-812\", \"service\": \"pay\", \"version\": \"a3f9\", \"ms\": 212, \"result\": \"refused\", \"reason\": \"bank_timeout\", \"amount\": 34.5}\n# {\"event\": \"payment\", \"purchase\": \"p-813\", \"service\": \"pay\", \"result\": \"ok\", \"dropped\": [\"card_number\", \"email\"]}\n```\n\nWith `purchase = p-812`, I find all the lines from all twelve services within seconds: order created → payment requested → bank silent → *nobody released the reservation*. There it is.\n\n**What belongs in it?** For each important step: what, which purchase, how long, result, reason, version. And at the beginning *and* end of every call to a stranger, as that is where it usually gets stuck.\n\n**Levels. The question is who has to do something:**\n\n| Level | Meaning | Example |\n|---|---|---|\n| ERROR | A person has to look at it | Money taken, no order |\n| WARNING | Went well, but strange | Only worked at the third attempt |\n| INFO | Important events, for later | Payment accepted |\n| DEBUG | For developers, normally off | Contents of a calculation |\n\nA refused card is *INFO*, and not an error: the system has done exactly what it should. Whoever reports this as an error has 3,000 errors a day, and overlooks the real one.\n\n**Confidential things:**\n1. **The list of permitted fields,** as above. If somebody adds a new field, it is left out until it has been approved. With a list of forbidden ones, it would be in the log for years.\n2. Never complete requests or answers. That is where most leaks come from.\n3. An internal number instead of an e-mail address.\n4. **A test:** a purchase with an invented card number, then search all the logs for it.\n5. Few people with access, and an expiry date. 30 days for searching, longer only for what the law demands.\n\n**The costs:** a dozen services with a lot of traffic easily write terabytes. Successful purchases: one line per service. Details only for the failed ones, and for 1% of the good ones.\n\n**With a model in between** (such as fraud detection), I add: version, inputs as numbers, score, limit, decision. Without this line, nobody can explain in three months why Ida's purchase was stopped.\n\n**And what does not belong in the log?** Numbers over time: \"How many payments per minute?\" There are measurements for this. A log is for the single case.",
+      "followUps": [
+        "The number of the purchase is missing in one of the twelve services. What do you do?",
+        "Somebody has logged card numbers for two weeks. What happens now?",
+        "How do you log a chat with a language model?"
+      ],
+      "mistakes": [
+        "Everything on INFO, with complete contents.",
+        "A refused card as ERROR.",
+        "A list of forbidden words as the only protection."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/production-logging",
+        "https://12factor.net/logs",
+        "https://arxiv.org/abs/2611.07633",
+        "https://aiconceptory.vercel.app/learn/production/mlops/notebook-to-production-lab"
+      ],
+      "reported": []
+    },
+    {
+      "id": "a-faster-pipeline",
+      "tier": "senior",
+      "question": "A build pipeline takes too long: several jobs, each with a build step and then several test suites of known duration. How do you shorten it? Then write a plan for a given number of workers.",
+      "tests": "Snowflake: clarify; critical path; bounds: max(critical, total/workers); cache, split; schedule LPT greedy; code; compare to bound; artefact transfer; fail-fast order; flaky; when more workers stop help; practical: GH actions matrix; data.",
+      "answer": "**Before I plan, I calculate what is possible at all. Two limits: the longest chain cannot be shortened by any number of workers, and the sum of all the work divided by the workers cannot be beaten either. If we are already close to that, no clever plan helps, but only less work: remember, split, leave out.**\n\n**Questions first:** may test suites of the same job run at the same time? (Assumption: yes, after the build.) How long does it take to bring the build result to another worker? (Assumption: nothing.) Are all the workers the same?\n\n```python\nimport heapq\nJOBS = {\"web\": (4, [9, 3, 2]), \"api\": (3, [6, 5]), \"model\": (6, [12, 1])}              # minutes: build, then test suites\ndef plan(jobs, workers, longest_first=True):\n    def rest(name): return jobs[name][0] + max(jobs[name][1])                         # what still hangs on this build\n    ready = [(-rest(n) if longest_first else 0, i, \"build \" + n, jobs[n][0], n) for i, n in enumerate(jobs)]\n    heapq.heapify(ready); running, free, now, number = [], workers, 0, 100\n    while ready or running:\n        while ready and free:\n            _, _, label, minutes, name = heapq.heappop(ready); free -= 1; heapq.heappush(running, (now + minutes, label, name))\n        now, label, name = heapq.heappop(running); free += 1\n        if label.startswith(\"build\"):\n            for t in jobs[name][1]: number += 1; heapq.heappush(ready, (-t if longest_first else 0, number, \"test\", t, name))\n    return now\ndef limit(jobs, workers): return max(max(b + max(t) for b, t in jobs.values()), sum(b + sum(t) for b, t in jobs.values()) / workers)\nfor w in (1, 2, 3, 4, 8): print(f\"{w} workers: in order {plan(JOBS, w, False):2d}, longest first {plan(JOBS, w):2d}, not possible under {limit(JOBS, w):.1f}\")\nsplit = JOBS | {\"model\": (6, [6, 6, 1])}; print(f\"longest suite split in two: 4 workers {plan(split, 4)}, limit {limit(split, 4):.1f}\")\n# 1 workers: in order 51, longest first 51, not possible under 51.0\n# 2 workers: in order 31, longest first 26, not possible under 25.5\n# 3 workers: in order 23, longest first 18, not possible under 18.0\n# 4 workers: in order 21, longest first 18, not possible under 18.0\n# 8 workers: in order 18, longest first 18, not possible under 18.0\n# longest suite split in two: 4 workers 14, limit 13.0\n```\n\n**The rule in the plan:** whenever a worker is free, it gets whatever has the longest work still hanging on it. This is not always the very best plan (that would be a problem that cannot be solved quickly in general), but it is nearly always close to it. And the limit tells me *how* close.\n\n**What do I read from this?** From three workers on, more of them are useless: the longest chain, build 6 + test 12, takes 18 minutes. That is where I have to start. If I split the long suite, it immediately becomes shorter.\n\n**In practice, I would go in this order:**\n\n| Measure | Usually brings |\n|---|---|\n| Measure where the time goes | You will be surprised |\n| Do not build what has not changed | The most of all |\n| Split the longest suite by *duration*, not by number of files | Much |\n| Quick checks first, and stop at the first error | Shorter for red runs |\n| Only the affected tests for each change, everything at night | Much, with a small risk |\n| More workers | Until the longest chain is reached |\n\nWith ML projects, the first two rows are especially worthwhile. In a study of nearly 2,000 Dockerfiles, 71% of the work in rebuilding was unnecessary.\n\n**Two warnings:**\n- Remembering (caching) has a price: in another study, 27% of the projects had outdated things in it. So the key has to contain *everything* that the result depends on.\n- Tests that share something suddenly become red when they run at the same time. That was there before, too. You just did not see it.\n\n**What is the goal?** I would ask how long people wait. Under ten minutes, they stay with it. Over that, they start something else, and come back an hour later.",
+      "followUps": [
+        "Bringing the build result to another worker takes 2 minutes. How does the plan change?",
+        "The durations fluctuate by 30%. Is the plan still any good?",
+        "A test is red in 2% of the cases for no reason. What does this do with 50 suites?"
+      ],
+      "mistakes": [
+        "Immediately demanding more workers.",
+        "No lower limit.",
+        "Not mentioning less work."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/shorten-a-ci-build-and-test-pipeline-clarify-bound-and-schedule-on-workers",
+        "https://arxiv.org/abs/2607.10126",
+        "https://arxiv.org/abs/2601.19146",
+        "https://aiconceptory.vercel.app/learn/production/mlops/notebook-to-production-lab"
+      ],
+      "reported": [
+        {
+          "company": "Snowflake",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/shorten-a-ci-build-and-test-pipeline-clarify-bound-and-schedule-on-workers"
+        }
+      ]
+    },
+    {
+      "id": "run-strangers-code",
+      "tier": "senior",
+      "question": "Design a service in which people write notebooks together in the browser and run the code. The results appear live. How is it built, and how do you protect yourself from the code?",
+      "tests": "Google: components: editor sync, session/kernels, exec sandbox, output streaming; APIs; state; isolation microVM; network egress; limits; idle; queue; reconnect; order of cells/versions; deps images; secrets; cancel; scale numbers; reproducible run-all; costs.",
+      "answer": "**There are two completely different systems in it: a shared document, and a machine that runs other people's code. I keep them strictly apart. The document must never be lost. The machine may die at any time. And I treat all code as if it had been written by somebody who wants to break in.**\n\n*Assumptions: 20,000 users, 2,000 open at the same time, 600 of them calculating. Python only.*\n\n**1. The parts:**\n\n`browser ⇄ document service (text, versions)` and `browser ⇄ session service → sandbox with the running Python`\n\n**2. Interfaces:**\n\n| Call | What for |\n|---|---|\n| `PATCH /notebooks/{id}` | Changes to cells, with the version that you last saw |\n| `POST /notebooks/{id}/runs` with cell and version → run number | Returns at once, does not wait |\n| `GET /runs/{id}/events?after=57` | Output live. After an interruption, carry on from 57 |\n| `POST /runs/{id}/cancel` | Really stops it |\n\nThe third one is the point where simple designs fail. The output is *saved* with running numbers, and then sent. So the train can go through a tunnel, a colleague can watch, and nothing is lost.\n\n**3. The sandbox:**\n\n| Danger | Protection |\n|---|---|\n| Breaking out to the server | Each session in its own small virtual machine, not just a container |\n| Reading other people's data | No keys inside. Access through a go-between that knows who is asking |\n| Attacking others or stealing data through the network | Outgoing connections only to a permitted list |\n| Endless loop, 500 GB of memory | Fixed limits, stop after 60 minutes |\n| `print` in an endless loop | Cut off after 1 MB per cell, with a note |\n| Mining cryptocurrency | Limits per user, alarm at constant full load |\n\n**4. Speed.** Starting a machine takes seconds, and that feels slow. So a few prepared ones are always waiting. Whoever does nothing for 30 minutes loses theirs: the *document* remains, the variables are gone. This must be stated clearly in the interface, otherwise people will be angry.\n\n**5. Several people, one running Python.** Whoever runs a cell changes the variables *for everybody*. So each result says: who, when, and **from which version of the cell**. If the cell was changed afterwards, the output is marked \"outdated\". And a button \"Everything from the top in a fresh machine\" is not a luxury. In a study from 2026, only 2 of 19 notebooks from *Nature* articles still ran.\n\n**6. Packages:** a few prepared images with the usual ones. Own packages are recorded in a list in the notebook, and become an image of their own, so that it starts just as quickly next time. The version of the list belongs to every run.\n\n**7. How much?** 600 calculating sessions with 2 processors each: 1,200 processors, so about 20 to 40 servers. The document service is small in comparison. The sandboxes are 95% of the costs, so switching off idle ones is the most important lever.\n\n**8. If something fails:** document service down → you can go on typing, and it is synchronised later. A sandbox server dies → its sessions are gone, the users get a clear message and a button to restart. *Never* pretend that the variables are still there.\n\n**First version, eight weeks:** one user per notebook, save and run, output live, sandbox with all the protections. Working together comes afterwards. The protections do *not* come afterwards.",
+      "followUps": [
+        "A user needs a graphics card. What changes?",
+        "How do you turn such a notebook into something that runs every night?",
+        "Somebody finds a way out of the sandbox. What limits the damage?"
+      ],
+      "mistakes": [
+        "Running the code on your own server.",
+        "Only a container as protection.",
+        "Forgetting the state: whose variables are these?"
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-executable-notebook-service-apis",
+        "https://arxiv.org/abs/2603.22726",
+        "https://aiconceptory.vercel.app/learn/production/mlops/notebook-to-production-lab"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-executable-notebook-service-apis"
+        }
+      ]
+    },
+    {
+      "id": "harden-the-money-job",
+      "tier": "senior",
+      "question": "Your small script calculates the best profit from a list of prices. Now it is to run every night on data from an outside supplier, and money depends on it. What do you change?",
+      "tests": "Ramp: clarify; contract; validate: types/dups/order/neg/NaN/currency/splits; Decimal; reject vs quarantine thresholds; idempotent, atomic write; retries; observability; reconcile; tests property; late data; schedule; rollback; own; python tradeoffs; when stop; code.",
+      "answer": "**The algorithm is ten lines and finished. The work is in the sentence \"from an outside supplier\". So I put a checkpoint in front of it that decides row by row and for the whole file: accept, set aside, or stop everything. And I build it so that it can be started twice without harm. Because it will be started twice.**\n\n```python\nfrom decimal import Decimal, InvalidOperation\ndef check(rows, max_bad=.02):\n    good, bad, seen = [], [], {}\n    for n, (day, symbol, price) in enumerate(rows, 1):\n        try: p = Decimal(str(price))\n        except InvalidOperation: bad.append((n, \"not a number\")); continue\n        if not p.is_finite() or p <= 0: bad.append((n, \"price not above zero\")); continue\n        if (day, symbol) in seen:\n            if seen[day, symbol] != p: bad.append((n, \"two different prices for one day\"))\n            continue                                                  # exactly the same row twice: harmless\n        seen[day, symbol] = p; good.append((day, symbol, p))\n    if not rows or len(bad) > max_bad * len(rows): raise SystemExit(f\"STOP: {len(bad)} of {len(rows)} rows are bad, first: {bad[0] if bad else 'file is empty'}\")\n    return good, bad\ndef best_profit(prices):                                              # buy once, sell once later\n    low, best = None, Decimal(0)\n    for p in prices: low = p if low is None else min(low, p); best = max(best, p - low)\n    return best\nrows = [(f\"2026-12-{d:02d}\", \"AB\", 100 + (d * 7) % 11) for d in range(1, 61)]\ngood, bad = check(rows + [(\"2026-12-05\", \"AB\", 102), (\"2026-12-61\", \"AB\", \"n/a\")]); print(len(good), \"good,\", bad)\nprint(\"profit:\", best_profit([p for _, _, p in sorted(good)]), \"| 0.1 + 0.2 =\", 0.1 + 0.2, \"or\", Decimal(\"0.1\") + Decimal(\"0.2\"))\ntry: check(rows[:20] + [(\"x\", \"AB\", -1)] * 5)\nexcept SystemExit as e: print(e)\n# 60 good, [(62, 'not a number')]\n# profit: 10 | 0.1 + 0.2 = 0.30000000000000004 or 0.3\n# STOP: 5 of 25 rows are bad, first: (21, 'price not above zero')\n```\n\n*(You may have noticed: my test data contain a 40th of December, and `check` accepts it. The date is only a text here. This is the next check that I would add, and a good example of why somebody else should read my tests.)*\n\n**What I have decided, and would confirm with the specialist department:**\n\n| Case | Decision | Why |\n|---|---|---|\n| Exactly the same row twice | Ignore | Suppliers send twice |\n| Two prices for the same day | Set aside | I cannot know which one is right |\n| Over 2% bad | **Stop** | Then it is not a slip, but a different format |\n| Empty file | **Stop** | \"Profit: 0\" would be the most dangerous answer of all |\n\n**Money:** `Decimal` instead of ordinary decimal numbers, and the currency next to it. And one question about the content: was there a stock split? Then the price halves overnight, without anybody having lost anything.\n\n**Running every night:**\n1. **Twice without harm.** The result is stored under *date and version of the input*. A second start overwrites the same thing, instead of adding.\n2. **All or nothing.** Write into a temporary file first, then rename. Nobody ever reads half a result.\n3. **The original stays,** unchanged, with a fingerprint. So I can calculate any day again.\n4. **No data by 6 o'clock?** An alarm. An error message is good, silence is not.\n5. **Repeat** with the network, but *not* with bad data. They will not get better.\n\n**Do I trust the result?** Every night, a comparison: a second, stupidly simple calculation for ten symbols. The difference from yesterday: over 20% → a person looks at it before it is used. And once a month, compare with the supplier's own statement.\n\n**Is Python the right choice?** For one file per night, yes. It is quick enough, and everybody can read it. The weakness is that types are only checked if you ask for it, so checks at the entrance and `mypy`. If it had to answer within microseconds, I would decide differently.\n\n**Tests:** by hand for the edge cases (falling prices → 0, one day → 0). And a rule that always holds: the quick solution gives the same as trying out all pairs, for 1,000 random lists.",
+      "followUps": [
+        "The supplier corrects prices from last week. What happens?",
+        "The job is still running when the next one starts. What do you do?",
+        "How do you tell the specialist department that yesterday's result was wrong?"
+      ],
+      "mistakes": [
+        "Making the algorithm faster.",
+        "Silently skipping bad rows.",
+        "\"Profit: 0\" with an empty file."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/from-take-home-script-to-production-python-trade-offs-and-hardening-a-data-job",
+        "https://docs.python.org/3/library/decimal.html",
+        "https://aiconceptory.vercel.app/learn/production/mlops/notebook-to-production-lab"
+      ],
+      "reported": [
+        {
+          "company": "Ramp",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/from-take-home-script-to-production-python-trade-offs-and-hardening-a-data-job"
+        }
+      ]
+    }
+  ]
+}
