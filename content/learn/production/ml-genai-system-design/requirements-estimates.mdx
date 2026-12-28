@@ -3,10 +3,225 @@ title: "Requirements and estimates"
 description: "Clarify requirements and make back-of-envelope estimates."
 id: "23-requirements-estimates"
 number: "23.2"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 14
+minutes: 25
 difficulty: advanced
 topics: ["Business goal, users, scale","Latency budget and constraints","Requests per second, storage, cost","Worked estimate"]
 ---
+
+"Design an app that takes a photo of your fridge and suggests a recipe."
+
+Two people do the sums. The first one works out: 1.5 million photos a day, 17 per second, 450 gigabytes per day, 13.5 terabytes in a month. All correct. It takes seven minutes. "So, that's quite a lot," they say, and draw exactly the design that they would have drawn anyway.
+
+The second one works out *a single* number: "One recipe costs 0.64 cents with the middle model. With 45 photos a month, that's 29 cents per person. The app earns 30. **So** we can't let the model think for a long time first, and the simple cases go to the small one."
+
+Seven minutes, four numbers, no consequence. Or one minute, one number, a decision. Guess who left the better impression.
+
+By the end of this lesson you will be able to:
+
+- ask the five questions whose answers change your design,
+- divide a time limit into pieces, and know which part eats it up,
+- work out requests, storage and costs in your head,
+- say how sure you are, and which number matters.
+
+*The seven steps and the time plan are in [the last lesson](/learn/production/ml-genai-system-design/framework-time-plan). How to work out exactly how many graphics cards you need is in [lesson 22.2](/learn/production/llmops/api-vs-self-hosted). Here it is about rough numbers on an empty board. The app is invented. Prices are as of December 2026.*
+
+## Business goal, users, scale
+
+Two people get the same task. One draws, the other one asks:
+
+<VideoEmbed id="cAvBWxPJsSA" title="The second one designs the right system" credit="Tapan kumar Barik" start={10} end={36} />
+
+But not every question is a good one. "How many users are there?" is what everybody asks. The test is: **if the answer were different, would I draw something else?** If not, leave it out.
+
+For the fridge app, called Krümel, these five remain:
+
+| Question | If the answer is A … | … if it is B |
+|---|---|---|
+| **What is success?** "Cooks more often" or "throws away less"? | Tasty suggestions | Use up what goes off first |
+| **Who waits for it?** Person or program? | First word quickly | Overnight, at half the price |
+| **What must never happen?** | Peanuts in spite of an allergy: a hard filter *before* the model | Only a boring recipe: no filter needed |
+| **How much, and when?** | Spread over the day | Everybody at 6 in the evening |
+| **What may one person cost?** | 1 cent a month: small model | 1 dollar: anything goes |
+
+The third one is the most valuable, and it is asked least. A machine learning model makes mistakes with a certain probability. An allergy is not a matter of probability. So this part does not belong in the model at all. You have found an important box in your drawing, before you have drawn anything.
+
+### When you get no answer
+
+Often, you hear: "What would you say?" This is not a trap. It is an invitation to make an assumption, out loud:
+
+*"I'll assume one million people a day, mostly between five and seven. I'll write that down here. If it's wrong, please correct me."*
+
+Write it on the board, in a corner of its own. Then two good things happen. The other person can correct you. And if something changes later, you know which numbers you have to touch.
+
+Three to five minutes are enough. Whoever goes on asking for longer looks as if they were afraid to begin.
+
+## Latency budget and constraints
+
+"It should be quick" is not a requirement. Everybody wants that. This is one: **"The first line of the recipe appears within 3 seconds, for 95 of 100 people."**
+
+Three things are in it: *what* has to appear, *how long* it may take, and *for how many*. Only with this can you do sums.
+
+Now divide the 3 seconds up, like pocket money:
+
+| Station | Time | Can it be done earlier? |
+|---|---|---|
+| Make the photo smaller, on the phone | 0.1 s | |
+| Upload it, mobile network | 0.8 s | **Yes:** while the person is still looking |
+| Login, limits, allergies from the profile | 0.05 s | |
+| Model reads photo and text | 1.0 s | |
+| Model writes the first line | 0.4 s | |
+| Check: is there a peanut in it? | 0.05 s | |
+| **Together** | **2.4 s** | |
+| **Reserve** | 0.6 s | |
+
+What do you see? *Uploading* is nearly as slow as the model. Whoever only thinks about the model optimises the wrong place. And the reserve is not a luxury: about 20% should always stay free, because something always gets stuck.
+
+### Why the slow ones pile up
+
+A single service is slow in only one of a hundred cases. That sounds harmless. But if a request has to ask 20 of them at the same time, and wait for all of them?
+
+<VideoEmbed id="BKzffWF78Sw" title="1% becomes 18%" credit="Software Technology World" start={329} end={371} />
+
+You can check this in your head: 0.99 multiplied by itself 20 times is about 0.82. So nearly every fifth person waits for the slowest one. This is why large systems have three rules:
+
+- **Ask fewer.** Do you really need all 20?
+- **Do not wait for everybody.** After 100 ms, go on with whatever has arrived.
+- **Ask twice.** If the first one hesitates, ask a second one, and take whoever answers first.
+
+### Other limits that you should ask about
+
+Not only time and money limit you. One sentence is enough for each: *Where may the data be?* ([lesson 22.11](/learn/production/llmops/privacy-compliance)) *Does it have to work without a network? Which languages? Who has to agree? How many people will look after it?* The last one is often forgotten. A system with three models and two people is a system that will stand still in half a year.
+
+## Requests per second, storage, cost
+
+Now to the sums. You need four numbers that you know by heart, and one habit.
+
+| | Exactly | In your head |
+|---|---|---|
+| Seconds in a day | 86,400 | **100,000** |
+| One million a day | 11.6 per second | **about 12** |
+| Thousand, million, billion | KB, MB, GB | **three zeros each** |
+| Tokens per word (English) | about 1.3 | **100 words ≈ 130 tokens** |
+
+The habit: **round off boldly.** Whether it is 11.6 or 10 does not change any drawing. 10 or 1,000 changes everything.
+
+### The three sums
+
+```python
+people, photos = 1_000_000, 1.5                     # per day, per person
+per_day = people * photos
+
+usual = per_day / 86_400
+print(f"{usual:.0f} a second, at 6 in the evening ten times as many: {usual * 10:.0f}")     # 17 a second, at 6 in the evening ten times as many: 174
+
+print(f"{per_day * 0.3 / 1e6:.2f} TB a day, {per_day * 0.3 / 1e6 * 30:.1f} TB in a month")   # 0.45 TB a day, 13.5 TB in a month   (0.3 MB per photo)
+
+read, written = 1200, 400                           # tokens per photo
+for name, r, w in (("small", 0.1, 0.5), ("middle", 2, 10)):                                  # dollars per million tokens
+    one = (read * r + written * w) / 1e6
+    print(f"{name}: {one * 100:.3f} cents per recipe, {one * per_day * 30:,.0f} dollars a month")
+# small: 0.032 cents per recipe, 14,400 dollars a month
+# middle: 0.640 cents per recipe, 288,000 dollars a month
+```
+
+**Requests:** always work out the *busiest* minute too. The factor depends on what people do. A tool for offices has perhaps 3. An app for cooking has 10, as everybody is hungry at the same time. Say which one you take, and why.
+
+**Storage:** multiply by how long you *keep* it. This is often the more important question. Does Krümel need the photo after the recipe at all?
+
+**Cost:** with language models, this is nearly always the number that decides. It splits into *read* and *written*, and what is written costs about five times as much. And always divide by the people. "288,000 dollars" is frightening. "29 cents per person" can be compared with what the person brings in.
+
+And if you run the model yourself? Then it is rent, divided by what comes out:
+
+<VideoEmbed id="5lOBNESn5RE" title="Rent, divided by tokens" credit="Algorithms Animated" start={13} end={39} />
+
+### Play with it
+
+Which of these switches changes the design, and which only changes a number?
+
+<NapkinMath />
+
+What did you find?
+
+- **Storage never decides anything here.** 13.5 terabytes or 160: that costs a few hundred to a few thousand dollars a month. You can leave this sum out in the interview.
+- **The number of people changes the drawing.** With 10,000 a day, one server is enough. Anybody who draws five there has not done the sums.
+- **The length of the answer is the most powerful switch.** If the model thinks for a long time first, the costs more than triple. And nobody asks about it.
+- **The rush only hurts if you own the cards.** If you buy, you pay per recipe. If you rent, you pay for the busiest minute, around the clock.
+
+## Worked estimate
+
+This is how it sounds when somebody does it well. Read it out loud once. It takes two minutes:
+
+> "One million people a day, one and a half photos each: 1.5 million. Divided by a hundred thousand seconds: 15 a second. At six in the evening, ten times that, so 150. **That's not much for ordinary servers, but it is for a model.** So a queue in front of the model.
+>
+> Storage: 300 kilobytes each, half a terabyte a day. **That doesn't decide anything.** I'll delete the photos after 30 days.
+>
+> The money: 1,200 tokens in, 400 out. With the middle model, about two thirds of a cent. 45 photos a month: 29 cents per person. You said the app brings in 30. **That's too tight.** So I'll send the simple photos to the small model. If that's four out of five, we end up at 7 cents.
+>
+> The number that I'm least sure of is the four out of five. I would measure that first."
+
+Each paragraph ends with a **so**. If you cannot find a "so", leave the paragraph out. People who hold these interviews say exactly this:
+
+<VideoEmbed id="FkLAEAcQXcc" title="'So ... it's a big number.'" credit="Hello Interview" start={265} end={300} />
+
+They even advise you *not* to do the sums at the beginning, but only when you have to decide something. With systems without machine learning, this is good advice. With language models, do the cost sum early. It decides which model you are talking about at all.
+
+### How sure are you?
+
+Splitting something into parts makes estimates better. This has been examined. In a study from 2026, groups were given difficult questions of this kind. Those who were told to split them up came closer than those who only averaged their guesses.
+
+But another study shows the other side: **people are far too sure of their results.** So do not give one number, but a range, and find out which assumption it depends on:
+
+```python
+import random
+def monthly(r):
+    people = r.uniform(.5e6, 2e6); photos = r.uniform(1, 2.5); written = r.uniform(250, 900)
+    return people * photos * 30 * (1200 * 2 + written * 10) / 1e6
+
+r = random.Random(1); runs = sorted(monthly(r) for _ in range(10_000))
+print(f"between {runs[1000] / 1e3:,.0f} and {runs[9000] / 1e3:,.0f} thousand dollars, in the middle {runs[5000] / 1e3:,.0f}")
+
+base = dict(people=1e6, photos=1.5, read=1200, written=400)
+cost = lambda **k: (d := base | k)["people"] * d["photos"] * 30 * (d["read"] * 2 + d["written"] * 10) / 1e6
+print({k: f"x{cost(**{k: base[k] * 2}) / cost():.2f}" for k in base})         # what if this one is twice as large?
+# between 231 and 918 thousand dollars, in the middle 486
+# {'people': 'x2.00', 'photos': 'x2.00', 'read': 'x1.38', 'written': 'x1.62'}
+```
+
+In the interview, you do not write a program. You say: "Between 200,000 and 900,000 dollars. How many people come makes the largest difference, but it doesn't matter for our decision, as each one also brings in money. What matters are the photos per person and the length of the answer. If both go up, we are at 85 cents instead of 29. **So I'll split between small and middle from the start. If I'm wrong, that has cost us little.**"
+
+This is the best thing that you can say about an estimate. It does not matter if the number is wrong, as long as the *decision* is right over most of the range.
+
+### Check it once
+
+Before you go on, hold the result against something that you know. Would this mean that every person in the country cooks twice a day? Is this more photos than all the big networks have together? If something is off by a factor of 1,000, you have nearly always mixed up MB and GB, or a day and a month. It happens to everybody. Whoever notices it themselves has gained rather than lost.
+
+**And at Krümel?** The team built it with the small model for the simple photos. After a month, they looked at the real numbers. There were 700,000 people, not a million. They took 2.2 photos each, because the first one was often blurred. And not four out of five photos were simple, but three. The estimate had been wrong in *every single* point. It came to 18 cents per person. With the middle model alone, it would have been 42, more than the app brings in. The numbers were wrong, and the design held.
+
+## Notebook
+
+In the notebook, you do sums that you can check. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- estimate a system, with a range, and find the assumption that matters most,
+- see how waiting for 1, 5, 20 and 100 services adds up, and what "ask twice" brings,
+- simulate an evening at 6 o'clock, and find out how much reserve is enough,
+- test when a decision holds, although the numbers are wrong.
+
+<OpenInColab notebook="notebooks/system-design/requirements-estimates.ipynb" />
+
+### Common mistakes
+
+- **Questions whose answers change nothing.**
+- **Sums without a "so".**
+- **The average instead of the busiest minute.**
+- **"It has to be quick",** without a number and without "for how many".
+- **Giving the model the whole time budget,** and forgetting the upload.
+- **Costs per month instead of per person.**
+- **A single number,** as if you knew it exactly.
+- **Mixing up units:** always write MB, GB, per day, per second next to it.
+
+## Interview questions
+
+<InterviewQA lesson="23-requirements-estimates" />

@@ -350,8 +350,8 @@ export const curriculum: Tab[] = [
       ]),
       mod(23, 'ml-genai-system-design', 'ML & GenAI system design', true, 'advanced', [
         { group: 'Running the interview' },
-        ['framework-time-plan', 'The framework and time plan', 'h', 'Run a system-design interview with a repeatable framework and a 45-minute plan.', ['Requirements to monitoring framework', 'A 45-minute time plan', 'What interviewers score', 'Practice structure']],
-        ['requirements-estimates', 'Requirements and estimates', 'h', 'Clarify requirements and make back-of-envelope estimates.', ['Business goal, users, scale', 'Latency budget and constraints', 'Requests per second, storage, cost', 'Worked estimate']],
+        ['framework-time-plan', 'The framework and time plan', 'h', 'Run a system-design interview with a repeatable framework and a 45-minute plan.', ['Requirements to monitoring framework', 'A 45-minute time plan', 'What interviewers score', 'Practice structure'], 25],
+        ['requirements-estimates', 'Requirements and estimates', 'h', 'Clarify requirements and make back-of-envelope estimates.', ['Business goal, users, scale', 'Latency budget and constraints', 'Requests per second, storage, cost', 'Worked estimate'], 25],
         ['metrics', 'Business, online and offline metrics', 'h', 'Connect business goals to online and offline metrics.', ['Business goal to online metric', 'Offline metrics', 'Why offline and online disagree', 'Guardrail metrics']],
         ['data-and-labels', 'Data and labels', '', 'Plan data and labels, including delayed and biased ones.', ['Explicit vs implicit labels', 'Delayed labels and negative sampling', 'Labelling strategy', 'Bias in logged data']],
         ['modelling-progression', 'Modelling progression and common mistakes', '', 'Justify each step from heuristic baseline to deep model, and avoid common mistakes.', ['Heuristic to simple to deep', 'Justifying each step', 'Jumping straight to the model', 'Ignoring data and monitoring']],
