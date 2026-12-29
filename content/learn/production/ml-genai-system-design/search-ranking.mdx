@@ -3,10 +3,289 @@ title: "Search ranking"
 description: "Design search ranking and query understanding."
 id: "23-search-ranking"
 number: "23.13"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 25
+minutes: 30
 difficulty: advanced
 topics: ["Query understanding","Retrieval and ranking","Labels from clicks","Evaluation"]
 ---
+
+"We're called Teilchen," says the interviewer. "We sell spare parts for household appliances. Filters, seals, pumps, hinges. Four million different ones. Somebody's dishwasher is leaking, they come to us, type something, and hopefully find the right part. **Please design the search.**"
+
+She puts a small rubber ring on the table. "This one, for example, costs four euros. It saves a machine that cost six hundred."
+
+Idris looks at the ring. Then he picks up the pen.
+
+This is the second case study. As in [lesson 23.12](/learn/production/ml-genai-system-design/feed-recommendations), we go through a whole interview, and stop between the scenes. It sounds similar: again, things have to be put in order. But the hard part is somewhere completely different. *In a feed, nobody says what they want. In a search, somebody has just said it. We only have to understand it.*
+
+By the end of this lesson you will be able to:
+
+- take a search query apart before anything is searched,
+- say what a rule should decide, and what a model should decide,
+- turn clicks into training data without teaching the model its own old order,
+- show an improvement in a way that does not hide whom it harms.
+
+*The building blocks have their own lessons: word search and vector search in [13.1](/learn/rag/advanced-retrieval/hybrid-search-rrf), reranking in [13.2](/learn/rag/advanced-retrieval/rerankers), funnels in [23.6](/learn/production/ml-genai-system-design/multi-stage-funnels). Teilchen is invented, the studies are as of December 2026.*
+
+## Query understanding
+
+### Minute 0 to 6
+
+> **Idris:** "What goes wrong today?"
+>
+> **Interviewer:** "One in five parts is sent back. Mostly because it doesn't fit."
+>
+> **Idris:** "So people find *something*, order it, and it's the wrong thing. Then I'd measure like this: *out of 100 searches, how many end with a part that is bought and kept?* And next to it: how many see an empty page, how many send something back, and an answer within 200 milliseconds."
+>
+> **Interviewer:** "Agreed. We have two million searches a day."
+>
+> **Idris:** "That's about 25 a second, in the evening perhaps 100. Not much. May I ask for something unusual? *Could you tell me five real searches? Just as people type them.*"
+
+She smiles, and writes on the board:
+
+> `611475`
+> `fitler sms46`
+> `cooker hood filter`
+> `dishwasher gasket`
+> `washing machine does not spin`
+
+**Stop. This was the best question of the interview.** Most candidates now ask about the number of users, and draw "Query → Retrieval → Ranking". Idris asks for examples, and gets half of the solution as a present. For these five lines need five different things.
+
+Take a minute before you read on: *what does each of them need?*
+
+| What was typed | What it is | What it needs |
+|---|---|---|
+| `611475` | A part number | Look it up exactly. Nothing else |
+| `fitler sms46` | A typing error, plus an appliance | Correct the word, but not the model |
+| `cooker hood filter` | The name of a part | A normal search for words |
+| `dishwasher gasket` | Our catalogue says "seal" | Know words with the same meaning |
+| `washing machine does not spin` | Not a part, but a *problem* | Know what causes it |
+
+> **Idris:** "So before I search, I ask: what kind of query is this? There are numbers, names and problems. Each one takes a different way."
+
+This step is called **query understanding**. In real shops, it is a whole chain of its own. This is how Zalando describes theirs, for clothes:
+
+<VideoEmbed id="BffJ-dEiokc" title="What does this person really want to see?" credit="Zalando, MICES 2026" start={380} end={411} />
+
+### How does he build it?
+
+> **Interviewer:** "And how do you do that? With a language model?"
+>
+> **Idris:** "Not with every search. In this order:
+>
+> *First, rules.* Six digits that are in our list are a part number. Letters and digits such as sms46 are looked up in the list of appliances. That takes a millisecond, and is always right.
+>
+> *Second, a word list:* gasket is seal, hoover is vacuum cleaner. I'd get it from the logs. If somebody types 'gasket', finds nothing, then types 'seal' and buys, they've just told me that both are the same.
+>
+> *Third, a language model, but at night.* The 50,000 most frequent searches are probably well over half of all of them. For those, I have it prepare the answer: which part, which appliance, which problem. During the day, this is only looked up. For the rare ones, there's a small, quick model, which has learned from the large one."
+
+"Fix the words first" sounds boring. It is often the largest step. In this small shop that somebody built for a video, it takes one kind of search from 0.57 to 0.94, without any model:
+
+<VideoEmbed id="Rq_eUj496aM" title="Fix the words before you reach for a model" credit="Ask The Interviewer" start={442} end={473} />
+
+> **Interviewer:** "Then why not have the language model rewrite every query more nicely?"
+>
+> **Idris:** "Because it can also make a good query worse. I'd only do it where the normal search finds little."
+
+He is right, and it has been measured. In a study from 2026, rewriting improved the search in one collection by 5%, and made it 9% *worse* in another. There, people had already used exactly the right technical terms, and the model replaced them with nicer ones.
+
+### Play with it
+
+This is a tiny shop with eight parts, and the five searches from the board. Four switches, one slider. Begin with "Correct typing errors".
+
+<PartsDesk />
+
+What did you find?
+
+- **The helpful correction sells the wrong filter.** 611457 is bought 18 times as often as 611475. So for a spelling program, the rarer number looks like a typing error of the popular one. *Nobody sees a mistake here. The page looks perfect.* It only shows two weeks later, when the parcel comes back.
+- **Every switch repairs one line, and only this one.** There is no single trick that makes a search good.
+- **Popularity harms here.** With a feed, "many people like it" is a good sign. But 900 other people with a different dishwasher do not help me.
+- **At the end, all five find their part. Without any learned model.** This is the ruler against which a model has to compete.
+
+## Retrieval and ranking
+
+### Minute 14 to 24
+
+> **Idris:** "Now to the search itself. I would draw it like this:"
+
+<Mermaid chart={`flowchart TD
+  A[Query] --> B[What kind is it?]
+  B -->|number| C[Look it up: done]
+  B -->|name or problem| D[Word search and vector search]
+  D --> E[Rule: does it fit the appliance?]
+  E --> F[Ranking of 200 parts]
+  F --> G[10 results]`} />
+
+He gives reasons for each box:
+
+- **Word search** finds "door seal" if it says "door seal". It is quick, and understands *exact* words.
+- **Vector search** finds something by meaning: "water runs out at the bottom" is close to "door seal". But it also finds 611457 close to 611475. For a vector, both are "some six-digit number". *That is why numbers never go there.*
+- Both lists are merged, 200 parts remain.
+
+### Rule or model?
+
+> **Interviewer:** "You have a rule there: 'Does it fit?' Couldn't the ranking learn that?"
+>
+> **Idris:** "It could. It would learn that parts that fit are bought more often. But then it's a *tendency*. A very popular part that doesn't fit could still get to the top. If I know the appliance, 'fits' isn't a matter of taste. So it's a rule, and not a reason to be a bit further up."
+
+This sentence is worth remembering: **what may never be wrong is a rule. What can be better or worse is for the model.** Whether it fits, whether it can be delivered, whether it is allowed: rules. Which of the twelve filters that fit comes first: model.
+
+> **Interviewer:** "And if you don't know the appliance?"
+>
+> **Idris:** "Then I shouldn't rank at all, but *ask*. 'Which dishwasher do you have?', with a picture that shows where the number is. For 'dishwasher gasket', there are perhaps 3,000 that would match. No ranking in the world gets the right one to the top, because the information simply isn't there."
+
+**She writes something down.** He has seen that a problem cannot be solved with the tool that everybody expects. The best answer to a query is sometimes a question.
+
+### And the model?
+
+> **Idris:** "Boosted trees. They learn from pairs: *of these two parts, which one belongs further up?* The inputs are about 40 numbers for each query and part:"
+
+| About | Examples |
+|---|---|
+| **Query and part** | How well do the words match? The meaning? Does the part's name occur in the query? |
+| The part | In stock, delivery time, price, *how often is it sent back?* |
+| Part and appliance | Is it confirmed that it fits, or only assumed? |
+| The person | Which appliances have they bought parts for before? |
+
+"The first row is the most important one," he says. "In a feed, it would be the person. *In a search, the query is worth more than everything that I know about somebody.*"
+
+And later? A model that reads query and part name *together*, for the best 50. If there are 60 milliseconds left for it.
+
+## Labels from clicks
+
+### Minute 24 to 34
+
+> **Interviewer:** "What does your model learn from?"
+>
+> **Idris:** "From the searches of the last three months. But not simply from clicks."
+
+What happens if one does it anyway can be seen in the small shop from the video. The simple word search reaches 0.94 there. Then comes a model, trained with 300,000 searches:
+
+<VideoEmbed id="Rq_eUj496aM" title="We trained a model, and it lost" credit="Ask The Interviewer" start={530} end={583} />
+
+It has learned the *old order*. Whatever was at the top was clicked. You know this from [lesson 23.10](/learn/production/ml-genai-system-design/feedback-loops-biases), and also the repair: find out how many people look at each place at all, and count back.
+
+> **Idris:** "But at Teilchen, there's a second trap, and I think it's the larger one. People click on the *wrong* filter, because it looks the same. They even buy it! Only when they send it back do I find out. Let me put down two filters from the search 'filter sms46':"
+
+```python
+seen = {1: 1.0, 3: .35}                                                # how many people look at place 1 and at place 3
+log = {"filter no. 611457": (1, 1000, 300, 90, 41), "filter no. 611475": (3, 1000, 120, 48, 3)}       # place, shown, clicked, bought, sent back
+for part, (place, shown, clicked, bought, back) in log.items():
+    print(f"{part}: clicked {clicked / shown:.0%}, clicked if looked at {clicked / shown / seen[place]:.0%}, kept if looked at {(bought - back) / shown / seen[place]:.1%}")
+# filter no. 611457: clicked 30%, clicked if looked at 30%, kept if looked at 4.9%
+# filter no. 611475: clicked 12%, clicked if looked at 34%, kept if looked at 12.9%
+```
+
+Read the three numbers from left to right. With clicks alone, the wrong one wins clearly. If one corrects for the place, both are about equal. *Only "bought and kept" shows the truth.*
+
+So he gives the model grades instead of yes and no:
+
+| What happened | Grade | How many | When known |
+|---|---|---|---|
+| Bought and kept | 4 | Few | After 30 days |
+| Put in the basket | 2 | More | At once |
+| Clicked, stayed for a while | 1 | Many | At once |
+| Looked at, not clicked | 0 | Very many | At once |
+| **Bought and sent back** | **-2** | Few | After 1 to 3 weeks |
+
+> **Interviewer:** "What's the difference between 'sent back' and 'not clicked'?"
+>
+> **Idris:** "Not clicked says: didn't look right. Sent back says: *looked right, and was wrong.* That's the most dangerous part on the whole page. It has to get out of there, not only move down one place."
+
+### Not enough clicks
+
+> **Interviewer:** "We have millions of different searches. Most of them only come up once."
+>
+> **Idris:** "Exactly. For those, I'll never have clicks. So I need labels that don't depend on clicks. *People* who know the subject: your technicians. 500 searches, 20 parts each, does it fit or not? That's a week of work. And with this, I check a language model: does it judge like your technicians? If so, it may judge two million more pairs."
+
+Apple did precisely this for the App Store in 2026. Their own small model, trained on examples from experts, gave better labels than a much larger one from the shelf. They had it judge millions of pairs. In a worldwide test, the conversion rate rose by 0.24%. That sounds like little, but it is a lot for such a shop. *And the largest gains were with the rare searches.* Where there are no clicks, that is where such labels help.
+
+**One more honest sentence about correcting for the place.** In simulations, it works wonderfully. When researchers tried it out with real data from Baidu in 2024, the models did predict *clicks* better, but the *order*, judged by experts, did not reliably improve. So Idris does not claim: "I correct for the place, then it's right." He says: "I correct for it, *and I check it with the 500 judged searches.*"
+
+## Evaluation
+
+### Minute 34 to 40
+
+> **Interviewer:** "You have a new version. Is it better?"
+
+He calculates NDCG with the 500 judged searches (what that is: [lesson 2.7](/learn/classical-ml/ml-fundamentals/regression-ranking-metrics)). It rises from 0.79 to 0.83. "Great," says the interviewer. "Launch it?"
+
+> **Idris:** "Not yet. I'd like to see it for each kind of search."
+
+```python
+groups = {"part number": (.45, .99, .95), "name of a part": (.40, .72, .82), "a symptom": (.15, .35, .52)}      # share of the searches, NDCG old, NDCG new
+for name, (share, old, new) in groups.items(): print(f"{name:15s} {old:.2f} -> {new:.2f}")
+print(f"{'all together':15s} {sum(s * o for s, o, _ in groups.values()):.2f} -> {sum(s * n for s, _, n in groups.values()):.2f}")
+# part number     0.99 -> 0.95
+# name of a part  0.72 -> 0.82
+# a symptom       0.35 -> 0.52
+# all together    0.79 -> 0.83
+```
+
+The average goes up, *and the part numbers get worse*. These are the people who knew exactly what they wanted. Among them are the repair shops, which order every day. If they once get the wrong pump, they are gone.
+
+**Whoever only shows the average has not tested a search.** Idris always shows four slices: by kind of query, frequent and rare, with and without a known appliance, and for each country.
+
+Then comes the live test, in two steps:
+
+1. **Mixing.** Both versions fill one page together, in turn. From which one do people choose? This only needs a tenth of the time ([lesson 23.9](/learn/production/ml-genai-system-design/online-experimentation)). But it only shows clicks, so it is only a first filter.
+2. **Dividing.** Half get the old, half the new version, four weeks. What counts is "bought and kept". *And then wait another 30 days,* until the parcels are back.
+
+### In operation
+
+| Step | Time |
+|---|---|
+| Understand the query (mostly looked up) | 10 ms |
+| Word search and vector search, side by side | 40 ms |
+| Does it fit? | 5 ms |
+| Ranking of 200 | 25 ms |
+| Network, reserve | 70 ms |
+| **Together** | **about 150 of 200 ms** |
+
+If the ranking fails, the order of the word search comes. If the vector search takes longer than 40 ms, it is left out. Numbers always work, because they do not need any of this.
+
+Every morning, he looks at three lists: **searches with an empty page** (what do people call something that we call something else?), **searches after which people search again at once**, and **parts with the most returns, together with the search that led there**. "The third list is worth more than any metric," he says. "I'd read it myself every Monday."
+
+### Minute 40 to 45: the four follow-up questions
+
+Cover up the right-hand column first:
+
+| Question | Idris's answer in brief |
+|---|---|
+| "A new part, no clicks, no sales." | "For a search, that's less bad than for a feed. The words match and it fits, that's enough for a good place. I leave 'has been sold' empty, not at 0." |
+| "Sellers fill the names with popular words." | "A word only counts once. And whoever is found for 'bosch' but never kept slides down." |
+| "People should be able to take a photo." | "One more way into the same funnel. The picture gives candidates, 'does it fit?' remains a rule. A photo of the type plate would help even more." |
+| "Now with an assistant that you can talk to." | "It uses this search as a tool. The good part of it: it may ask back. But it must not *invent* a part number." |
+
+The whole board at the end:
+
+> **Goal** bought and kept per 100 searches · **Understanding** number, name or problem; appliance; words · **Searching** numbers exactly, otherwise words and meaning · **Rule** fits, in stock · **Model** trees on pairs, then one that reads both together · **Labels** kept 4, sent back -2, corrected for place; technicians and a checked language model for rare ones · **Measuring** by kind of search, then mixing, then 4 + 4 weeks · **Reserve** word search
+
+**And at Teilchen?** Idris got the job. The first thing he builds is the box for the numbers. It takes three days, and returns fall by a quarter. "That was all?" asks somebody. No. The ranking comes in spring, the question about the appliance in summer. This one is discussed for a long time: one more click, will people not leave? The opposite happens. Most of them know the number anyway once they have been shown where it is. On the wall in the office hangs the list from the first day, with the five searches. Somebody has added a sixth one, from real life: `the rubber thing at the bottom`. For this one, the page asks back. With three pictures.
+
+## Notebook
+
+In the notebook, you build a small parts shop. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- write a word search yourself, and see where it fails,
+- repair the queries before the search, one step at a time,
+- train a ranking with clicks, and watch it learn the old order,
+- repair it with "kept" and with the place, and check it for each kind of search.
+
+<OpenInColab notebook="notebooks/system-design/search-ranking.ipynb" />
+
+### Common mistakes
+
+- **Not asking for real searches.**
+- **One way for all queries.** Numbers, names and problems need different things.
+- **Correcting numbers.** A rare one looks like a mistake.
+- **"Does it fit?" as an input for the model** instead of as a rule.
+- **Ranking what one should ask about.**
+- **Training on clicks,** and stopping there.
+- **Not using returns.** They are the clearest signal of all.
+- **Only showing the average.**
+
+## Interview questions
+
+<InterviewQA lesson="23-search-ranking" />

@@ -3,10 +3,282 @@ title: "Ads click-through prediction"
 description: "Design a CTR prediction system for ads."
 id: "23-ads-ctr-prediction"
 number: "23.14"
-status: planned
+status: published
 hot: false
 lab: false
 minutes: 30
 difficulty: advanced
 topics: ["Features and calibration","Model choices","Auction impact","Monitoring"]
 ---
+
+"We run the websites of forty local newspapers," says the interviewer. "On every page, there are three places for advertisements. The bakery on the corner, the bicycle shop, a lawyer. They tell us what a click is worth to them, and only pay if somebody clicks. **Please design a system that predicts how likely a click is.**"
+
+Noor writes "click-through rate" on the board. Then she puts the pen down again.
+
+"May I first ask what happens with the number *afterwards*?"
+
+This is the third case study, and it looks like the easiest one. Click or no click: a yes/no question, taught in the first week of every course. Many candidates begin at once with the model, and are finished after ten minutes. **But here, the number is not used to sort something. It is multiplied by money.** This changes nearly everything.
+
+By the end of this lesson you will be able to:
+
+- explain why a click model has to be *right*, and not only sort well,
+- estimate a click rate for an advertisement that has existed for an hour,
+- calculate who wins an auction, what they pay, and which mistakes of the model matter,
+- say why a better model can bring less income, and what you do then.
+
+*The building blocks have their own lessons: calibration in [23.11](/learn/production/ml-genai-system-design/calibration-thresholds), place and loops in [23.10](/learn/production/ml-genai-system-design/feedback-loops-biases). The newspapers and all numbers are invented, the studies are as of December 2026.*
+
+## Features and calibration
+
+### Minute 0 to 7
+
+> **Interviewer:** "What happens with the number? We multiply it by the offer. The bakery offers 0.40 per click. If 4 out of 100 click, that's 1.60 per 100 views. Whoever has the highest product gets the place."
+>
+> **Noor:** "So if I'm wrong, the wrong shop gets the place. And do they pay their own offer?"
+>
+> **Interviewer:** "No, just enough to stay ahead of the second."
+>
+> **Noor:** "Then my number is also in the *price*. And who should be satisfied in the end? I see three: the reader, the shop and you."
+>
+> **Interviewer:** "What worries us most: half of the shops only advertise once, and never again."
+>
+> **Noor:** "Then the goal isn't 'more clicks'. *It's that a shop gets its money's worth, and comes back.* I'd measure: income per 1,000 views, share of shops that advertise again within three months, and how often readers hide an advertisement."
+
+**Stop.** She has asked *one* question about the use of the number, and with it found the offer, the price and the three parties. The highest offer does not simply win, and this short film explains it with a nightclub:
+
+<VideoEmbed id="OWYLJFBhdIs" title="Why the highest offer can lose" credit="Paid Chaos" start={77} end={106} />
+
+### The sums, one minute
+
+> **Noor:** "How much is it?"
+>
+> **Interviewer:** "Five million pages a day, three places each. 3,000 advertisements are running, and 200 new ones come in every day. On average, one runs for two weeks. 6 in 1,000 are clicked."
+>
+> **Noor:** "15 million places a day, about 175 a second, perhaps 600 in the evening. Perhaps 150 of the 3,000 fit a page. That's 90,000 predictions a second, so with a small model, I can calculate *all of them*. I don't need a funnel."
+
+She goes on calculating, and then stops:
+
+> **Noor:** "One advertisement gets about 5,000 views a day. That's 30 clicks. So after a whole day, I only know its click rate to within about a fifth. After two weeks, I know it quite well, *and then it's over.*"
+
+**This is the hard part of this task.** With a video app, a good video lives for years. Here, the advertisements are gone before the model has got to know them. Whoever recites the standard solution now, "one embedding for each ad", learns 3,000 vectors that nobody needs any more in two weeks.
+
+### An hour old, three clicks
+
+> **Interviewer:** "This morning at eight, the bakery put in a new one. 200 views so far, 3 clicks. What's its click rate?"
+
+3 divided by 200 is 1.5%, more than twice as much as usual. Do you believe that? With only 200 views, one single person makes half a percentage point. So Noor mixes what she *sees* with what is *usual*:
+
+```python
+def estimate(clicks, views, usual=.006, weight=1000): return (clicks + weight * usual) / (views + weight)
+for name, clicks, views in (("bakery, since this morning", 3, 200), ("lawyer, since this morning", 0, 200), ("bicycle shop, for a week", 420, 35_000)):
+    print(f"{name:27s} counted {clicks / views:.2%}   estimated {estimate(clicks, views):.2%}")
+# bakery, since this morning  counted 1.50%   estimated 0.75%
+# lawyer, since this morning  counted 0.00%   estimated 0.50%
+# bicycle shop, for a week    counted 1.20%   estimated 1.18%
+```
+
+It is as if each advertisement had already been shown 1,000 times, with the usual result. With little data, the usual counts. With much data, it disappears by itself. And the lawyer does not get 0%. *Zero would be a death sentence:* 0 times any offer is 0, so it is never shown again, and nobody would ever find out that it was only bad luck.
+
+"Usual" may be more precise: usual for *bakeries*, in the *local section*, in the *morning*. That is the bridge to the model. **A model is nothing other than a clever way of saying what is usual here.**
+
+### What goes in?
+
+| About | Examples | Why |
+|---|---|---|
+| The advertisement | Kind of business, words, picture, *its own estimate from above* | Knows new ones by their content |
+| The shop | How did its earlier ones do? | **Lives longer than one advertisement** |
+| The page | Section, topic of the article, time, phone or computer | This is where most of the information is |
+| Both together | Garden centre next to a garden article | Usually the strongest |
+| The place | At the top, in the middle, at the bottom | Only for learning, see below |
+
+Hardly anything about the reader. "Most of them aren't logged in," says Noor. "And honestly: next to a recipe for bread, I don't need to know who is reading."
+
+As early as 2014, Facebook wrote about its own click model: the inputs matter most, and above all those that sum up *the past* of a person or an advertisement. Everything else had a smaller effect.
+
+### Thrown away, and forgotten
+
+> **Interviewer:** "15 million lines a day. Do you train with all of them?"
+>
+> **Noor:** "All the clicks, but only 1 in 20 of the others. They hardly say anything new. That makes it nearly 20 times as cheap. *But then I have to convert the result.*"
+
+<VideoEmbed id="GuFQTQk7kjo" title="Throwing away non-clicks has a catch" credit="Craqit" start={1217} end={1261} />
+
+What happens if one forgets it?
+
+```python
+keep = .05                                                             # only 1 in 20 non-clicks is kept for learning
+def convert(p): return p / (p + (1 - p) / keep)
+for true in (.004, .015, .04):
+    says = true / (true + (1 - true) * keep); print(f"really {true:.1%}: the model says {says:.1%} ({says / true:.0f} times), converted {convert(says):.1%}")
+# really 0.4%: the model says 7.4% (19 times), converted 0.4%
+# really 1.5%: the model says 23.3% (16 times), converted 1.5%
+# really 4.0%: the model says 45.5% (11 times), converted 4.0%
+```
+
+Look at the brackets. If it were 20 times too much for everybody, one could live with it. But the weak ones are raised by 19 times, the strong ones only by 11. *So whoever is rarely clicked but offers a lot has an advantage.* You will see in a moment what this does.
+
+## Model choices
+
+### Minute 18 to 26
+
+> **Interviewer:** "And which model?"
+>
+> **Noor:** "Three steps. I only go on to the next one if the previous one is beaten, live."
+
+| Step | What it is | Why |
+|---|---|---|
+| 1 | The table from above: usual per business, section, place | Done in a week. The ruler, and the reserve |
+| 2 | **Logistic regression** with many yes/no inputs, also in pairs ("bakery *and* local section") | Quick, nearly right by itself, can learn on every hour |
+| 3 | Boosted trees or a small network, with a *text vector* of the advertisement | Finds combinations by itself. Knows a new one by its words |
+
+> **Interviewer:** "The large companies use huge networks for this."
+>
+> **Noor:** "Yes, and they have reasons for it. They have a billion logged-in people, each with thousands of past actions. In 2026, LinkedIn replaced its click model with one that reads this past like a text, and got 11% more clicks. *We don't have this past.* We have 3,000 advertisements and an article next to them."
+
+This is a strong answer. She knows what the large ones do, and also *why it does not fit here*. Two more things she knows:
+
+- **The network has to be able to combine.** "Garden centre" alone says little, "garden article" alone says little. Together, they say a lot. Models such as DeepFM or DCN, which you should be able to name in an interview, were built for precisely this: multiplying inputs with each other without somebody having to write down every pair.
+- **On public data, the great leaps are over.** A comparison from 2025 shows: large progress in 2015 and 2016, only small steps since then. So the third step will not bring a miracle.
+
+> **Interviewer:** "What would you work on first, then? The model or something else?"
+>
+> **Noor:** "How *fresh* it is. With us, 200 new ones come every day. A simple model that learns again every hour knows this morning's bakery at noon. A large one that learns every night only knows it tomorrow. I'd rather have the simple one."
+
+### What does it learn from?
+
+A click is known at once. "But not every click is one," says Noor. She leaves out what came within half a second of the page appearing: somebody's thumb slipped. She leaves out thirty clicks from the same address: a program, or the competitor from next door. *These would not only spoil the model, but also cost the shop money.*
+
+And the place? At the top, three times as many people click as at the bottom. So she gives the model the place while it is learning, and live, she calculates everything as if it were at the top. She has to, for a simple reason: *at the time of the prediction, it isn't yet decided which place somebody will get.* That is exactly what the number is needed for.
+
+### And how does she compare two models?
+
+Not by counting how many are right. "No click" is right in 99.4% of all cases. She uses two numbers:
+
+- **Log loss**, compared with a model that always says the average. It punishes *wrong probabilities*, and that is what counts here.
+- **Expected clicks divided by real clicks**, for each group. It should be 1.
+
+She does look at the AUC, but it only says whether the order is right. As you saw in [lesson 23.11](/learn/production/ml-genai-system-design/calibration-thresholds), a model can have a perfect order and completely wrong numbers.
+
+## Auction impact
+
+### Minute 26 to 35
+
+> **Interviewer:** "Your model is wrong by 10%. How bad is that?"
+
+A nice question, because the first answer is nearly always wrong. "Then the price is wrong by 10%," many people say. Noor calculates:
+
+```python
+ads = {"bakery": (.40, .040), "bicycle shop": (.90, .015), "law firm": (3.00, .004)}                # offer per click, chance of a click
+def auction(says):
+    order = sorted(ads, key=lambda a: -ads[a][0] * says[a]); first, second = order[:2]
+    return first, ads[second][0] * says[second] / says[first]                                          # just enough to stay in front
+true = {a: p for a, (_, p) in ads.items()}
+for name, says in (("right", true), ("all twice as high", {a: 2 * p for a, p in true.items()}), ("bakery 10% too low", {**true, "bakery": .036}), ("bakery 20% too low", {**true, "bakery": .032})):
+    who, price = auction(says); print(f"{name:19s} {who:13s} pays {price:.2f} per click, brings {1000 * true[who] * price:.1f} per 1,000 views")
+# right               bakery        pays 0.34 per click, brings 13.5 per 1,000 views
+# all twice as high   bakery        pays 0.34 per click, brings 13.5 per 1,000 views
+# bakery 10% too low  bakery        pays 0.38 per click, brings 15.0 per 1,000 views
+# bakery 20% too low  bicycle shop  pays 0.85 per click, brings 12.8 per 1,000 views
+```
+
+> **Noor:** "If I'm wrong *by the same factor with everybody*, nothing happens at all. If I underestimate only the bakery, it has to pay more for each click, to make up for my mistake. And if I underestimate it a bit more, it's gone. *What matters isn't how wrong I am, but how differently wrong.*"
+
+Look at the third line again. The bakery pays 11% too much, **and the newspaper earns more from it.** No alarm goes off. No report shows it. The bakery only notices that advertising here is expensive, and does not come back. *That was the interviewer's worry from the first minute.*
+
+### Play with it
+
+Three shops, one place. At the beginning, everything is right. Try to break it: with a mistake for everybody, with a mistake only for the bakery, with the forgotten conversion.
+
+<AdHouse />
+
+What did you find?
+
+- **Wrong for everybody: nothing happens.** Until there is a *minimum price*. Then the place suddenly stays empty, although all three would have been worth it. As soon as the number is compared with something fixed, it has to be right by itself.
+- **Slightly underestimated: more expensive. Slightly overestimated: cheaper.** With "times 1.5", the newspaper loses a third.
+- **The forgotten conversion makes the law firm win.** It offers 3.00 and is hardly ever clicked. Exactly those with a high offer and a low rate gain from it. The page now shows what nobody wants to see, and brings less.
+
+### Who gets to try?
+
+> **Interviewer:** "A new shop, not a single view. Its estimate is 'usual', so in the middle. It never wins."
+>
+> **Noor:** "And then I never learn anything about it. So I reserve 5% of the places. There, those with fewer than 1,000 views compete with each other. That costs us a little, and is the price for finding good ones at all."
+
+There is a second way, which costs even less: *let new ones begin a little too high.* If "usual" is 0.6%, they enter with 0.8%. Then they win a few auctions by themselves, are measured, and fall back if they are weak. **An estimate that is too high corrects itself. One that is too low never does,** because nobody ever looks again. The 5% are then only an insurance.
+
+How much trying out is right? This depends. Researchers looked at an app store that sells one advertising place for each search word. They found: if one adapts the amount of trying out *for each search word*, both get better, income *and* fit. Where there are many strong regulars, a little is enough. Where nobody knows anybody, it pays to try out more.
+
+## Monitoring
+
+### Minute 35 to 40
+
+> **Interviewer:** "It's running. What do you look at?"
+>
+> **Noor:** "First of all, at *one* number: expected clicks divided by real clicks. Every hour. Not only for everything, but for each section, each kind of business, phone and computer, new and old."
+
+Why each one separately is said nicely here:
+
+<VideoEmbed id="GuFQTQk7kjo" title="Right on average, wrong everywhere" credit="Craqit" start={630} end={664} />
+
+| What she sees | What it probably is |
+|---|---|
+| 1.0 everywhere, but 1.6 on phones | A new version of the app. A place moved further down |
+| 1.0 overall, 0.7 for new, 1.1 for old ones | "Usual" is too low for new ones |
+| Everything at 1.3 since 2 pm | An input is missing or stuck |
+| Clicks double at one shop, at night | A program is clicking. *Do not charge for it* |
+
+And if the model fails? Then the table from step 1 takes over. If that fails as well, there is the last good estimate for each advertisement. *An empty place is the most expensive answer.*
+
+### Better, and yet less income?
+
+> **Interviewer:** "Last question before the end. Your new model is better, in all the numbers. You launch it, and the income *falls*. How can this be?"
+>
+> **Noor:** "Because the price is made by the *second*. Two garden centres offer 0.50 each. The old model says 2% for both. They are level, so the winner pays the full 0.50. The new model sees that one has 3%, and the other 1%. Now the better one is far ahead, and only pays 0.17. *The right one wins, the reader is happy, the shop is happy, and we get half.*"
+
+He looks at her for a moment. "And what do you do then?"
+
+> **Noor:** "First check whether it's really that, and not an error. Then a minimum price per section, so that a clear winner doesn't pay next to nothing. And above all: look for more shops for the places where only one is good. But I wouldn't take back the model. If garden centres get customers for little money, *they come back*. You said yourself that this is your problem."
+
+This case has a name in research. In 2026, somebody proved that with this kind of auction, better predictions do not *always* bring more income. **So it is not a mistake in the model. It is a decision of the company**, and it helps to have talked about it before the launch.
+
+### Minute 40 to 45: the four follow-up questions
+
+Cover up the right-hand column first:
+
+| Question | Noor's answer in brief |
+|---|---|
+| "The shops want customers, not clicks." | "Then I need a second number: click → order. But a bakery has no online orders. So I'd first ask them what counts for them. Often it's 'called' or 'route opened'." |
+| "How do you test the new model?" | "Not only by dividing readers. A shop with 20 a day has *one* budget. If the new group spends it faster, the old one has less. So I divide the budgets as well." |
+| "The bakery's 20 are used up at nine in the morning." | "Spread it over the day: it takes part in only some of the auctions, so that it lasts until the evening." |
+| "Somebody writes: 'You won't believe what this lawyer did!'" | "Many clicks, no benefit. I deduct something if people come back within three seconds, or hide it." |
+
+The whole board at the end:
+
+> **Goal** shops that come back; income; readers who do not hide · **Task** chance of a click *as if at the top* · **Data** all clicks, 1 in 20 others, converted; without programs and slips · **Model** table → logistic regression, every hour → trees with a text vector · **Auction** offer × chance, the second makes the price, a minimum, 5% for new ones · **Watching** expected / real, by group, every hour · **Reserve** the table
+
+**And at the newspapers?** Noor got the job. In the first month, she does not build a model at all. She looks for the mistake that has been in the old system for two years: somebody threw away non-clicks for training, and nobody converted it. That is why the law firm was next to every recipe. One line. After it, the bakery wins its place back, and pays 0.34. In spring, she calls ten shops that had only advertised once. "Too expensive," say eight of them. She now has a number for that. In autumn, 38% of the shops come back, before it was 21%. The bakery is still there. At the moment, it is advertising plum cake, next to an article about the plum harvest. Nobody planned that. *Well, almost nobody.*
+
+## Notebook
+
+In the notebook, you run a small advertising house. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- estimate click rates for new advertisements, and find the best weight for "usual",
+- train a model with 1 in 20 non-clicks, once with and once without converting,
+- let 20,000 auctions run, and see who wins, who pays, and who is charged wrongly,
+- give new ones a chance, and find out when this is needed at all.
+
+<OpenInColab notebook="notebooks/system-design/ads-ctr-prediction.ipynb" />
+
+### Common mistakes
+
+- **Sorting by chance of a click,** and forgetting the offer.
+- **Beginning with the model,** without asking what the number is used for.
+- **0% for something new.** It never gets a second chance.
+- **Throwing away non-clicks** without converting.
+- **Accuracy as a measure.** "Never clicked" is right in 99.4%.
+- **"Right on average."** What counts is the difference between two competitors.
+- **Building what the large ones build,** without having their data.
+- **Only looking at income.** It also rises if a shop is overcharged.
+
+## Interview questions
+
+<InterviewQA lesson="23-ads-ctr-prediction" />

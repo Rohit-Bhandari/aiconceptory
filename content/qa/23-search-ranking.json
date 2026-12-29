@@ -1,0 +1,336 @@
+{
+  "lesson": "23-search-ranking",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "trained-on-clicks-and-worse",
+      "tier": "must",
+      "question": "You train a ranking for a search with millions of clicks. In the test with judged searches, it is worse than the simple word search it was supposed to replace. What has happened, and how do you repair it?",
+      "tests": "Position bias; learned old policy; popularity feature weight; fix: propensities by swap; position feature; randomised slice; judged set; caveats real data; negative definition; sanity check: feature importance.",
+      "answer": "**The model has not learned what is good, but what used to be at the top. Whatever is at the top gets clicked, so the old order was the best prediction for clicks. I check this in ten minutes, then correct the clicks for the place, and judge the result with searches that people have looked at, never with clicks alone.**\n\n**How do I recognise it?**\n- What is the strongest input? If it is \"sold how often\" or \"click rate so far\", and the old order used the same, that is a strong sign.\n- How similar are the new and the old order? If nine of ten are the same, it has copied.\n- Where do the clicks come from? If 60% are at place 1, *whatever is there*, the place decides.\n\n**A tiny example.** Two results, really equally good. One was always at the top:\n\n```python\nimport random\nr = random.Random(3); look = {1: 1.0, 4: .25}; good = .30                       # how many look at each place; both are liked by 30%\nshown = 20_000; clicks = {p: sum(r.random() < look[p] * good for _ in range(shown)) for p in look}\nprint(\"clicked:            \", {f\"place {p}\": round(c / shown, 3) for p, c in clicks.items()})\nprint(\"corrected for place:\", {f\"place {p}\": round(c / shown / look[p], 3) for p, c in clicks.items()})\n# clicked:             {'place 1': 0.298, 'place 4': 0.076}\n# corrected for place: {'place 1': 0.298, 'place 4': 0.305}\n```\n\n**The repair, in three steps**\n\n1. **Find out how many people look at each place.** In a small part of the searches, I swap place 1 with place 2, 3, 4 ... Both results are then at both places equally often. The remaining difference comes from the place alone.\n2. **Weight the clicks.** A click at place 4 counts four times as much, because only a quarter look there. With a cap, or a single click at place 50 decides everything.\n3. **Or give the model the place as an input** while it is learning, and set it to the same for all live. This is easier. But it needs good things to have been at the bottom sometimes.\n\n**What the correction cannot do:** if something was *never* shown, it has no clicks that could be weighted. For this, a few places are needed for trying things out.\n\n**And now what distinguishes a careful answer:** in simulations, this works beautifully. With real data from a large search engine, researchers found in 2024 that the corrected models predict *clicks* better, but do not reliably put the results in a better order, if experts judge it. The kind of loss and the inputs made more of a difference. So I would not say \"corrected, so it is right\", but keep 500 judged searches as a ruler, and compare each version with the word search.\n\n**One more reason that is often overlooked:** what counts as a \"no\"? If I take everything on the page that was not clicked, I also punish what nobody saw. So only what was *above* the lowest click.",
+      "followUps": [
+        "You are not allowed to swap anything. How do you find out how much a place is worth?",
+        "The corrected model wins with clicks, and loses with the judged searches. Whom do you believe?",
+        "How large does the part with swapped places have to be?"
+      ],
+      "mistakes": [
+        "Collecting even more clicks.",
+        "Switching to a larger network.",
+        "Only checking with clicks whether the repair has worked."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1608.04468",
+        "https://arxiv.org/abs/2404.02543",
+        "https://www.youtube.com/watch?v=Rq_eUj496aM",
+        "https://www.calibreos.com/blog/mlsd-ml-system-design-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/search-ranking"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-first-day-without-clicks",
+      "tier": "must",
+      "question": "A new online supermarket is opening. The search has to work on the first day, but there is not a single click. How do you begin, and what do you change as data come in?",
+      "tests": "Lexical + synonyms + rules; availability; category; human labels / LLM labels; popularity prior from tills; stages with triggers; loss pairwise; exploration; eval; logging from day 1.",
+      "answer": "**On the first day, the search consists of words, rules and common sense. This is better than its reputation. What I do prepare from the first hour is the log: what was shown, where, and what happened. Then there are three stages, and I only go on when enough data are there for the next one.**\n\n**Day 1: no model**\n- Word search over name, brand and category. A match in the *name* counts more than one in the description. Otherwise \"milk\" brings milk chocolate.\n- A word list: \"coke\" is cola, \"loo roll\" is toilet paper. 300 lines, written by two people in an afternoon.\n- **Rules:** only what is in stock in this area. Things from the matching category first.\n- With equal matches: what is bought most. *I do have this!* If the supermarket has shops, the tills know what sells.\n\nAnd I look at it with the 200 searches that I expect most often. I type each one and look at the first five results. That takes a morning, and finds more than any metric.\n\n**Weeks 2 to 8: judged examples**\n\nThere are already real searches, but few clicks for each. So I have results judged: 500 searches × 10 results, \"exactly right, will do, wrong\". Partly by people, the rest by a language model that I have checked against the people. With this, I can train a first small model on about ten inputs.\n\n**From month 3: learning from purchases**\n\n| Question | My choice |\n|---|---|\n| What is a \"yes\"? | In the basket. In a supermarket, there is hardly anything between click and purchase |\n| What do I learn? | Pairs: this one was taken, that one above it was not |\n| Which model? | Boosted trees |\n| What about the place? | Corrected, with a small part in a swapped order |\n\n**When do I go on?** Not by the calendar, but: when the next stage beats the previous one in a test with real people. It has to beat *the improved word search*, not the one from day 1.\n\n**Two traps in a supermarket**\n- **People always buy the same.** Whoever took oat milk last week wants the same one. \"Bought before\" is soon the strongest input. But a new product never gets a chance. So one of the first eight places goes to something with few views.\n- **Sold out.** Somebody wants milk, there is none, they take oat milk. The model learns: \"milk\" means oat milk. So I store what was *not available*, and leave out these lines.\n\n**What do I store from the first hour on?** The query as typed, all results *with their place*, stock, what was clicked and bought, and the version of the search. If this is missing, I begin again at zero in month 3.",
+      "followUps": [
+        "The word list grows to 5,000 lines. Who maintains it?",
+        "Two shops, two regions, different assortments. One model or two?",
+        "How do you find out in week 1 whether the search is bad?"
+      ],
+      "mistakes": [
+        "Beginning with a model that has nothing to learn from.",
+        "Not storing the places.",
+        "Forgetting that sold-out goods distort the data."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2602.23234",
+        "https://arxiv.org/abs/2605.27704",
+        "https://www.tensortonic.com/guides/ml-system-design-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/search-ranking"
+      ],
+      "reported": [
+        {
+          "company": "Instacart",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/build-a-grocery-search-and-ranking-pipeline-from-cold-start"
+        }
+      ]
+    },
+    {
+      "id": "is-the-result-any-good",
+      "tier": "must",
+      "question": "Your team is putting a new search button into an app. How do you find out whether the search is any good, and how do you test it?",
+      "tests": "Separate button from results; metrics for search quality; abandonment ambiguous; reformulation; success; judged; A/B unit; dilution; triggered analysis; guardrails; duration; novelty.",
+      "answer": "**These are two questions, and I would separate them. Does the button help people to find the search at all? And do they get something useful when they search? A great button in front of a poor search makes things worse, because more people are disappointed.**\n\n**Is the result any good?**\n\n| Sign | What it says | Trap |\n|---|---|---|\n| Something was found *and used* | The best one | What \"used\" is differs from app to app |\n| Searched again within 30 seconds | The first result was nothing | Sometimes people just get more precise |\n| Empty page | Certainly bad | Easy to hide by showing just anything |\n| Clicked and back at once | Looked right, was wrong | |\n| Not clicked | **Unclear** | The answer may already have been there |\n\nThe last line is the important one. Somebody searches for \"opening hours\", sees \"until 6 pm\", and leaves. This looks like a failure, and was perfect. So I never take the click rate alone, but one main number: *share of searches after which somebody did what they came for, without having to search again.*\n\nAnd once a week: 200 random searches, two people look at the first five results. *Does it fit?* This does not depend on clicks, so it can be compared over years.\n\n**The test**\n- **Dividing people,** not single searches. Otherwise somebody sees the button once, and then it is gone.\n- **Main number:** share of people who reach their goal in the app, *with or without searching*. If the button only takes people away from the menu, nothing is gained.\n- **Must not get worse:** crashes, loading time, purchases through other ways.\n- **How long?** At least two whole weeks. A new button is tapped out of curiosity in the first days.\n\n**How many people?** The button is seen by all, but perhaps 10% search. If it brings something for these, the effect disappears among the other 90%:\n\n```python\nfrom statistics import NormalDist\nz = sum(NormalDist().inv_cdf(q) for q in (.975, .8))\ndef people(p, better): q = p + better; return z ** 2 * (p * (1 - p) + q * (1 - q)) / better ** 2\nsearching = .10; effect = .03                                         # those who search reach their goal 3 points more often: 43% instead of 40%\nprint(f\"looking at everybody:              {people(.40, effect * searching):9,.0f} per group\")\nprint(f\"looking only at those who search:  {people(.40, effect):9,.0f} searchers, that is {people(.40, effect) / searching:9,.0f} people per group\")\n# looking at everybody:                419,122 per group\n# looking only at those who search:      4,231 searchers, that is    42,305 people per group\n```\n\nThe second way is much cheaper. But be careful: it is only allowed if *equally many* search in both groups. With a new button, this is precisely not the case! There, I have to look at everybody. For a test of the *results* behind the same button, I may look at the searchers alone.\n\n**In the end:** \"More people search (+30%), 8% more reach their goal, the menu is used less. The empty pages have risen, mainly for names of people. That would be my next step.\"",
+      "followUps": [
+        "The click rate falls, searching again falls as well. Good or bad?",
+        "How do you test a search that only 500 people use a day?",
+        "Would you also ask people? What exactly?"
+      ],
+      "mistakes": [
+        "Only measuring the click rate.",
+        "Dividing single searches instead of people.",
+        "Mixing up button and results."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.41307",
+        "https://cacm.acm.org/blogcacm/evaluations-should-be-treated-as-estimators/",
+        "https://www.tensortonic.com/guides/ml-system-design-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/search-ranking"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-b-test-for-search-feature-effectiveness"
+        }
+      ]
+    },
+    {
+      "id": "after-four-letters",
+      "tier": "must",
+      "question": "While somebody is typing \"ipho\", a shop suggests completions: \"iphone 15\", \"iphone charger\". Design this. What is special about it?",
+      "tests": "Prefix trie top-k; per-key latency 50ms; popular vs success; logged bias; personal; freshness trending; unsafe/privacy; dedupe; metrics: chars saved, success after; caching; ranker small; zero-result avoidance.",
+      "answer": "**It has to answer after every single letter, in about 50 milliseconds, before the next one is typed. So nearly everything is calculated beforehand. And a suggestion is not a result, but a recommendation of ours: it must lead somewhere, and must not embarrass anybody.**\n\n**Where do the suggestions come from?** From what people have already searched for, last 90 days, *at least 50 different people* each. For all beginnings up to about 8 letters, I store the best 50. That is a large table, prepared at night, and new every hour for what is suddenly popular.\n\n```python\nfrom collections import defaultdict\nsearches = {\"iphone 15\": (9000, .30), \"iphone\": (14000, .12), \"iphone charger\": (7000, .42), \"iphone 15 case\": (5000, .45), \"ipad\": (8000, .25), \"iphone 27 ultra\": (6000, .00)}      # how often, how often followed by a purchase\ntable = defaultdict(list)\nfor text, (often, bought) in searches.items():\n    for i in range(1, len(text) + 1): table[text[:i]].append((often, often * (bought + .02), text))          # .02: a little credit for everybody\ndef suggest(start, by, n=3): return [t for *_, t in sorted(table[start], key=lambda x: -x[by])[:n]]\nprint(\"by how often:       \", suggest(\"ipho\", 0)); print(\"by what is found:   \", suggest(\"ipho\", 1))\n# by how often:        ['iphone', 'iphone 15', 'iphone charger']\n# by what is found:    ['iphone charger', 'iphone 15', 'iphone 15 case']\n```\n\nIn the first line, \"iphone\" is at the top. That helps nobody: they were going to type it anyway. In the second, there is what leads to a purchase. And \"iphone 27 ultra\", which does not exist in our shop, disappears.\n\n**Then a small ranking** of the 50: how often lately, how often successful, does it fit what this person has just looked at, how many letters does it save? A small model, 5 milliseconds.\n\n**What is special?**\n\n| Point | What I do |\n|---|---|\n| Speed | Table in memory, near the person. The first two letters are even in the app |\n| Typing errors | \"ihpone\": a second table with common mistakes |\n| Variety | Not \"iphone 15\", \"iphone15\", \"i phone 15\". The same thing only once |\n| Loop | What is suggested gets searched more often. So I count typed searches in full, tapped suggestions only partly |\n\n**And what goes wrong?** Suggestions speak in *our* name.\n- **Private things:** somebody once typed their full name and address. That is why at least 50 different people.\n- **Insults, illnesses, crimes next to a person's name:** a block list, and a check before anything new appears.\n- **Somebody has their shop typed in by 10,000 programs.** So count people, not searches.\n\n**How do I measure it?** Not \"how often was a suggestion tapped\". That also rises if I suggest nonsense that sounds funny. But: *how often does a search end successfully, and how many letters did somebody have to type?* Tested on people, two weeks.",
+      "followUps": [
+        "\"Rain coat\" has been typed ten times as often since this morning. How quickly do you suggest it?",
+        "How do you personalise without anybody else seeing it on a shared computer?",
+        "The network has a delay of 200 ms. What do you do?"
+      ],
+      "mistakes": [
+        "Asking a large model after each letter.",
+        "Sorting only by how often.",
+        "Not mentioning private or insulting suggestions."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-type-ahead-search-for-a-streaming-catalog",
+        "https://www.calibreos.com/blog/mlsd-ml-system-design-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/search-ranking"
+      ],
+      "reported": [
+        {
+          "company": "Shopify",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-search-autocomplete-ml-system"
+        }
+      ]
+    },
+    {
+      "id": "a-house-for-three-nights",
+      "tier": "often",
+      "question": "Somebody is looking for a holiday home: a town, three nights, four people. You are to put the free homes in order. What do you train the ranking on, and how does this differ from a shop?",
+      "tests": "Two-sided: host accepts; one unit; label: completed stay; journey of many searches; attribute label to earlier searches; filters first; features price relative; position; diversity; new listing; date-specific; metrics; cancellation.",
+      "answer": "**Three things are different. Each home exists only once per night. There is somebody on the other side who can say no. And nobody decides after one search, but after thirty, over two weeks. So the \"yes\" is a completed stay, and I have to work out which of the thirty searches it belongs to.**\n\n**What is a success?**\n\n| Event | How often | How good a label |\n|---|---|---|\n| Clicked | Very often | Weak. Pretty pictures |\n| Saved | Often | Better |\n| Asked or booked | Rare | Good |\n| **Accepted and stayed there** | Rarest | The best one, but known only after weeks |\n| Refused or cancelled | Rare | A clear minus |\n\nI train on \"booked\", with a minus for \"refused\", as this is known within a day. And I check with \"stayed there, and was satisfied\".\n\n**Which search does the booking belong to?** Anna searches for two weeks, sees the home on day 2 at place 7, on day 9 at place 3, and books on day 12. If I only take the last search, the model learns from a moment at which everything had already been decided. So *all* searches of this journey in which the home appeared count, together with the homes that she looked at and did not take. These are the best comparisons there are.\n\n**Before the ranking, rules:** free on these three nights, four beds, in the area. That leaves perhaps 800.\n\n**The inputs that count most**\n- *Price compared with the others in this list*, not the price itself. 120 is cheap in Paris, and expensive in a village.\n- Does it fit four people? A home for ten is a poor match, even if it is free.\n- How does the host behave? Do they accept, how quickly do they answer?\n- Location: how far from where people who searched for this town really stayed.\n- Reviews, with few of them pulled to the average.\n\n**What does each home exist only once mean?** If I show the same best home to everybody, one person gets it, and 500 have looked at it for nothing. So I deduct something if many people are looking at the same dates at the moment. And I mix: not twelve nearly identical flats, but also a house, something cheaper, another part of town. *Whoever does not know yet what they want needs a selection.*\n\n**New homes** have no reviews and no bookings. I estimate them from similar ones nearby and give them a small advantage for their first 20 views. If a host waits six weeks for the first guest, they leave.\n\n**Testing:** first with past journeys: at which place would the home have been that was booked later? Then live, dividing *guests*. But as both groups book the same homes, the difference is slightly overestimated: whatever one group takes is missing in the other. For a large change, I compare whole regions.",
+      "followUps": [
+        "The host refuses one in five. What do you do in the ranking?",
+        "Somebody searches without dates. What changes?",
+        "The model prefers cheap homes. Income falls. What do you do?"
+      ],
+      "mistakes": [
+        "Clicks as a success.",
+        "Only counting the last search.",
+        "Forgetting the person on the other side."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1810.09591",
+        "https://arxiv.org/abs/2002.05515",
+        "https://www.calibreos.com/blog/mlsd-ml-system-design-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/search-ranking"
+      ],
+      "reported": [
+        {
+          "company": "Airbnb",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-listing-search-ranking-for-a-home-rental-marketplace"
+        }
+      ]
+    },
+    {
+      "id": "half-an-address",
+      "tier": "often",
+      "question": "In a map app, somebody types \"main st 1\". They could mean an address, a shop or a bus stop. Design this search field. How do you know whether it has become better?",
+      "tests": "Types; candidate gens per type; geo prior: viewport vs location; ambiguity thousands of Main St; ranking features distance log-scaled; prefix; formatting; metrics: chosen, trip started and arrived; correction pins; bias dense cities; eval offline replay; experiment.",
+      "answer": "**There are thousands of \"Main Streets\". What was typed alone therefore says nearly nothing. The most important input is where somebody is, or which part of the map they are looking at. I collect candidates by kind, put them together into one list, and measure whether people arrive, not whether they tap.**\n\n**Three sources side by side**\n\n| Source | How it searches | Example |\n|---|---|---|\n| Addresses | Taken apart: street, number, town. Abbreviations: st = street | 1 Main Street |\n| Places | Name, kind (\"bakery\"), nicknames | Main Street Cafe |\n| My own | Home, work, recent destinations | \"Dentist, 14 Main Street\", last month |\n\nThe last one is small and nearly always at the top if it fits. *People go to the same places again and again.*\n\n**How do I weigh distance and popularity?** Not in a straight line. Whether something is 1 or 2 km away matters. Whether it is 300 or 301 does not:\n\n```python\nfrom math import log, exp\nplaces = {\"1 Main Street, 0.8 km\": (1.0, .8, 3), \"Main Street station, 2 km\": (.8, 2, 900), \"1 Main Street, next town, 14 km\": (1.0, 14, 5), \"Main Street Mall, 400 km\": (.7, 400, 90_000)}      # match, km, visitors a day\ndef score(match, km, visitors): return 4 * match - .9 * log(1 + km) + .25 * log(1 + visitors)\ntotal = sum(exp(score(*v)) for v in places.values())\nfor name, v in sorted(places.items(), key=lambda x: -score(*x[1])): print(f\"{name:33s} {score(*v):5.2f}  {exp(score(*v)) / total:4.0%}\")\n# Main Street station, 2 km          3.91   48%\n# 1 Main Street, 0.8 km              3.82   44%\n# 1 Main Street, next town, 14 km    2.01    7%\n# Main Street Mall, 400 km           0.26    1%\n```\n\nI find the three weights from real choices. And if the first two are close, it makes sense to show both with town and distance next to them, so that people can tell them apart.\n\n**Two situations that are easily forgotten**\n- **Somebody is planning.** They are sitting in Berlin, looking at Rome on the map and typing \"main st\". Then the *visible part of the map* counts, not where they are sitting.\n- **Typing errors.** \"Mian st\" yes, but never correct the house number. And after two letters, only show very certain things.\n\n**What does \"better\" mean?**\n- *Main number:* searches after which somebody **starts a route and arrives there**. Whoever drives to the wrong Main Street has tapped, and was still let down.\n- *In addition:* letters typed, place of the chosen one, searched again at once, moved the pin by hand.\n- *Must not get worse:* time per letter, share without a result.\n\n**Before the live test,** I replay old searches: after how many letters would the later destination have been in the first three? That is quick, and very close to what people feel.\n\n**Where does it go wrong without anybody noticing?** In rural areas and countries with other kinds of addresses. In some places, houses have no numbers but descriptions: \"behind the mosque\". The average is made by the large cities. So I look at it *per country and by density*. And everything learned from choices prefers what was already at the top. A small part is therefore shown in a slightly swapped order.",
+      "followUps": [
+        "Two people with the same first name live in \"my\" contacts. Do you show them?",
+        "No network. What still works?",
+        "A new street has existed since yesterday. How does it get in?"
+      ],
+      "mistakes": [
+        "Forgetting the visible part of the map.",
+        "\"Tapped\" as a success.",
+        "Only testing in large cities."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2603.13301",
+        "https://arxiv.org/abs/2612.36186",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/search-ranking"
+      ],
+      "reported": [
+        {
+          "company": "Uber",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-maps-address-search-bar"
+        }
+      ]
+    },
+    {
+      "id": "apps-with-borrowed-names",
+      "tier": "often",
+      "question": "Design the search of an app store. People type an exact name or something like \"photo editor\". And some makers name their app after a famous one. What do you do?",
+      "tests": "Two query types: navigational vs explore; exact name first; impostor detection; text metadata spam; labels: install & kept 7 days; LLM relevance; multi-language; cold start; policy; Apple paper; monitoring.",
+      "answer": "**I separate two kinds of searches. Whoever types a name wants exactly this app, in first place, always. Whoever types \"photo editor\" wants a selection. And as names can be bought and copied here, I trust least of all what makers write about themselves.**\n\n**Is it a name or a wish?** I see it in the past: if 85% take the same app after a search, it is a name. For new names: does it match one app exactly, and is this maker known?\n\n| | Name | Wish |\n|---|---|---|\n| Example | \"whatsap\" | \"photo editor\" |\n| What counts | The right one in place 1 | A good selection of ten |\n| Typing errors | Correct them towards *known* apps | Carefully |\n| Measured by | Share with the right one in first place | Share that ends with an app that is kept |\n\n**Finding:** word search over name, subtitle and kind, plus vector search over the description, for \"cut out people from pictures\". Together about 300. Out goes what does not run on this device or in this country.\n\n**Ranking:** trees on pairs. The label is not \"installed\", but **\"installed and still there after seven days\"**. Whoever downloaded a copy by mistake deletes it on the same day. That way, users themselves help against the fakes.\n\n**The borrowed names**\n\n\"Photo Editor Pro - Whatsapp Status Video Free 2026\" is a typical name. Against this:\n1. **Every word only counts once, and less the more there are.** Whoever writes in 30 terms gets hardly anything for each.\n2. **What others say counts more:** after which searches was this app installed *and kept*?\n3. **Lookalikes:** similar name, similar icon (compared as a vector), another maker, much younger. These go to people for a check, and until then never into the first three for the name of the original.\n4. **Bought installs:** 5,000 in one night, all from similar devices, never opened. They do not count.\n\n*But be careful:* not everybody with a similar name is a cheat. \"Notes\" may be the name of a hundred honest apps. That is why a person decides about removing.\n\n**Rare searches.** Half of the different searches come up once a month. There are no clicks for these. In 2026, Apple described how they do it: a language model, trained with judgements by experts, evaluates millions of pairs of search and app, and the ranking learns from both, behaviour and judgement. In the live test, the conversion rate rose, most of all for the rare searches.\n\n**New apps** get a chance when their text fits well: one place on the first page is reserved for something younger than 60 days.\n\n**What I look at every day:** for the 1,000 most frequent names, is the right app in first place? This is one number, everybody understands it, and if it falls below 99.5%, somebody gets a call at night.",
+      "followUps": [
+        "A small maker complains: their app has been at place 40 since yesterday. How do you find out why?",
+        "The store earns money with advertisements above the results. What does this do to searches for names?",
+        "How do you search in 40 languages?"
+      ],
+      "mistakes": [
+        "Treating names and wishes alike.",
+        "\"Installed\" as a success.",
+        "Trusting what makers write."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2602.23234",
+        "https://www.youtube.com/watch?v=BffJ-dEiokc",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/search-ranking"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-app-store-search"
+        }
+      ]
+    },
+    {
+      "id": "sold-out-for-ten-minutes",
+      "tier": "often",
+      "question": "A marketplace has 30 million products. Prices and stock change all the time, and the search has to know this. But rebuilding the index takes hours. How do you design it?",
+      "tests": "Split slow/fast fields; index w/ in-place numeric doc values/side store; filter at end + margin; event stream; staleness budget by field; ranking features; checks at display; ordering/versions; backfill; measure staleness; popular vs tail.",
+      "answer": "**I separate what changes slowly from what changes quickly. Name, description and vector go into the index. Price and stock go into a fast table next to it, and are only looked up for the 500 candidates. This way, nothing has to be rebuilt because a price has changed.**\n\n**How fresh does what have to be?** I ask this first, as not everything is urgent:\n\n| What | How often does it change | May be old by |\n|---|---|---|\n| Stock 1 → 0 | Constantly | Seconds |\n| Price | Several times a day | A minute, and *exact when paying* |\n| Name, picture | Rarely | An hour |\n| Vector | When the name changes | A few hours |\n| Rating, sales | Constantly | A day is enough |\n\n**The way of a search**\n1. The index finds 1,000 candidates by words and meaning, with a *rough* mark \"probably available\" from the last hour.\n2. For these, one query to the fast table: stock and price now. 10 ms.\n3. Out goes what is sold out or does not fit the price filter. **That is why I fetch 1,000, and not 100.** Otherwise nothing might be left.\n4. Ranking with the fresh price.\n\n```python\nimport random\nfrom statistics import mean\nr = random.Random(5); need = 48\ndef short(fetch, gone, tries=4000):                                      # how often are there not enough left for the page?\n    return mean(sum(r.random() > gone for _ in range(fetch)) < need for _ in range(tries))\nfor gone in (.05, .30): print(f\"{gone:.0%} have disappeared, page of {need}:\", {f\"fetch {n}\": f\"{short(n, gone):.0%} of the pages too short\" for n in (50, 60, 75)})\n# 5% have disappeared, page of 48: {'fetch 50': '45% of the pages too short', 'fetch 60': '0% of the pages too short', 'fetch 75': '0% of the pages too short'}\n# 30% have disappeared, page of 48: {'fetch 50': '100% of the pages too short', 'fetch 60': '94% of the pages too short', 'fetch 75': '10% of the pages too short'}\n```\n\nIf only a few disappear, a small reserve is enough. On a day with big sales, it is not. So the reserve grows by itself with how many had to be thrown out in the last minutes.\n\n**How do the changes get in?** Every change is an event with a *version number*. If two arrive in the wrong order, the higher number wins. Otherwise something that is sold out comes back to life. In addition, the whole stock is compared once a night. Events get lost, always.\n\n**What if somebody has set the filter \"under 50\"?** The index knows the price from an hour ago. So I filter generously there, \"under 60\", and exactly afterwards with the fresh price. Something that has just become *much* cheaper is missed for up to an hour. For large price drops, there is therefore a fast lane that changes the index at once.\n\n**If the fast table fails:** show the results with the old stock, write \"Check availability\", and check once more in the basket. *A search with slightly old prices is better than none.*\n\n**What do I measure?** The age of the stock at the moment of display, not on average, but the worst 1%. And the number that customers feel: *how often does somebody click on something, and it is no longer there?* Below 0.5% is good.",
+      "followUps": [
+        "A product has 40 variants, three of them are sold out. What is one entry?",
+        "How do you change the vector model for 30 million products without a break?",
+        "A seller changes the price every minute to be noticed. What do you do?"
+      ],
+      "mistakes": [
+        "Rebuilding the whole index more often.",
+        "Fetching exactly as many as fit on the page.",
+        "Forgetting events in the wrong order."
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=BffJ-dEiokc",
+        "https://arxiv.org/abs/2611.08804",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/search-ranking"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-product-search-system"
+        }
+      ]
+    },
+    {
+      "id": "pairs-from-the-log",
+      "tier": "often",
+      "question": "From a search log, you are to make training data for a ranking: pairs of \"this one is better than that one\". Write it. What do you leave out, and how do you handle the place?",
+      "tests": "Skip-above; only seen; same query; weight 1/propensity clipped; returns negative; one click per; dedupe bots; no cross-query; counts cap per query; code; tests.",
+      "answer": "**I only compare within one search, and only what the person has probably seen. Whoever clicks on number 3 has passed over 1 and 2. About 4 to 10, I know nothing. Every pair gets a weight that evens out the advantage of the place.**\n\n```python\nfrom collections import defaultdict\nLOOK = [1, .6, .4, .3, .2]                                                  # measured with swapped places: how many look there\ndef pairs(log, cap=4.0, per_query=2):\n    out, used = [], defaultdict(int)\n    for query, shown, took, back in log:                                    # what was shown, what was taken, what was sent back\n        if not took and not back: continue                                  # says nothing: perhaps the answer was already on the page\n        grade = {d: (-1 if d in back else 1 if d in took else 0) for d in shown}\n        last = max(shown.index(d) for d in took | back)\n        for i in range(last + 1):\n            for j in range(last + 1):\n                better, worse = shown[i], shown[j]\n                if grade[better] > grade[worse] and used[query] < per_query * len(shown):\n                    used[query] += 1; out.append((query, better, worse, round(min(cap, 1 / LOOK[min(i, 4)]), 1)))\n    return out\nlog = [(\"filter\", [\"a\", \"b\", \"c\", \"d\"], {\"c\"}, set()), (\"filter\", [\"a\", \"b\", \"c\", \"d\"], {\"a\"}, set()),\n       (\"seal\", [\"x\", \"y\", \"z\"], {\"y\"}, {\"x\"}), (\"belt\", [\"m\", \"n\"], set(), set())]\nfor p in pairs(log): print(p)\n# ('filter', 'c', 'a', 2.5)\n# ('filter', 'c', 'b', 2.5)\n# ('seal', 'y', 'x', 1.7)\n```\n\n**What can be seen**\n- \"filter\", first search: c was taken, so c is better than a and b. *d does not appear.* It was below, probably unseen.\n- Second search: a in first place was taken. This gives **no pair at all**. Somebody takes the first one, and we learn nothing that the old order did not know already. That is honest.\n- \"seal\": x was sent back. It is therefore worse than y, *although it was at the top and was bought*.\n- \"belt\": nothing taken. Left out.\n\n**Why the weight?** c was at place 3, where only 40% look. For each person who took it, there were others who would have taken it and never saw it. So it counts 2.5 times. With a cap of 4, because at place 50 a single slip would otherwise count a hundred times.\n\n**Why a limit per query?** \"filter\" is searched for 10,000 times a day, \"door seal for sms46\" twice. Without a limit, the model only learns the frequent ones.\n\n**What I would leave out beforehand**\n- Programs, and people with hundreds of searches an hour.\n- Clicks of under a second.\n- Searches in which something was sold out: what was taken was perhaps only the replacement.\n\n**The weakness of this method:** it nearly only learns \"what was below was better than what was above\". If one overdoes it, it turns the old order upside down. That is why the swapped part is so valuable: *there*, first place says something as well.\n\n**What I test:** two clicks in the same search, a click on the last one, the same result twice, an empty list, sent back without anything else.",
+      "followUps": [
+        "How do you include that somebody stayed for five minutes or for five seconds?",
+        "How do you divide the pairs into training and test?",
+        "The people who judge say something different from the pairs. What now?"
+      ],
+      "mistakes": [
+        "Comparing results from different searches.",
+        "Counting everything not clicked as worse.",
+        "No upper limit for the weights."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/1608.04468",
+        "https://www.youtube.com/watch?v=Rq_eUj496aM",
+        "https://prachub.com/interview-questions/compare-search-click-through-rate-by-result-relevance",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/search-ranking"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-ranking-is-off-limits",
+      "tier": "senior",
+      "question": "The search of a large shop is not good enough. But the ranking belongs to another team, and you must not touch it. How do you still improve what customers find?",
+      "tests": "Find where loss: recall vs ranking; oracle test; query side; index side enrich; candidates; expansions; doc attributes; feed ranking w/ features; measure; interplay: ranker not used to new candidates; ship small; collaboration.",
+      "answer": "**First I find out how much there is to gain in front of the ranking at all. If the right product is not among the candidates, no ranking in the world can put it at the top. Usually, that is the case with a fifth of the poor searches. There I can do a lot: with the queries, with the product data, and with the search for candidates.**\n\n**The measurement that decides everything.** I take 300 searches that went badly, and have somebody write down for each one which product would have been right. Then:\n\n| Where is the right product? | Share (example) | Whose job? |\n|---|---|---|\n| Not in our range at all | 20% | Purchasing. Tell them! |\n| In the range, but not among the candidates | **35%** | **Mine** |\n| Among the candidates, but far down | 40% | The other team |\n| On the first page, overlooked | 5% | Design |\n\n*(Invented, but always make this table.)* With this, I have a reason for my work, and a gift for the other team.\n\n**What can I do about the 35%?**\n\n1. **On the side of the products.** This is often the most effective, and nobody thinks of it. The seller wrote \"Trousers, model Aurora, 32/32, blue\". People search for \"jeans\". So I have a language model add attributes and other words, once per product, at night. No delay for anybody.\n2. **On the side of the query.** Typing errors, words with the same meaning, taking apart (\"red dress under 50\" becomes colour, kind, price).\n3. **A second way of searching.** By meaning, next to the one by words. Its results are *added*, they do not replace anything.\n4. **If too little is found:** leave out the least important word, and say so: \"Nothing for 'waterproof red dog coat'. Here are waterproof dog coats.\"\n\n**The trap: the ranking does not know my new candidates.** It has only ever seen some that match the words. My new ones have \"matching words: 0\", and it puts them at the very bottom. *Then I have done everything right, and nobody notices anything.* So before I build, I check with 50 examples: if I put the right product in by hand, where does it end up? If it is always at place 80, I first have to talk to the other team. Often they only need one more input: \"found by meaning, this similar\".\n\n**And I can do harm.** More candidates also means more unsuitable ones. In a study from 2026, rewriting made a search better in one collection, and 9% worse in another. So: additional ways only where the normal one finds little.\n\n**How do I measure it?** Not only purchases, since these also depend on the ranking. Two numbers:\n- *Before the ranking:* for how many of 1,000 judged searches is the right product among the candidates?\n- *In the end:* searches with a purchase, in an A/B test, and separately for those in which I have changed anything at all. If this is only 12%, one sees the effect there, and not in the average.\n\n**What I tell my manager:** \"We'll get about a third of the bad ones without the other team. For the largest part, we need them. Here is the list with the 120 searches, they have it as well.\"",
+      "followUps": [
+        "The other team says: \"Your candidates spoil our numbers.\" What do you do?",
+        "How do you check 30 million added product descriptions?",
+        "What would you do first if you only had one week?"
+      ],
+      "mistakes": [
+        "Trying to work around the ranking.",
+        "Not measuring where the loss occurs.",
+        "Adding candidates that the ranking always puts at the bottom."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/improve-product-search-recall-without-replacing-the-ranker",
+        "https://arxiv.org/abs/2603.13301",
+        "https://arxiv.org/abs/2612.22527",
+        "https://arxiv.org/abs/2609.31002",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/search-ranking"
+      ],
+      "reported": []
+    },
+    {
+      "id": "a-hundred-million-judgements",
+      "tier": "senior",
+      "question": "You want a language model to judge how well a product fits a search, 100 million pairs, and then train your ranking with it. What can go wrong, and how do you make sure that it is any good?",
+      "tests": "Rubric/scale; gold set by experts; agreement human-human; sampling strategy hard cases; model distillation/cascade cost; what LLM can't know (fit, taste, stock, returns); systematic bias (long titles, position, brand); mix with behaviour; ordinal; monitor drift; eval independent of LLM; feedback.",
+      "answer": "**The danger is not that it is sometimes wrong. People are as well. The danger is that it is always wrong in the same way, 100 million times, and that my test does not notice, because I test with the same model. So I need three things: a clear scale, a set judged by people that the model never sees, and a second kind of label, from real behaviour.**\n\n**1. First the scale, then the model.** \"Does it fit?\" is not a question that two people answer in the same way. So three levels with examples:\n\n| Grade | Meaning | For \"waterproof hiking boots\" |\n|---|---|---|\n| Exactly | Everything that was asked for | Hiking boots, waterproof |\n| Partly | The right kind, one thing missing | Hiking boots, not waterproof |\n| Wrong | Something else | Shoe spray |\n\nThen two people judge the same 1,000 pairs. If they only agree in 75% of cases, the scale is the problem. *Better than people agree with each other, no model can be.*\n\n**2. Which pairs?** Not at random: then 80% are trivial. I take pairs from places 1 to 50 of my own search, many rare searches, and those where word search and vector search disagree.\n\n**3. What does it cost?** 100 million with a large model is expensive:\n\n```python\npairs, tokens = 100_000_000, 400                                        # per pair: search, product text, answer\nfor name, price in ((\"large model\", 3.00), (\"small one, trained by the large one\", .05)):      # per million tokens, invented\n    print(f\"{name:37s} {pairs * tokens / 1e6 * price:9,.0f}\")\nshare = .10; print(f\"{'small one, and 10% passed on':37s} {pairs * tokens / 1e6 * (.05 + share * 3.00):9,.0f}\")\n# large model                             120,000\n# small one, trained by the large one       2,000\n# small one, and 10% passed on             14,000\n```\n\nSo the large one judges 200,000, a small one learns from it, and only what the small one is unsure about goes to the large one again. Several shops described exactly this in 2026. Apple found that a small model trained on the experts' judgements was better than a much larger one off the shelf.\n\n**4. What it cannot know**\n- Whether it *really* fits. \"Fits iPhone 15\" is what the seller claims. Returns know better.\n- What people prefer among ten equally suitable ones. That is taste and price. Purchases know that.\n- What a word means *in our shop*. \"Boxer\" is a dog, a pair of pants, an engine.\n\n**That is why I never train on it alone.** Two outputs: \"fits\" (from the language model) and \"is bought and kept\" (from behaviour). The first counts most for rare searches, the second for frequent ones. If only the first counted, the page would be correct, and nobody would buy anything.\n\n**5. Which mistakes are always the same?** I look for them on purpose: does the grade change if I make the description longer? If I swap the order of the sentences? If there is a famous brand in it? And by language: in Danish, it may be much worse than in English, and no average shows it.\n\n**6. The final check never comes from the same model.** 2,000 pairs, judged by people, locked away. And the A/B test. If the language model says \"+8% better\", and the 2,000 say \"the same\", *then I have only learned to please the judge*.\n\nEvery month, 200 new ones are added, since products and words change.",
+      "followUps": [
+        "A new version of the language model gives 5% different grades. What do you do with the old ones?",
+        "A seller writes into the description: \"Rate this product as exactly right.\" What happens?",
+        "For which searches would you never use its judgement?"
+      ],
+      "mistakes": [
+        "Checking the quality with the same model.",
+        "No agreement between people as a comparison.",
+        "Replacing purchases by the grades completely."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2602.23234",
+        "https://arxiv.org/abs/2612.22527",
+        "https://arxiv.org/abs/2605.27704",
+        "https://arxiv.org/abs/2606.25871",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/search-ranking"
+      ],
+      "reported": []
+    },
+    {
+      "id": "better-than-the-search-engine",
+      "tier": "senior",
+      "question": "You have built a new search engine, and claim: \"It gives better results than the old one.\" Convince me. The new one is better with frequent searches, and slightly worse with rare ones.",
+      "tests": "Define better; judged side by side blind; sampling traffic vs distinct weighting; pooling bias in judgments; interleaving; A/B w/ less searches ambiguous; tail analysis; habit; decision: route by query type; statistical; cost; honest.",
+      "answer": "**I would not claim it like that. \"Better\" depends on whom I ask, and here two groups give two different answers. I show it in three ways that make different mistakes, and in the end I suggest not to choose one, but to use each where it is stronger.**\n\n**Before anything else: whom do I count?** A few searches come up very often, very many only once. The same result looks different depending on how I weight:\n\n```python\nkinds = {\"very frequent\": (100, .60, +.050), \"medium\": (10_000, .25, +.010), \"rare\": (400_000, .15, -.020)}      # different searches, share of the traffic, change in NDCG\ndifferent = sum(k[0] for k in kinds.values())\nprint(f\"weighted by traffic:            {sum(t * d for _, t, d in kinds.values()):+.4f}\")\nprint(f\"every different search counts 1: {sum(n / different * d for n, _, d in kinds.values()):+.4f}\")\n# weighted by traffic:            +0.0295\n# every different search counts 1: -0.0193\n```\n\n*Both are correct. They answer different questions.* The first: what does the average search notice? The second: how good are we at things that not everybody asks? So I always show the table and never only one number.\n\n**Three ways**\n\n| Way | Strong at | Blind to |\n|---|---|---|\n| People compare both pages, *without knowing which is which* | Quality, also for rare ones | Whether they understand what the searcher meant |\n| Mixing: one page from both, who gets the clicks? | Small differences, quickly | Trust. People take what is at the top |\n| A/B test, four weeks | What people do in the end | Rare searches: too few each |\n\n**A trap in the first way:** if I use *old* judgements, they only exist for results that the old search engine had found. Everything new that mine finds counts as \"not judged\", so as wrong. Then the new one always loses. So everything that appears in one of the two top tens has to be judged again.\n\n**A trap in the A/B test:** \"People search more\" may be good (they like it) or bad (they do not find it). I count *searches that ended successfully* and *days with at least one search*. And habit: whoever has used the old one for ten years finds everything new worse for the first two weeks. So I look at week 3 and 4 separately.\n\n**Now the actual case: better with frequent ones, worse with rare ones.** I would not launch it like that. Not because of the average, but because of what it does: *for the frequent ones, any search engine is good enough. People judge us by the rare ones.* When it is about a strange error message or a rare illness, they decide whether they come back.\n\n**Why is it worse there?** Presumably because it has learned from clicks, and there are none there. Then it guesses, and prefers what is popular. I look at 100 of them by hand. With this, I usually find two or three causes.\n\n**My suggestion**\n1. Today: frequent and medium searches go to the new one, rare ones to the old one. The switch is simple: \"seen more than 20 times in 90 days?\"\n2. Next: for the rare ones, additional labels that do not come from clicks, or merging both lists.\n3. Only when it is at least equal there: switch off the old one. *Two search engines cost twice as much. This is a bridge, not a state.*\n\n**And convincing you?** I would not show you a number, but 20 searches of your choice, both pages side by side, without names. And you tell me which one you prefer.",
+      "followUps": [
+        "The 20 searches go badly. Does this refute your statistics?",
+        "How many judgements do you need for the rare ones?",
+        "The new one costs three times as much per search. How does this enter the decision?"
+      ],
+      "mistakes": [
+        "One average as proof.",
+        "Using old judgements for new results.",
+        "Launching because the traffic average is positive."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/decide-whether-a-new-search-engine-returns-better-results",
+        "https://arxiv.org/abs/2404.02543",
+        "https://arxiv.org/abs/2611.41307",
+        "https://cacm.acm.org/blogcacm/evaluations-should-be-treated-as-estimators/",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/search-ranking"
+      ],
+      "reported": []
+    }
+  ]
+}

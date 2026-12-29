@@ -1,0 +1,340 @@
+{
+  "lesson": "23-ads-ctr-prediction",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "from-the-log-to-the-auction",
+      "tier": "must",
+      "question": "Build a model that predicts whether somebody clicks on an advertisement. Tell me the whole way, from the question to the operation, in five minutes.",
+      "tests": "Problem def & use; label window; data join; features point-in-time; split by time; baseline; LR/GBDT; downsample+recalibrate; metrics logloss, calibration; serving; monitoring; retrain; pitfalls.",
+      "answer": "**I begin with what the number is used for: it is multiplied by an offer. So I need a real probability, not only a good order. From this follows nearly everything else: log loss instead of accuracy, converting after throwing away non-clicks, and in operation a check of expected against real clicks.**\n\n| Step | What I do | Often forgotten |\n|---|---|---|\n| **Question** | Chance of a click within 30 minutes of being shown | A click after an hour: does it still count? |\n| **Lines** | One per *shown* advertisement, joined with clicks by a number | Loaded, but below the visible part: does not count |\n| **Cleaning** | Without programs, slips, double clicks | They cost the shop money |\n| **Inputs** | The ad, page, time, device, past rates | *As they were at the moment of showing* |\n| **Dividing** | Train on 14 days, test on the day after | Never at random: the same ad would be on both sides |\n| **Ruler** | Always the usual rate per kind and place | Without it, nobody knows what a model brings |\n| **Model** | Logistic regression, then trees | |\n| **Judging** | Log loss; expected / real per group | Accuracy says 99% for \"never\" |\n| **Operation** | 20 ms for 150 candidates, new every hour | A reserve if it fails |\n\n**The point at which most mistakes happen: past rates.** \"Click rate of this advertisement\" is the strongest input. If I calculate it over all the data, it contains the click that I want to predict:\n\n```python\nimport random\nr = random.Random(1); rows = [(ad, r.random() < .01) for ad in range(4000) for _ in range(20)]       # 4,000 ads, 20 views each. ALL have the same chance: there is nothing to learn\nfrom collections import defaultdict\ntotal = defaultdict(int)\nfor ad, c in rows: total[ad] += c\nseen, before = defaultdict(int), []\nfor ad, c in rows: before.append(seen[ad]); seen[ad] += c\ndef rate(flag): got = [c for (ad, c), f in zip(rows, flag) if f]; return sum(got) / len(got)\nprint(f\"'has clicks', counted over everything:   {rate([total[ad] > 0 for ad, _ in rows]):.1%} click, the others {rate([total[ad] == 0 for ad, _ in rows]):.1%}\")\nprint(f\"'has clicks', counted only up to then:   {rate([b > 0 for b in before]):.1%} click, the others {rate([b == 0 for b in before]):.1%}\")\n# 'has clicks', counted over everything:   5.5% click, the others 0.0%\n# 'has clicks', counted only up to then:   1.1% click, the others 1.0%\n```\n\nIn this data, there is *nothing* to be found: all have 1%. The first line looks like a fantastic input. It has only looked into the future. In the second, it disappears.\n\n**Throwing away and converting.** With 0.5% clicks, I keep all the clicks and 1 in 20 of the others. Afterwards, the model says far too much, and I convert: *p / (p + (1 - p) / 0.05)*.\n\n**In operation**, I watch three things: expected / real by group, how the predictions are distributed today compared with yesterday, and whether each input arrives. And I train every hour or every day, since the advertisements change constantly.\n\n**If somebody asks for one sentence:** \"A simple model with clean, fresh inputs and right probabilities beats a large one with a leak.\"",
+      "followUps": [
+        "Why log loss and not AUC?",
+        "An input is only there in 60% of cases. What do you do?",
+        "How do you deal with an advertisement that nobody has ever seen?"
+      ],
+      "mistakes": [
+        "Beginning with the model.",
+        "Past rates that contain the present click.",
+        "Dividing at random."
+      ],
+      "sources": [
+        "https://research.google/pubs/ad-click-prediction-a-view-from-the-trenches/",
+        "https://github.com/shafaypro/CrackingMachineLearningInterview/blob/master/system_design/ads_ctr_prediction.md",
+        "https://research.facebook.com/publications/practical-lessons-from-predicting-clicks-on-ads-at-facebook/",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/ads-ctr-prediction"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-classification-lifecycle-and-ctr-modeling"
+        }
+      ]
+    },
+    {
+      "id": "two-clicks-in-a-hundred-views",
+      "tier": "must",
+      "question": "A new advertisement has 2 clicks after 100 views. The usual rate is 0.5%. What click rate do you enter into the auction, and what if it is 0 after 100?",
+      "tests": "Shrinkage/beta prior; estimate prior strength from data; hierarchical; uncertainty; exploration; not zero; text features; time.",
+      "answer": "**Neither 2% nor 0%. With 100 views, I hardly know anything yet, so I mostly take what is usual, and move a little in the direction of what I have seen. How far depends on how different advertisements are from each other. This can be read off from old data.**\n\n**The formula** is as if every new one had already been shown *w* times with the usual result:\n\n*estimate = (clicks + w × usual) / (views + w)*\n\n**Where does w come from?** I should not guess it. If all advertisements were equally good, it would have to be infinite. If they are very different, small. I take old ones, only look at their first 100 views, and test which w best predicts their *later* rate:\n\n```python\nimport random\nr = random.Random(4); usual = .005\nads = [min(.05, r.gammavariate(2, usual / 2)) for _ in range(6000)]                       # their true rates: usual on average, but different\nfirst = [sum(r.random() < p for _ in range(100)) for p in ads]\ndef miss(w): return (sum(((c + w * usual) / (100 + w) - p) ** 2 for c, p in zip(first, ads)) / len(ads)) ** .5\nfor w in (0, 50, 200, 400, 1000, 10_000): print(f\"w = {w:6,d}: typical mistake {miss(w):.3%}\")\nw = 400\nfor c in (0, 2): print(f\"{c} clicks after 100 views: enter {(c + w * usual) / (100 + w):.2%}\")\n# w =      0: typical mistake 0.697%\n# w =     50: typical mistake 0.482%\n# w =    200: typical mistake 0.337%\n# w =    400: typical mistake 0.322%\n# w =  1,000: typical mistake 0.333%\n# w = 10,000: typical mistake 0.355%\n# 0 clicks after 100 views: enter 0.40%\n# 2 clicks after 100 views: enter 0.80%\n```\n\n*w = 0*, so simply dividing, is by far the worst. After that, it is quite flat: 200 or 1,000 hardly makes a difference. **The important thing is to do it at all.**\n\n**Better than one \"usual\" for everything:** a staircase. First the usual rate of this *shop*, if it already had some. Otherwise of the *kind of business*. Otherwise of the *place on the page*. Each step is pulled towards the one above it in the same way. A bakery whose last four advertisements ran well does not have to begin at zero.\n\n**And what does the text say?** \"50% off today\" is likely to do better than \"Your partner for solutions\". A small model on the words gives an even better starting value. That is why this problem becomes smaller, but it never quite disappears.\n\n**Why is 0% so dangerous?** 0 × any offer = 0. It is never shown again, so it never gets a 101st view. *The mistake cannot be noticed any more, because it prevents its own correction.* For the same reason, a somewhat too *low* estimate is worse than a somewhat too high one. Too high corrects itself, as it is shown and measured.\n\nSo new ones additionally get a chance: 5% of the places are given away among those that I am still unsure about. Either fixed, or by drawing a possible rate for each one from its uncertainty.",
+      "followUps": [
+        "The advertisement is only running today, as it is about a concert tonight. What changes?",
+        "How do you handle a shop with 500 different advertisements?",
+        "After 10,000 views, the rate falls every day. What is happening?"
+      ],
+      "mistakes": [
+        "Dividing clicks by views.",
+        "Guessing w and never checking it.",
+        "0% in the auction."
+      ],
+      "sources": [
+        "https://research.google/pubs/ad-click-prediction-a-view-from-the-trenches/",
+        "https://arxiv.org/abs/2508.21162",
+        "https://arxiv.org/abs/2603.01590",
+        "https://github.com/shafaypro/CrackingMachineLearningInterview/blob/master/system_design/ads_ctr_prediction.md",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/ads-ctr-prediction"
+      ],
+      "reported": []
+    },
+    {
+      "id": "fewer-clicks-more-money",
+      "tier": "must",
+      "question": "You are testing a new order for advertisements. Result: clicks per view -3%, income per 1,000 views +4%, 1.5% more advertisements per person, purchases after a click -0.8% (uncertain). Do you launch it?",
+      "tests": "Decompose: rev = imp × CTR × price; price per click up ~7%; who pays; advertiser value; significance; multiple; long-term; guardrails; segments; budget; decision w/ conditions.",
+      "answer": "**Not on this basis. Fewer clicks and more income means that each click has become more expensive, by about 7%. So the money comes from the advertisers, without them getting more for it. That works for a few weeks. I want to know what they do then.**\n\n**First take the number apart**\n\n*income per 1,000 views = clicks per 1,000 views × price per click*\n\n```python\nviews, ctr, rpm = 1.015, .97, 1.04                                      # new divided by old\nprice = rpm / ctr; orders = .992\nprint(f\"price per click:        {price - 1:+.1%}\")\nprint(f\"clicks per person:      {views * ctr - 1:+.1%}\")\nprint(f\"income per person:      {views * rpm - 1:+.1%}\")\nprint(f\"orders per person:      {views * ctr * orders - 1:+.1%}\")\nprint(f\"cost for each order:    {price / orders - 1:+.1%}\")\n# price per click:        +7.2%\n# clicks per person:      -1.5%\n# income per person:      +5.6%\n# orders per person:      -2.3%\n# cost for each order:    +8.1%\n```\n\nThis is the picture: people see more advertisements, click about as often as before, and order slightly less. The advertisers pay 8% more for each order. **We have not made anything better, but have charged more.**\n\n**Where does it come from?** Three suspicions, and how I check each one:\n\n| Suspicion | What I look at |\n|---|---|\n| Those with high offers and low rates come up more often | Winners by offer. Has the average offer risen? |\n| The new model overestimates certain ones | Expected / real clicks, for the *shown* ones |\n| It is only more advertisements | Same income per advertisement if I limit the number? |\n\n**How certain is it?** Clicks and income are rather clear, the orders are not. But \"not certain\" does not mean \"nothing\". With orders, *no harm has been proved, and it has not been ruled out either*. I look at the range: could it be -2%? Then it is too large for me to accept.\n\nAnd by group: is it the same for large and small advertisers? Perhaps the small ones are paying everything. An average hides this.\n\n**What happens later?** Advertisers look at what an order costs. If it rises by 8%, they lower their offers after three or four weeks. Then the additional income melts away, *and what remains are more advertisements for the readers*. A two-week test cannot see this.\n\n**My decision:** do not launch it. Instead:\n1. The same new order, with the number of advertisements as before. Is anything left of the 4%?\n2. If yes: six weeks, with part of the *advertisers* separated, so that I can see how they react.\n3. Beforehand in writing: what may an order cost at most? I suggest +2%.\n\n**One sentence for the management:** \"The new version earns 5.6% more per person, because advertisers pay 8% more per order. They will notice. I'd like to find a version in which both gain.\"",
+      "followUps": [
+        "The management says: \"The quarter ends in three weeks.\" What do you do?",
+        "Under which circumstances would a fall in clicks be good?",
+        "How do you show this on one slide?"
+      ],
+      "mistakes": [
+        "\"Income is up, so launch.\"",
+        "Not calculating the price per click.",
+        "Treating an uncertain result as zero."
+      ],
+      "sources": [
+        "https://github.com/shafaypro/CrackingMachineLearningInterview/blob/master/system_design/ads_ctr_prediction.md",
+        "https://arxiv.org/abs/2606.26690",
+        "https://arxiv.org/abs/2601.05974",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/ads-ctr-prediction"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/decide-when-ctr-falls-but-revenue-rises"
+        }
+      ]
+    },
+    {
+      "id": "why-not-offer-less",
+      "tier": "must",
+      "question": "In an auction, the highest offer wins, but only pays the second-highest. How much should you offer if the thing is worth 0.70 to you? Prove it. And what changes if you have to pay your own offer?",
+      "tests": "Truthful dominant; proof by cases; first-price uniform → v/2; code sim; relevance to ads: score, quality; reserve; budgets/multiple slots breaks truthfulness (GSP); why platforms moved to first price.",
+      "answer": "**Exactly 0.70. Not less and not more, whatever the others do. My offer only decides whether I win, not what I pay. If I have to pay my own offer, that changes: then I have to offer less, and with one other person whose value is equally likely between 0 and 1, exactly half.**\n\n**The proof, by looking at the highest offer of the others, call it h**\n\n| | Offer 0.70 | Offer less, e.g. 0.50 | Offer more, e.g. 0.90 |\n|---|---|---|---|\n| h below 0.50 | Win, pay h | The same | The same |\n| h between 0.50 and 0.70 | **Win, gain 0.70 - h** | Lose, gain 0 | Win, the same |\n| h between 0.70 and 0.90 | Lose, 0 | Lose, 0 | **Win, and pay more than it is worth** |\n| h above 0.90 | 0 | 0 | 0 |\n\nLess never brings more, and sometimes less. More never brings more, and sometimes a loss. So 0.70 is best *without having to know anything about the others*. That is what is so beautiful about it.\n\n**If I pay my own offer b:** I win with probability b (as the other one's value is spread evenly and they offer it). Gain: *(0.70 - b) × b*. The derivative is 0.70 - 2b, so b = 0.35. If the other one also thinks like this and offers half, it stays at half: I then win with probability 2b, and (0.70 - b) × 2b also has its maximum at 0.35.\n\n```python\nimport random\nr = random.Random(7); others = [r.random() for _ in range(200_000)]; worth = .70\ndef gain(b, own): return sum(worth - (b if own else h) for h in others if b > h) / len(others)\nprint(\"offer             \", *(f\"{b:6.2f}\" for b in (.25, .35, .50, .70, .90)))\nprint(\"pay the second one\", *(f\"{gain(b, False):6.3f}\" for b in (.25, .35, .50, .70, .90)))\nprint(\"pay your own      \", *(f\"{gain(b, True):6.3f}\" for b in (.25, .35, .50, .70, .90)))\n# offer                0.25   0.35   0.50   0.70   0.90\n# pay the second one  0.144  0.184  0.225  0.245  0.225\n# pay your own        0.113  0.123  0.100  0.000 -0.180\n```\n\n**What does this have to do with advertisements?** Three things that an interviewer likes to hear:\n\n1. **What is sorted is offer × chance of a click.** The winner pays per click: *score of the second / own chance*. The proof works in the same way. But now the *model* is part of the price. If it underestimates me, I pay more.\n2. **With several places on one page, it is no longer true.** There it can be cheaper to offer less and take place 2. Honest offers are then not automatically the best. This is a popular trick question.\n3. **With a budget, neither.** If my 50 are used up at noon, I should offer less for everything and stay in until the evening.\n\n**Why do many still pay their own offer today?** Because with several exchanges in a row, nobody could check any more whether the \"second offer\" was real. A rule that needs trust does not work without trust. Since then, programs have been calculating by how much one should offer less.",
+      "followUps": [
+        "The seller sets a minimum of 0.60. What do you offer now?",
+        "You do not know exactly what it is worth to you, only a range. What changes?",
+        "Prove that it is no longer true with two places."
+      ],
+      "mistakes": [
+        "\"A bit less, to be on the safe side.\"",
+        "Only giving an example instead of all the cases.",
+        "Not noticing the difference with several places."
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=GuFQTQk7kjo",
+        "https://arxiv.org/abs/2605.01756",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/ads-ctr-prediction"
+      ],
+      "reported": [
+        {
+          "company": "Point72",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/derive-the-optimal-bid-in-a-two-bidder-second-price-auction"
+        }
+      ]
+    },
+    {
+      "id": "installs-purchases-and-views",
+      "tier": "often",
+      "question": "Three advertisers compete for one place. A game pays 10 per installation, a shop 5 per purchase, a brand 3 per 1,000 views. How do you compare them, and what do you have to be careful about?",
+      "tests": "Common currency eCPM: p×value; need calibrated P(install), P(purchase); delayed; win; certain vs uncertain; quality cost; budgets pacing multiplier; explore; brand guaranteed; UX.",
+      "answer": "**I convert all three into the same thing: expected income for 1,000 views. The brand is easy, it always pays 3. For the other two, I need two probabilities, and these have to be really right, since they compete against a certain number.**\n\n```python\ndef per_thousand(name, value, *chain):\n    p = 1\n    for x in chain: p *= x\n    return name, 1000 * p * value\noffers = [per_thousand(\"game, 10 per installation\", 10, .012, .04), per_thousand(\"shop, 5 per purchase\", 5, .010, .05), (\"brand, 3 per 1,000 views\", 3.0)]      # click, then installation or purchase\nfor name, v in sorted(offers, key=lambda x: -x[1]): print(f\"{name:27s} {v:5.2f}\")\nfor wrong in (.6, 1.5): print(f\"if the purchases are estimated at {wrong} times: shop {1000 * .010 * .05 * 5 * wrong:.2f}\")\n# game, 10 per installation    4.80\n# brand, 3 per 1,000 views     3.00\n# shop, 5 per purchase         2.50\n# if the purchases are estimated at 0.6 times: shop 1.50\n# if the purchases are estimated at 1.5 times: shop 3.75\n```\n\nThe game wins. But look at the last lines: if I overestimate the shop by half, it pushes out the brand *and gets closer to the game*, although it is really the weakest. **As the brand's 3.00 is certain, every overestimate counts against it.** So I check expected against real, separately for each of the three kinds.\n\n**Four things that the simple sum does not show**\n\n1. **The labels arrive at different times.** The view at once, the installation in minutes, the purchase after days. If I count purchases of the last three days as \"no\", the shop is always underestimated. So I estimate how many are still to come.\n2. **How certain am I?** For a new shop with 2 purchases, \"5%\" is a guess. I calculate carefully, and give it a small, fixed part of the places in order to learn.\n3. **The budget.** Everyone has a daily limit. If the game used up everything by 10 o'clock, it would be missing in the evening, when people really play. So each one gets a factor between 0 and 1, which is adjusted every few minutes. The score is *value × factor*.\n4. **What does it cost us?** Somebody who hides an advertisement comes back less often. I deduct that: *chance of hiding × what a lost visit is worth*. For the game with the blinking \"WIN NOW!\" picture, this can decide it.\n\n**And what does each one pay?** The winner pays just enough to stay in front, converted back into *their* currency. If the game wins against 3.00, it pays 3.00 per 1,000 views, that is 3 / (1000 × 0.012 × 0.04) = 6.25 per installation instead of 10.\n\n**Who bears the risk?** With \"per view\", the advertiser does. With \"per purchase\", we do: if the shop's website is broken, nobody buys, and we have given away the place for nothing. So I watch for advertisers whose purchases suddenly stop, and take them out until this is clarified.\n\n**A question that I would ask back:** are the purchases really *because of* the advertisement? Whoever sees shoes that are already in their basket buys them anyway. The shop pays for something it would have got for free. If it notices, it is gone.",
+      "followUps": [
+        "The brand was promised a million views until Friday. How do you include this?",
+        "The game cheats with installations by programs. How do you notice?",
+        "How do you find the factor for the budget?"
+      ],
+      "mistakes": [
+        "Comparing offers directly.",
+        "Ignoring that purchases arrive late.",
+        "Forgetting that one of the three is certain."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2608.10562",
+        "https://arxiv.org/abs/2606.26690",
+        "https://arxiv.org/abs/2612.33820",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/ads-ctr-prediction"
+      ],
+      "reported": [
+        {
+          "company": "TikTok",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-an-ad-selection-system-across-objectives"
+        }
+      ]
+    },
+    {
+      "id": "the-money-is-gone-at-nine",
+      "tier": "often",
+      "question": "An advertiser gives you 1,000 for today, and at nine in the morning it is used up. Design the system that spreads the money over the day. There are 200 servers, and it must not cost much more than 1,000.",
+      "tests": "Pacing controller: target curve by traffic; throttle prob or bid multiplier; feedback every minute; leases of budget to servers; overspend from late clicks; failure; end of day; nested budgets; code sim; metrics.",
+      "answer": "**Two separate parts. A slow one looks every minute at how much has been spent and how much should have been, and turns a knob. A quick one, on each server, only reads the knob and takes part in the auction or not. And so that 200 servers do not spend the same money at the same time, each one gets small portions in advance.**\n\n**The slow part: the target is not a straight line.** At four in the morning, hardly anybody is there. If I spent the same amount every hour, I would be buying any place at any price at night. The target follows the *visitors*: if 6% of the day's visitors come between 8 and 9 pm, 6% of the money should go there.\n\n```python\nvisitors = [1, 1, 1, 1, 1, 2, 4, 6, 6, 5, 5, 5, 6, 5, 5, 5, 5, 6, 7, 8, 7, 5, 3, 2]           # per hour, share of the day\ntotal = sum(visitors); real = [v * (1.5 if h >= 18 else 1) for h, v in enumerate(visitors)]      # tonight there is football: 50% more people than expected\nBUDGET, PRICE = 1000, 45                                                                # if it takes part in everything: 45 per unit of visitors\ndef day(control):\n    spent, share, curve = 0.0, 1.0, []\n    for h in range(24):\n        if control:\n            left = sum(visitors[h:]) * PRICE; share = min(1, (BUDGET - spent) / left) if left else 0          # how much is left, how many are still coming?\n            if h and visitors[h - 1]: share *= min(1, visitors[h - 1] / real[h - 1])                          # more than expected? go down\n        spent = min(BUDGET, spent + share * real[h] * PRICE); curve.append(spent)\n    return curve\nfor name, c in ((\"without control\", False), (\"with control\", True)):\n    x = day(c); print(f\"{name:16s}\", {f\"{h}:00\": round(x[h - 1]) for h in (9, 12, 18, 22, 24)}, \"   empty at\", next((f\"{h + 1}:00\" for h, v in enumerate(x) if v >= BUDGET - 1e-6), \"-\"))\n# without control  {'9:00': 1000, '12:00': 1000, '18:00': 1000, '22:00': 1000, '24:00': 1000}    empty at 9:00\n# with control     {'9:00': 225, '12:00': 373, '18:00': 686, '22:00': 958, '24:00': 1000}    empty at 24:00\n```\n\nThe football was not in the forecast. The control notices it within an hour, and the money still lasts until midnight.\n\n**Which knob?** Either *take part less often* (in 30% of the auctions, chosen by lot), or *offer less* in all of them. The second one is better: then you get the cheap ones everywhere, instead of a random part. The first one is easier to explain, and does not disturb the prices. I would begin with the first.\n\n**The quick part:** 200 servers cannot ask a central counter for every advertisement. So each one fetches a portion, for example 0.50, and spends it by itself. When it is almost used up, it asks for the next one. What can go wrong in the worst case is limited: *200 servers × 0.50 = 100*. In the evening, when only 50 are left, the portions become smaller.\n\n**Why will it still be a little more than 1,000?** Because of the clicks. An advertisement is shown at 11:58 pm, and clicked at 12:03 am. So I count *expected* clicks as already spent, and correct this when I know more. If it turns out to be over 1,000 after all, we bear it, and not the advertiser. That is a matter of trust, and usually less than 1%.\n\n**What if the slow part fails?** Each server keeps the last knob for 10 minutes, then halves it every 10 minutes. *Better to spend too little than too much.* Portions that a crashed server had are given back after five minutes.\n\n**What I watch:** share of advertisers who end the day between 95 and 101%. How many are empty before 6 pm. And whether the money is spent on *good* places. A budget can also be spread perfectly on places that nobody looks at.",
+      "followUps": [
+        "The advertiser raises the budget to 5,000 at 3 pm. What happens?",
+        "There is a daily budget and one for the whole month. How do they fit together?",
+        "How do you test this without disturbing the auction for everybody?"
+      ],
+      "mistakes": [
+        "The same amount every hour.",
+        "A central counter that is asked every time.",
+        "Forgetting clicks that arrive late."
+      ],
+      "sources": [
+        "https://github.com/shafaypro/CrackingMachineLearningInterview/blob/master/system_design/ads_ctr_prediction.md",
+        "https://arxiv.org/abs/2510.08788",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/ads-ctr-prediction"
+      ],
+      "reported": [
+        {
+          "company": "Netflix",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-ad-pacing-system"
+        }
+      ]
+    },
+    {
+      "id": "ads-in-an-app-store",
+      "tier": "often",
+      "question": "You decide which advertisements appear in an app store when somebody searches, and in what order. What do you optimise for, and how do you know after a year that it was good?",
+      "tests": "Three parties; intent query relevance floor; score = bid×P(install)×quality; label kept 7d; navigational queries; what pays; incremental installs; metrics primary/secondary; user trust; small devs; long-term holdout; price.",
+      "answer": "**I optimise for apps that somebody installs and keeps, multiplied by what this is worth to the maker, with a minimum of fit to the search. And I would only know after a year that it was good if I compare with people who saw no advertisements during that time.**\n\n**Three people sit at the table**\n\n| Who | Wants | Loses if |\n|---|---|---|\n| The person searching | The right app | At the top is something they did not ask for |\n| The maker | Users for a price that is worth it | Installations do not stay |\n| The store | Income, *for years* | People stop trusting the first result |\n\n**The formula**\n\n*score = offer per installation × chance of installation × chance that it stays*\n\nand only for those above a minimum of fit. This minimum is not an input for the model, but a rule: somebody searches for \"bank\", and a game offers 50 per installation. No offer may be high enough for that.\n\n**Which signals?** The most important one by far is the *search*. How well do word and app match, by text and by what people installed *and kept* after this search? Then the app (rating, crashes, how many delete it in the first week), then the person (device, language). I would leave out sensitive things: whoever searches for a depression app should not meet it again elsewhere.\n\n**The tricky case: somebody types the exact name.** \"Spotify\". A competitor would like to buy first place. I would allow it, but clearly marked, and *the real app has to be visible without scrolling*. Otherwise the person learns that the search cannot be trusted.\n\nAnd the opposite: Spotify buys an advertisement for its own name. They would have got these people anyway. Income for us, no benefit for them. I would show them this in their report: \"Of 1,000 installations, about 900 would have come without the advertisement.\" This costs us income in the short term. But whoever finds out for themselves cancels everything.\n\n**What do they pay?** Per installation, just enough to stay in front. Per view would put the risk on small makers who cannot assess it. And then a new, small app has no chance if only offers count: so 5% of the places are for learning.\n\n**How do I know whether it works?**\n- *Main number:* **installations that are still there after 7 days, from advertisements that would not have happened otherwise**, multiplied by what they are worth.\n- *In addition:* income per search, share of makers who advertise again after three months, cost for each user who stays.\n- *Must not get worse:* searches that end with an installation *overall*, the right app in first place for names, \"hide this advertisement\".\n\n**And after a year?** 1% of the people see no advertisements in the search from the first day on. If they come back more often in the second year, I know what the income has really cost. No test over four weeks can tell me this. I would have to set this group up *on the first day*. Afterwards, it is too late.",
+      "followUps": [
+        "Income rises by 10%, and the right app is found in first place 1% less often. What do you do?",
+        "How do you estimate which installations would have come anyway?",
+        "A maker with a bad app offers the most. What happens?"
+      ],
+      "mistakes": [
+        "Only optimising for income.",
+        "Not distinguishing names and wishes.",
+        "Setting up the comparison group only after a year."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2508.21162",
+        "https://arxiv.org/abs/2606.26690",
+        "https://www.youtube.com/watch?v=GuFQTQk7kjo",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/ads-ctr-prediction"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/ranking-google-play-store-ads-objective-install-prediction-signals-and-auction"
+        }
+      ]
+    },
+    {
+      "id": "half-of-the-lines-thrown-away",
+      "tier": "often",
+      "question": "To save money, you train a click model with all clicks and only a tenth of the non-clicks. Derive how you get back to the real probability, and show that it works. When does it go wrong?",
+      "tests": "Bayes odds; p = q/(q+(1-q)/w); equals shift of intercept log w; code; alternative: importance weights; variance; trees leaves; failure: sampling dependent on features, double-correct, calibrated layer on sampled data, metrics on sampled test.",
+      "answer": "**In the training data, the ratio of clicks to non-clicks is ten times too high. So the ratio in the prediction is ten times too high as well, for everybody by the same factor. I divide by ten and convert back into a probability. With logistic regression, this is even simpler: only one number, the constant, has to be changed.**\n\n**The derivation.** Let *w* be the share of non-clicks that I keep (0.1), p the real chance, q what the model says.\n\n*Ratio in reality:* p / (1 - p). *Ratio in the training data:* p / (w × (1 - p)), because the non-clicks have become fewer. This is what the model learns, so q / (1 - q). Solved for p:\n\n**p = q / (q + (1 - q) / w)**\n\nAs logistic regression predicts the *logarithm* of the ratio: log(ratio) = real log(ratio) - log(w). So simply add log(w) to the constant. All the other weights stay as they are.\n\n```python\nimport math, random\nr = random.Random(2); W = .1\ndef true(x): return 1 / (1 + math.exp(4.6 - 1.2 * x))\ndata = [(x, r.random() < true(x)) for x in (r.gauss(0, 1) for _ in range(120_000))]\nsmall = [(x, y) for x, y in data if y or r.random() < W]\ndef learn(rows, steps=60):                                               # logistic regression with one input, Newton's method\n    a = b = 0.0\n    for _ in range(steps):\n        g0 = g1 = h0 = h1 = h2 = 0.0\n        for x, y in rows: p = 1 / (1 + math.exp(-a - b * x)); v = p * (1 - p); g0 += y - p; g1 += (y - p) * x; h0 += v; h1 += v * x; h2 += v * x * x\n        d = h0 * h2 - h1 * h1; da, db = (h2 * g0 - h1 * g1) / d, (h0 * g1 - h1 * g0) / d; a += da; b += db\n        if abs(da) + abs(db) < 1e-9: break\n    return a, b\nfull, few = learn(data), learn(small)\nprint(f\"all {len(data):,} lines:    constant {full[0]:.2f}, weight {full[1]:.2f}\")\nprint(f\"only {len(small):,} lines:   constant {few[0]:.2f}, weight {few[1]:.2f}, constant after converting {few[0] + math.log(W):.2f}\")\nq = 1 / (1 + math.exp(-few[0] - few[1] * 1.0)); print(f\"for x = 1: real {true(1):.2%}, the model says {q:.1%}, converted {q / (q + (1 - q) / W):.2%}\")\n# all 120,000 lines:    constant -4.61, weight 1.22\n# only 14,096 lines:   constant -2.31, weight 1.22, constant after converting -4.62\n# for x = 1: real 3.23%, the model says 25.1%, converted 3.25%\n```\n\nWith about an eighth of the lines, the same weight comes out, and after converting nearly the same constant.\n\n**What does it cost?** A little accuracy, because there are fewer lines. But the information is in the rare clicks, and I have kept all of these. From about 10 non-clicks per click on, more hardly bring anything.\n\n**When does it go wrong?**\n\n1. **Thinned out unevenly.** If I kept 10% in the app and 50% on the website, there is no *one* w. Then each line needs its own. So I store with each line *with what chance it was kept*.\n2. **Converted twice.** Somebody builds a calibration layer that was learned on real data, and the conversion is still in the code. Everything is ten times too small. This happens more often than one thinks, because two teams are involved.\n3. **Tested with thinned-out data.** Log loss and \"expected / real\" are then wrong. The test data must be *complete*.\n4. **Models that do not learn probabilities,** for example those trained only for the order. There is nothing to convert there. They need a calibration on real data.\n\n**The other way:** each kept non-click gets the weight 1/w = 10 in training. Then the model learns the real probability directly, and nobody can forget the conversion. It is the more robust way. The disadvantage: some methods become restless with large weights.",
+      "followUps": [
+        "Why do you not also throw away clicks?",
+        "The colleague uses trees and says it is not needed there. Is that right?",
+        "How do you test automatically that nobody forgets the conversion?"
+      ],
+      "mistakes": [
+        "Dividing the probability by ten.",
+        "Testing with thinned-out data.",
+        "Not storing with what chance a line was kept."
+      ],
+      "sources": [
+        "https://research.facebook.com/publications/practical-lessons-from-predicting-clicks-on-ads-at-facebook/",
+        "https://research.google/pubs/ad-click-prediction-a-view-from-the-trenches/",
+        "https://www.youtube.com/watch?v=GuFQTQk7kjo",
+        "https://arxiv.org/abs/2611.15137",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/ads-ctr-prediction"
+      ],
+      "reported": []
+    },
+    {
+      "id": "better-by-a-thousandth",
+      "tier": "often",
+      "question": "A colleague comes to you happily: \"My new click model is better by 0.1% in log loss!\" Is this worth launching? What do you ask?",
+      "tests": "Scale of data makes small meaningful; normalised entropy; noise: seeds, days; slices; calibration vs ranking part; what decides revenue: relative errors among competing; cost latency; offline-online gap; A/B; replay auction.",
+      "answer": "**It may be worth a lot or nothing at all. In a system with billions of views, 0.1% can be real money. But first I want to know whether it is more than chance, where it comes from, and whether it changes anything in the auction. The log loss does not answer this last question.**\n\n**Question 1: 0.1% of what?** Log loss depends on how rare clicks are. So I compare with a model that always says the average:\n\n```python\nfrom math import log\ndef compare(name, base, better):\n    always = -(base * log(base) + (1 - base) * log(1 - base)); model = always * .80            # the old model leaves 80% of the uncertainty\n    print(f\"{name:14s} always the average {always:.4f}, old model {model:.4f}, new {model * (1 - better):.4f}\")\ncompare(\"0.5% click\", .005, .001); compare(\"20% click\", .20, .001)\n# 0.5% click     always the average 0.0315, old model 0.0252, new 0.0252\n# 20% click      always the average 0.5004, old model 0.4003, new 0.3999\n```\n\nWith rare clicks, the difference is in the *fifth* decimal place. It cannot even be seen here. With so little, everything matters: a different day, a different random start, another order of the lines.\n\n**Question 2: is it certain?** I ask for a table: seven different test days, three random starts each, old against new *on the same lines*. If it wins on all seven days, it is real. If it is four out of seven, it is noise. *Whoever has tried 30 variants and shows the best one has probably found chance.*\n\n**Question 3: where is it better?** Log loss mixes two things: sorting better, and having the right level. If the old one was simply 3% too high everywhere, the new one gains without sorting any better. *This could have been had more cheaply with one number.* So I first calibrate both, and compare again.\n\nAnd by group: better with old advertisements, worse with new ones? Then in the long run, it does harm.\n\n**Question 4: does it change anything in the auction?** Three advertisements are competing. If the new model says 5% more for all three, the same thing happens as before. What counts are differences *between competitors*. So I replay yesterday's auctions with both models:\n- In how many is there a different winner? With 0.3%, there is hardly anything to gain.\n- In those with a different winner: who was right? For this, I need auctions in which chance decided a little.\n\nA study from December 2026 shows exactly this: two models with the same average error, and very different numbers of wrong winners.\n\n**Question 5: what does it cost?** 0.1% better and 8 ms slower, on 2,000 machines? In addition, somebody has to maintain it.\n\n**My answer to the colleague** would be friendly: \"This looks promising. Please show me seven days, both calibrated, and the replayed auctions. If it holds, 1% of the people from Monday.\" *And I'd tell them that most such gains disappear in one of these three steps. That's not a failure, but the reason why we have them.*",
+      "followUps": [
+        "It is better on all seven days, but the A/B test shows nothing. Why?",
+        "When would you launch a model that is worse in log loss?",
+        "How do you compare two models that were trained with differently thinned-out data?"
+      ],
+      "mistakes": [
+        "\"0.1% is nothing.\"",
+        "\"Better is better.\"",
+        "Not calibrating both before comparing."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2612.05056",
+        "https://arxiv.org/abs/2512.01179",
+        "https://research.facebook.com/publications/practical-lessons-from-predicting-clicks-on-ads-at-facebook/",
+        "https://arxiv.org/abs/2608.16872",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/ads-ctr-prediction"
+      ],
+      "reported": []
+    },
+    {
+      "id": "will-the-income-last",
+      "tier": "senior",
+      "question": "A new order for advertisements brings 3% more income after two days. The management wants to know how much it will bring in two months. How do you find out?",
+      "tests": "Two-day ramp issues; user learning; advertiser response; budget cannibalization in user-split; budget-split; geo/cluster; long-term holdout; surrogate; decomposition; range forecast; decision; reversal test.",
+      "answer": "**From two days, I cannot calculate it, and I would say so. In two months, two things happen that are not yet visible: people get used to it, and advertisers change their offers. In addition, the 3% are perhaps not even new money. I need an experiment that separates these three things, and then give a range, not a number.**\n\n**Suspicion 1: the money was only moved.** An advertiser has 100 a day. In the test, the new group spends it more quickly, so there is less left for the old group. The new one looks better, *the total is the same*:\n\n```python\ndef day(budgets, split_budget, faster=1.3, people=.5):\n    new = old = 0.0\n    for budget, demand in budgets:                                       # demand: what they would spend per day under the old order without a limit\n        a, b = demand * people * faster, demand * (1 - people)\n        if split_budget: a, b = min(a, budget * people), min(b, budget * (1 - people))\n        elif a + b > budget: a, b = budget * a / (a + b), budget * b / (a + b)\n        new += a; old += b\n    return new / old - 1\nsome = [(100, 400)] * 60 + [(100, 60)] * 40                               # 60 of 100 always use up their budget\nprint(f\"people divided, shared budget: {day(some, False):+.0%}\"); print(f\"budgets divided as well:       {day(some, True):+.0%}\")\nprint(\"truth, if everybody gets it:  \", f\"{sum(min(b, d * 1.3) for b, d in some) / sum(min(b, d) for b, d in some) - 1:+.0%}\")\n# people divided, shared budget: +30%\n# budgets divided as well:       +9%\n# truth, if everybody gets it:   +9%\n```\n\nThe normal test says +30%, and in truth it is +9%. If many advertisers use up their budget, it exaggerates wildly. So I first ask: *how much of the income comes from advertisers who are at their limit every day?* And divide the budgets as well.\n\n**Suspicion 2: people change.** In the first days, they click on new things. Later, they learn to look past them. I recognise this by comparing people who have been in the group for 1, 10 and 30 days *on the same day*. If the effect falls with the time, I extend the curve.\n\n**Suspicion 3: advertisers change.** They look at their cost per customer once a week or month. If it rises, they lower the offer. This reaction happens for *all* advertisements at the same time, a test that divides people never sees it. There are only two ways: divide *advertisers* (a group of them with all their advertisements only gets the new order), or whole countries that hardly influence each other.\n\n**My plan**\n\n| Week | What | Answers |\n|---|---|---|\n| 1 to 2 | 10% of the people, budgets divided | Is there any new money at all? |\n| 2 to 6 | The same, plus 20% of the advertisers separated | Do they change their offers? |\n| 2 to 8 | Two small countries completely | Everything together |\n| Afterwards | 2% of the people keep the old order for a year | Was the forecast right? |\n\n**What do I tell the management today?**\n\n\"The 3% consist of: more advertisements 0.5, more expensive clicks 2, better matches 0.5. I believe in the last 0.5. The 2 will shrink when the advertisers notice. **My estimate for two months: between -1 and +2%, most likely about +0.5%.** In four weeks, I will know it to within half a point. Until then, I would stay at 10%.\"\n\nA range with reasons is worth more than a wrong number. *And I write it down, so that in two months we can see how good my forecasts are.* After five of these, the company knows by how much two-day results usually shrink here. This factor is worth more than any formula.",
+      "followUps": [
+        "In the two countries, the income falls, in the people test it rises. Whom do you believe?",
+        "The management wants to launch now and \"watch\". What do you say?",
+        "Which early sign best predicts what advertisers do?"
+      ],
+      "mistakes": [
+        "Multiplying two days by thirty.",
+        "Ignoring the shared budgets.",
+        "Giving a single number."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2606.26690",
+        "https://arxiv.org/abs/2608.16872",
+        "https://arxiv.org/abs/2610.40112",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/ads-ctr-prediction"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/estimate-ads-ranking-revenue-impact"
+        }
+      ]
+    },
+    {
+      "id": "replace-everything-with-one-network",
+      "tier": "senior",
+      "question": "Your click model is a logistic regression with 200 hand-made combinations. A new colleague wants to replace it with a large network that reads each person's history. Everybody else does it, they say. How do you decide?",
+      "tests": "When it pays: logged-in, history length, scale; latency split offline encoder; cost; evidence; feature crossing; intermediate steps; new ads content embeddings; ops: freshness, calibration, debug; fair comparison; decision gates; hybrid.",
+      "answer": "**I neither say \"too complicated\" nor \"everybody does it\". I ask what the network could know that our model does not know. If we have long histories of logged-in people, a great deal. If we have none, hardly anything. And I would take the way there in steps, each of which is useful on its own.**\n\n**What have others gained?** In 2026, LinkedIn reported 11% more clicks on advertisements after such a change, Yandex 2 to 3% in its main number. These are large, real gains. But look at the conditions: hundreds of millions of people, logged in, with months of actions. On public data without such histories, progress since 2016 has been small, as a comparison of many models shows.\n\n**So first a look at our own data**\n\n```python\npeople = {\"no history (not logged in)\": (.55, .000), \"fewer than 20 actions\": (.25, .003), \"20 to 500\": (.15, .020), \"more than 500\": (.05, .060)}      # share of the views, gain in clicks: from a small test, or a guess\ngain = sum(s * g for s, g in people.values())\nfor name, (s, g) in people.items(): print(f\"{name:28s} {s:4.0%} of the views, gain {g:.1%}, contributes {s * g / gain:4.0%}\")\nincome, machines, team = 20_000_000, 400_000, 300_000                       # per year\nprint(f\"together {gain:.2%}: {gain * income:,.0f} a year, against {machines + team:,.0f} for machines and people\")\n# no history (not logged in)    55% of the views, gain 0.0%, contributes   0%\n# fewer than 20 actions         25% of the views, gain 0.3%, contributes  11%\n# 20 to 500                     15% of the views, gain 2.0%, contributes  44%\n# more than 500                  5% of the views, gain 6.0%, contributes  44%\n# together 0.68%: 135,000 a year, against 700,000 for machines and people\n```\n\n*This one table often decides the question.* Here, it would not be worth it. With ten times the income, it would be.\n\n**What does our old model do better that nobody mentions?**\n- It is new every hour. A large network perhaps once a day. With advertisements that live for two weeks, this counts a lot.\n- Its probabilities are nearly right by themselves.\n- If an advertiser asks \"Why did nobody see mine?\", somebody can answer.\n\n**The steps**\n\n| Step | Effort | What we learn |\n|---|---|---|\n| 1. Trees instead of combinations by hand | 3 weeks | Are there combinations that we have missed? |\n| 2. A text vector of each advertisement as an input | 2 weeks | Does it help with new ones? |\n| 3. The history as *one* vector, calculated at night, as an input for the old model | 6 weeks | **Is there anything in the history at all?** |\n| 4. The large network | 6 months | |\n\nStep 3 is the decisive one. It brings a large part of the gain at a fraction of the cost. The large companies build it similarly: the expensive part reads the long history *beforehand*, and only a small part calculates live. If step 3 brings nothing, step 4 will not work a miracle.\n\n**The comparison has to be fair.** The old model has not been touched for two years. If it gets the same fresh inputs and one week of care, half of the lead often disappears. So: same data, same inputs, same frequency, both calibrated. Then live.\n\n**What I tell the colleague:** \"I like the idea, and I'd like you to lead steps 1 to 3. Let's write down now what step 3 has to bring for us to do step 4. I suggest 1% more clicks at the same speed.\" *This way, it is not my taste against theirs, but a number that we both agreed on beforehand.*",
+      "followUps": [
+        "Step 3 brings 0.9%. What do you do?",
+        "The network is 3% better, but takes 40 ms longer. How do you bring it into operation?",
+        "How do you keep the probabilities right with a network that is trained every day?"
+      ],
+      "mistakes": [
+        "Deciding because of what the others do.",
+        "Comparing with a neglected old model.",
+        "Only looking at the average of all people."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2602.11410",
+        "https://arxiv.org/abs/2607.14331",
+        "https://arxiv.org/abs/2512.01179",
+        "https://arxiv.org/abs/2008.13535",
+        "https://arxiv.org/abs/1703.04247",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/ads-ctr-prediction"
+      ],
+      "reported": []
+    },
+    {
+      "id": "better-model-less-income",
+      "tier": "senior",
+      "question": "Your new click model is better in every respect: log loss, calibration, order. After the launch, the income falls by 4%. The programming is right. Explain it to me, and tell me what you do.",
+      "tests": "Second-price: separation of competitors lowers price; example; matching thin markets; also overprediction earlier (overcharged); budgets; reserve; theory non-monotone; long-term advertiser value; decide; communicate; check bug first.",
+      "answer": "**This is possible, and even to be expected. In an auction in which the second one makes the price, income arises from close competition. A better model sees more clearly who is best, so the distance grows, and the winner pays less. In addition, the old model may have overcharged some. We were earning from our own mistakes.**\n\n**The smallest example.** Two garden centres each offer 0.50 per click. In truth, one is clicked by 3%, the other by 1%:\n\n```python\noffer = .50; true = {\"A\": .03, \"B\": .01}\ndef run(says):\n    out = []\n    for flip in (False, True):                                             # with equal scores, each of them wins half of the time\n        order = sorted(true, key=lambda a: (-offer * says[a], a != (\"B\" if flip else \"A\"))); w, s = order\n        price = offer * says[s] / says[w]; out.append((true[w] * 1000, true[w] * 1000 * price))\n    return [sum(x) / 2 for x in zip(*out)]\nfor name, says in ((\"old: 2% for both\", {\"A\": .02, \"B\": .02}), (\"new: 3% and 1%\", true)):\n    clicks, income = run(says); print(f\"{name:17s} {clicks:.0f} clicks, income {income:.1f} per 1,000 views, {income / clicks:.2f} per click\")\n# old: 2% for both  20 clicks, income 10.0 per 1,000 views, 0.50 per click\n# new: 3% and 1%    30 clicks, income 5.0 per 1,000 views, 0.17 per click\n```\n\nMore clicks, happier readers, cheaper for the shops. *And the income halves.* This is an extreme example, but the direction is right.\n\nIt has also been proved: in 2026, somebody investigated under which rules better predictions always bring more income. With \"pay your own offer\" and without budgets, yes. With \"pay the second one\" or with budgets, *not necessarily*.\n\n**First I still rule out that something is wrong**\n- Does the minimum price still fit? It was set for the old numbers. If the new ones are lower everywhere, it hits more often, and places stay empty. *This is the most frequent cause.*\n- Expected / real among the *shown* ones: 1.0?\n- Is everything the same with speed and errors?\n\n**Then I take the 4% apart**\n\n| Part | How I find it |\n|---|---|\n| The winner is further ahead | Distance between first and second, before and after |\n| Overcharging has disappeared | Price per click for those that the old model underestimated |\n| Places that stay empty | Share, by section |\n| Budgets that last longer | How many advertisers still have money at midnight? |\n\nThe second row is delicate. If the old model charged some 20% too much for two years, *then the 4% never belonged to us*.\n\n**What do I do?**\n\n1. **Do not switch back.** That would mean: deliberately using worse numbers because they bring more. If an advertiser finds this out, it is no longer about 4%.\n2. **Set new minimum prices** per section, so that a clear winner does not pay next to nothing. The minimum should follow from what the place would bring otherwise. This brings back a part.\n3. **Bring more competition to where one is alone.** If there is only one good garden centre in the gardening section, a second one is worth more than any model.\n4. **Watch what follows.** Advertisers get customers more cheaply. After a few weeks, they should raise their budgets. *This is the real bet.* I measure it with a group of advertisers that keeps the old one for three months.\n\n**To the management:** \"We're earning 4% less, because we have become more precise, and 6% more people click on something that suits them. I expect that two of the four points come back with new minimum prices within two weeks. The rest depends on whether advertisers invest more. I'll show you the first numbers in six weeks. If they don't, we'll talk about prices, but not about a worse model.\"\n\n**What I would do differently next time:** calculate this *before* the launch, by replaying old auctions. Then nobody turns pale.",
+      "followUps": [
+        "The management insists on switching back. What do you say?",
+        "How do you set a minimum price without driving away small shops?",
+        "Would \"pay your own offer\" solve the problem?"
+      ],
+      "mistakes": [
+        "Looking for a programming error and stopping there.",
+        "Switching back to the worse model.",
+        "Raising all minimum prices by the same amount."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2605.31036",
+        "https://arxiv.org/abs/2612.05056",
+        "https://arxiv.org/abs/2508.21162",
+        "https://arxiv.org/abs/2602.18786",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/ads-ctr-prediction"
+      ],
+      "reported": []
+    }
+  ]
+}
