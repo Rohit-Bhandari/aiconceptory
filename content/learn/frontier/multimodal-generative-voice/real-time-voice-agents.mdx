@@ -3,10 +3,247 @@ title: "Real-time voice agents"
 description: "Design a real-time voice agent with low latency."
 id: "24-real-time-voice-agents"
 number: "24.4"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 12
+minutes: 30
 difficulty: advanced
 topics: ["Streaming pipelines","Turn-taking and interruptions","Latency budgets","LiveKit and Pipecat"]
 ---
+
+Nadja's hands are full of hair dye when the telephone rings. It has been ringing like this for nine years. Whoever doesn't get through calls the hairdresser's two streets away.
+
+Since Monday, a voice agent has been answering. On Monday evening, Nadja listens to the recordings.
+
+> **Agent:** "Salon Nadja, how can I help you?"
+> **Caller:** "Yes, I'd like to …"
+> **Agent:** "Of course! What would you like to do?"
+> **Caller:** "… change my appointment. On the …"
+> **Agent:** "Which appointment would you like to change?"
+> **Caller:** "I'm just telling you! Hello?"
+> **Agent:** "Hello! How can I help you?"
+
+Each single answer is friendly, correct and grammatically flawless. *And the conversation is unbearable.* Two streets away, the telephone rings.
+
+A chat assistant that gets a voice does not become a voice agent. In writing, somebody presses "Send", and then it's the other one's turn. On the telephone, nobody presses anything. **So the hardest question isn't what the agent says. It is when.**
+
+By the end of this lesson you will be able to:
+
+- explain how an answer comes in less than a second, although three models are involved,
+- decide when it is the agent's turn, and what happens if somebody interrupts,
+- divide up the time, and find out where it gets lost,
+- say what LiveKit and Pipecat take off your hands, and what not.
+
+*How sound becomes text and text becomes a voice is in [24.3](/learn/frontier/multimodal-generative-voice/speech-asr-tts). The salon is invented, the studies are as of December 2026.*
+
+## Streaming pipelines
+
+A turn in the conversation goes through five stations:
+
+<Mermaid chart={`flowchart TB
+  A["caller speaks"] --> B["is anybody speaking?<br/>(VAD)"]
+  B --> C["sound to text<br/>(ASR)"]
+  C --> D["is the caller finished?<br/>(end of turn)"]
+  D --> E["language model,<br/>tools"]
+  E --> F["text to voice<br/>(TTS)"]
+  F --> G["caller hears"]`} />
+
+One after the other, that takes too long. If each station waits until the previous one is completely finished, two or three seconds pass. *That is an eternity on the telephone.*
+
+So nothing waits for anything. Everything **flows**:
+
+- The recognition writes along *while* the caller is speaking. At the end, only the last word is missing.
+- The language model hands on its answer sentence by sentence. As soon as the first sentence is there, the voice begins.
+- While the first sentence can be heard, the second one is being made.
+
+```python
+hear, first_sentence, rest, voice_first, voice_all = 400, 300, 900, 200, 1500                                       # milliseconds
+print(f"one after the other: first sound after {hear + first_sentence + rest + voice_all:,} ms")
+print(f"sentence by sentence: first sound after {hear + first_sentence + voice_first:,} ms, although nothing has become faster")
+# one after the other: first sound after 3,100 ms
+# sentence by sentence: first sound after 900 ms, although nothing has become faster
+```
+
+This is the most important trick of the whole subject. *One doesn't have to be fast. One has to be able to begin.*
+
+It has a price. What has been said has been said. In a chat, one can check an answer before it is displayed. Here, the first sentence is already out when the model writes the third. **So the check has to sit between model and voice, and look at each sentence individually.**
+
+### When the computer needs time
+
+"Do you have anything free on Friday?" The calendar needs three seconds. What does a person do? They say, "One moment, let me look", and *then* they look. The agent does the same:
+
+1. First a short, honest sentence. Then the tool is started, or both at once.
+2. If it takes longer: "It's a bit slow today. Almost there."
+3. Never fill the time with something made up. *"I'm sure we'll find something" is a promise.*
+
+## Turn-taking and interruptions
+
+### When is it my turn?
+
+The simple rule: if it has been quiet for half a second, the caller is finished. That is what the agent on Monday had been built with. Try it out:
+
+<TurnTimer />
+
+1. Move the slider to 0.2 and then to 1.5 seconds. **There is no good position.** Either one cuts people off, or everybody waits.
+2. Set it to 0.5 and tick the first box. "I'd like to …" is obviously not a finished sentence. *A person hears that, and a small model can as well.*
+3. Tick the second box. Now the answer is being prepared during the waiting time already. If the caller goes on speaking, it is thrown away. That costs a little computing time and nothing else.
+4. One caller remains who changes her mind. **Nobody can foresee that.** We'll come to her.
+
+The models that decide this are called **end-of-turn detectors**. The better ones don't only read the text. They hear the melody:
+
+<VideoEmbed id="OmyqelTwpOo" title="Five hundred … and fifty-five dollars" credit="AI Engineer / Jesse Hall, LiveKit" start={807} end={842} />
+
+How good are they? In a comparison of 14 systems from summer 2026, the best one that rarely interrupted needed about 0.4 seconds. It recognised 85% of the ends. **People begin to speak 0.15 seconds *before* the other person has finished.** We don't wait for silence. We sense it coming.
+
+Until machines can do that, one thing helps a lot: *the agent knows what it has asked.* After "Is that right?" comes a short answer, so wait briefly. After "What's your telephone number?" come pauses, so wait for a long time.
+
+### When the caller interrupts
+
+> **Agent:** "Your appointment on Friday at 10:30 is booked. Please remember that with us, colouring takes about …"
+> **Caller:** "Not Friday! Thursday!"
+
+This is called **barge-in**. Four things have to happen, and the fourth one is nearly always forgotten:
+
+1. **Notice** that the caller is speaking. For this, one must not hear oneself: the agent's own voice comes back from the loudspeaker, and has to be subtracted (echo cancellation).
+2. **Be silent.** At once. And throw away all the sound that is still on its way.
+3. **Stop the model,** as nobody needs the rest of the sentence any more.
+4. **Remember what was heard.** The caller knows nothing about the colouring. If the full sentence is in the memory, the agent later says, "As I mentioned …"
+
+<VideoEmbed id="RBGwIaffRgo" title="What did the caller hear?" credit="TokenStack" start={562} end={610} />
+
+And then there is the opposite case. The agent explains something, and the caller murmurs "Mm-hm". That is not an interruption. *It means: go on.* If the agent falls silent, it's embarrassing. If it says, "Glad you agree!", it's worse.
+
+In 2026, researchers examined how 27 variants of models cope after an interruption. If callers added something, the better ones coped well in about three out of four cases. **After an "Mm-hm", the usual result was below one in three.** They began again from the beginning, or thanked the caller for it.
+
+Even the best detectors need time for this distinction. A "Mm-hm" and a "No!" sound alike in the first tenths of a second. So good systems do it like people: *pause at once, and then decide.* If nothing more follows, the agent goes on, exactly at the same place.
+
+**And the caller who changes her mind?** "Cancel it, please. … No, wait!" Two things save her. The agent can be interrupted. *And it hasn't cancelled yet.* What can't be undone is only done after a question: "Shall I cancel Friday at 10:30?" This costs three seconds, and it is worth every one of them.
+
+## Latency budgets
+
+Time counts from the last syllable of the caller to the first sound of the agent. Not from click to click, and not from server to server.
+
+<VideoEmbed id="OmyqelTwpOo" title="The budget: from the last syllable to the first sound" credit="AI Engineer / Jesse Hall, LiveKit" start={842} end={902} />
+
+What does a second consist of? A typical bill, for a well-built agent on the telephone:
+
+| Station | Time | What makes it shorter |
+|---|---|---|
+| Waiting whether it is the end | 300 ms | Listen to the meaning, know the question |
+| Last words to text | 150 ms | Write along, compute nearby |
+| Model: first sentence | 300 ms | Small model, short prompt, prompt cache |
+| Voice: first sound | 150 ms | Keep the connection open |
+| Network, telephone | 150 ms | Everything in one region |
+| **Total** | **1,050 ms** | |
+
+*(Planning values. The budget with all the individual parts is also a question in [10.7](/learn/llms/inference-serving/latency-cost-metrics).)*
+
+Do you see the largest items? One of them isn't computing time at all. **It is waiting.** Whoever buys a faster model here saves in the wrong place.
+
+Three more traps:
+
+- **"First byte" is not "first sound".** According to a talk by LiveKit, some voices send up to three quarters of a second of silence first. So measure what one can *hear*.
+- **The average lies.** 0.9 seconds on average can mean: nine times half a second, and once four and a half. *Callers remember the one time.* So look at the slowest 5%, and at the worst turn of each call.
+- **Faster isn't always better.** Whoever halves the waiting time interrupts more often. In a study with telephone agents from December 2026, the fastest setting cut into 45% of the pauses in the middle of a sentence, the balanced one into 18%.
+
+## LiveKit and Pipecat
+
+Nobody builds all of this from scratch any more. There are two widespread open frameworks for Python. They solve the same problem with a different picture in mind:
+
+| | **LiveKit Agents** | **Pipecat** |
+|---|---|---|
+| Picture | A *room*. Caller and agent are participants | A *pipe*. Small packets flow through stations |
+| Comes from | Video and voice calls (WebRTC) | Assembling AI services |
+| You write | An agent with instructions and tools | The order of the stations |
+| Strong at | Transport, many calls, telephone, everything from one source | Reaching into the middle at any place |
+| End of turn | Its own model, with sound and text | "Smart Turn", an open model, looks at the sound |
+
+In LiveKit, what you have just moved by hand is a few lines (as of December 2026):
+
+```python
+session = AgentSession(
+    turn_handling=TurnHandlingOptions(
+        turn_detection=inference.TurnDetector(),              # listens to melody and meaning
+        endpointing={"min_delay": 0.5, "max_delay": 3.0},     # wait at least and at most this long
+        interruption={"min_duration": 0.5,                    # a cough isn't an interruption
+                      "false_interruption_timeout": 2.0,      # nothing more came: it was one after all
+                      "resume_false_interruption": True},     # then go on speaking
+        preemptive_generation={"enabled": True},              # begin while still waiting
+    ),
+    # stt=..., llm=..., tts=...
+)
+```
+
+And in Pipecat, one sees the pipe:
+
+```python
+pipeline = Pipeline([
+    transport.input(),                  # sound of the caller
+    stt,                                # to text
+    context_aggregator.user(),          # end of turn; adds it to the conversation
+    llm,
+    tts,
+    transport.output(),                 # one hears it
+    context_aggregator.assistant(),     # only now: remember what was said
+])
+```
+
+Look at the last line. The memory is *behind* the loudspeaker. **What was not played isn't remembered.** That is step 4 from above, solved by the order alone. LiveKit does it as well, without one seeing it: after an interruption, it cuts the answer in the memory down to what was heard.
+
+**What the frameworks don't take off your hands**
+- What the agent may promise, and what it has to ask first.
+- What happens if a tool fails, or answers when the caller has long been elsewhere.
+- Names and numbers. More on this in a moment.
+- Whether it works for *your* callers.
+
+### The most expensive syllable
+
+"M as in Mike or N as in November?" With names, addresses and medicines, everything falls apart. In a study from September 2026, voice agents had to note down 200 single pieces of information. A text agent managed all of them. **The voice agents got between 14 and 41% right reliably, that is, three times in a row under different conditions.** Dates were easiest. E-mail addresses and medicines hardly ever worked.
+
+What helped was old-fashioned: ask, *repeat aloud*, have it spelled, correct, repeat again. This brought 14 to 31 points. It costs 21 to 28 seconds per call. *So one does it for what matters, and not for everything.*
+
+- Repeat numbers in groups, slowly.
+- Compare with what one knows: is there a Mrs Novak in the customer list?
+- After the second failed attempt, change the way: keys on the telephone, a text message with a link, a person.
+
+### Is it any good? Listen
+
+A good text agent solves 85% of the tasks in a well-known collection. Voice agents managed **31 to 51%** of the same tasks in a quiet room, and with noise and accents **26 to 38%** (March 2026). And most of the failures weren't due to the hearing. *The agents did the wrong thing.*
+
+So test the whole call and not the parts:
+
+1. **Artificial callers** with a goal: one is in a hurry, one changes their mind, one mumbles, one is standing at a crossroads.
+2. Don't check whether the conversation was nice, *but what is in the calendar afterwards.*
+3. The same call three times. Once is luck.
+4. Every bad real call becomes a test, with consent.
+5. And every week, a person listens to ten calls from beginning to end. **No transcript shows a silence that lasts too long.**
+
+**And Nadja?** On Thursday, she changed three things. The agent now waits until a sentence is finished. It repeats day and time. And after the second misunderstanding, it says: "I'll have Nadja call you back. She's just got her hands full." *That is even true.* Since then, nobody has shouted "Hello?" any more. Well, one person did. That was a competitor who wanted to know what kind of system it was.
+
+## Notebook
+
+In the notebook, you build the clockwork of a voice agent, without sound and without any models. It needs no key, no GPU and no installation, and takes about 2 minutes. You will:
+
+- let 2,000 callers pause, and draw the curve between interrupting and waiting,
+- train a small end-of-turn detector from the length of the pause and the last word,
+- interrupt an agent, and see what goes wrong if it remembers too much,
+- overlap the stations, and find out what the slowest 5% consist of.
+
+<OpenInColab notebook="notebooks/multimodal/real-time-voice-agents.ipynb" />
+
+### Common mistakes
+
+- **A fixed silence** for all questions.
+- **Buying a faster model** when the time is lost in waiting.
+- **Remembering the whole answer** although the caller only heard half of it.
+- **Falling silent at every "Mm-hm".**
+- **Doing something irreversible** without asking.
+- **Silence** while a tool is running.
+- **Only looking at the average.**
+- **Measuring at the server** instead of at the ear.
+- **Testing in a quiet office,** with one's own voice.
+- **No way out to a person.**
+
+## Interview questions
+
+<InterviewQA lesson="24-real-time-voice-agents" />

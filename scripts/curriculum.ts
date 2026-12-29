@@ -391,8 +391,8 @@ export const curriculum: Tab[] = [
       mod(24, 'multimodal-generative-voice', 'Multimodal, generative & voice AI', false, 'intermediate', [
         ['vision-language-models', 'Vision-language models', '', 'Explain how vision-language models work, from CLIP to modern VLMs.', ['CLIP', 'Modern VLM designs', 'Image understanding in RAG', 'Limits'], 30],
         ['diffusion-models', 'Diffusion models', 'a', 'Explain how diffusion models generate images.', ['Adding and removing noise', 'Training objective', 'Sampling and guidance', 'Latent diffusion'], 30],
-        ['speech-asr-tts', 'Speech: ASR and TTS', '', 'Explain speech recognition, speech synthesis and speech-to-speech models.', ['ASR pipeline', 'TTS pipeline', 'Speech-to-speech models', 'Quality metrics']],
-        ['real-time-voice-agents', 'Real-time voice agents', 'a', 'Design a real-time voice agent with low latency.', ['Streaming pipelines', 'Turn-taking and interruptions', 'Latency budgets', 'LiveKit and Pipecat']],
+        ['speech-asr-tts', 'Speech: ASR and TTS', '', 'Explain speech recognition, speech synthesis and speech-to-speech models.', ['ASR pipeline', 'TTS pipeline', 'Speech-to-speech models', 'Quality metrics'], 30],
+        ['real-time-voice-agents', 'Real-time voice agents', 'a', 'Design a real-time voice agent with low latency.', ['Streaming pipelines', 'Turn-taking and interruptions', 'Latency budgets', 'LiveKit and Pipecat'], 30],
       ]),
       mod(25, 'physical-ai', 'Physical AI', false, 'advanced', [
         ['robotics-basics', 'Robotics basics for ML engineers', '', 'Learn the robotics terms and concepts an ML engineer needs.', ['Perception', 'Control', 'Action spaces', 'Typical robot stack']],

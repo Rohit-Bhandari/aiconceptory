@@ -171,6 +171,8 @@ import { GreedyNeighbour } from '@/components/lesson/GreedyNeighbour';
 import { KeepWhich } from '@/components/lesson/KeepWhich';
 import { OutOfNoise } from '@/components/lesson/OutOfNoise';
 import { WhoLooks } from '@/components/lesson/WhoLooks';
+import { TurnTimer } from '@/components/lesson/TurnTimer';
+import { WordErrors } from '@/components/lesson/WordErrors';
 import { WaitingRoom } from '@/components/lesson/WaitingRoom';
 import { WhoReadsAlong } from '@/components/lesson/WhoReadsAlong';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
@@ -378,6 +380,8 @@ export function getMDXComponents(components?: MDXComponents) {
     KeepWhich,
     OutOfNoise,
     WhoLooks,
+    TurnTimer,
+    WordErrors,
     WaitingRoom,
     SwitchOrStay,
     RepairTheTest,

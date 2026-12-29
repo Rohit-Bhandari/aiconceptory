@@ -3,10 +3,210 @@ title: "Speech: ASR and TTS"
 description: "Explain speech recognition, speech synthesis and speech-to-speech models."
 id: "24-speech-asr-tts"
 number: "24.3"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 13
+minutes: 30
 difficulty: intermediate
 topics: ["ASR pipeline","TTS pipeline","Speech-to-speech models","Quality metrics"]
 ---
+
+Doctor Weiss dictates his letters while walking. A computer writes them down, and Hana, who has run the practice for eleven years, looks them over in the evening. On Tuesday, she reads the last lines of a letter to a surgeon:
+
+> The knee is stable. Please check the meniscus. **Thank you for watching, and don't forget to subscribe.**
+
+Hana laughs. Then she stops laughing, and takes out the letters of the last four weeks. "Please *do* give more than two tablets." The doctor had said "*do not*". Next to this letter, the software displays a green tick: *word errors: 2%.*
+
+Two mistakes. One sounds crazy and is harmless. The other one looks perfectly normal, and somebody could have come to harm. **How can a machine write down something that nobody said? And why does the number not notice what matters?**
+
+This lesson goes the whole way: from air to text, from text to a voice, and to models that leave out the text altogether.
+
+By the end of this lesson you will be able to:
+
+- explain how sound becomes text, and why a model invents sentences in silence,
+- describe how a computer voice is built today, and where it still stumbles,
+- say what is gained and lost when a model goes from speech directly to speech,
+- judge quality with more than one number.
+
+*Real conversations by voice, with all their interruptions, are in the next lesson, [24.4](/learn/frontier/multimodal-generative-voice/real-time-voice-agents). The practice is invented, the studies are as of December 2026.*
+
+## ASR pipeline
+
+**ASR** is short for automatic speech recognition: sound in, text out.
+
+### Sound becomes a picture
+
+A microphone measures the air pressure, usually 16,000 times a second. One second of speech is thus 16,000 numbers. That is a lot, and one can hardly see anything in it. *An "a" at a different volume has completely different numbers.*
+
+So one asks a different question: not "how strong is the pressure?", but **"which pitches are in it right now?"** For this, one takes 25 milliseconds, calculates how strong each pitch is, moves on by 10 milliseconds, and calculates again. Put next to each other, that makes a picture: time from left to right, pitch from bottom to top. This is a **spectrogram**.
+
+<VideoEmbed id="KDHiaa073O8" title="From sound to a spectrogram" credit="LateNiteLecturer" start={166} end={228} />
+
+16,000 numbers have become 100 columns with 80 values. And from here on, it is a familiar task: a transformer looks at a picture and writes text.
+
+### The trouble with the timing
+
+There is one difficulty that written text doesn't have. The recording has 100 columns per second, and the word "two" three letters. *Which column belongs to which letter?* Nobody has written that down, and doing it by hand would take years.
+
+There are three answers to this:
+
+| Way | Idea | Good for |
+|---|---|---|
+| **CTC** | Says something for every column: a letter, or "nothing new" | Fast, simple, also live |
+| **Transducer** (RNN-T) | The same, but remembers what it has already written | Live on the phone |
+| **Encoder and decoder** (Whisper) | First listens to everything, then writes freely | Best text, but not live by itself |
+
+The first one is a lovely idea, and is asked about in interviews. The model may write a letter several times, and it has an extra sign for "nothing new" (here `_`). Afterwards, one tidies up: **first merge what is the same, then throw away the extra sign.**
+
+```python
+from itertools import groupby, product
+tidy = lambda s: "".join(k for k, _ in groupby(s) if k != "_")
+for s in ("ttt_wwoo_", "_t__w___o", "hhe_ll_lloo", "hhe_lllllloo"): print(f"{s:13s} -> {tidy(s)}")
+ways = [p for p in product("two_", repeat=6) if tidy(p) == "two"]; print(f"{len(ways)} of {4 ** 6:,} ways of filling six columns say 'two'")
+# ttt_wwoo_     -> two
+# _t__w___o     -> two
+# hhe_ll_lloo   -> hello
+# hhe_lllllloo  -> helo
+# 84 of 4,096 ways of filling six columns say 'two'
+```
+
+In training, one adds up the chances of *all* the ways that say "two". So nobody has to know where the "w" begins. And look at the third and fourth line: a real double letter needs the extra sign in between. *Otherwise "hello" becomes "helo".*
+
+### Why it writes in silence
+
+Now to "Thank you for watching". **Whisper** (2022) has been the best-known model for years. It learned from 680,000 hours of recordings with subtitles from the internet. It consists of a listening part and a writing part. The writing part is a language model: *it continues a text in the way that texts usually continue.*
+
+As long as somebody is speaking, the listening part keeps it on a short lead. But what if there is only the hum of the computer? Then nobody is holding the lead. It writes what is most often found under quiet passages in videos. *That is exactly this sentence.* In a test with recordings without any speech, a well-known version of Whisper wrote something every time, usually "you" or "Thank you for watching."
+
+Another study, from September 2026, used 42 recordings of pure room noise. **Whisper large-v3 wrote words on 62% of them.** The only right answer would have been: nothing. With music, it was 97%.
+
+Three remedies, and each has a price:
+
+1. **Put a detector in front** that only lets speech through (voice activity detection, VAD). It helps immediately. But it is easily too strict: in another study, the error rate for *whispered* speech rose from 10 to 51%, because the detector had thrown the whispering away. *Whoever whispers in a doctor's practice usually has a reason.*
+2. **Ask a second model of the CTC kind.** It is tied to the columns and can't talk freely. If it finds two words and Whisper finds twelve, something is wrong.
+3. **Train it further, with both:** recordings without speech, *and* recordings in which somebody really says "Thank you for watching". Only with the first kind, the model learns to be silent, and then also is when it shouldn't be.
+
+## TTS pipeline
+
+**TTS** is text-to-speech: text in, voice out. The practice reads the instructions for medicines to a blind patient.
+
+**Step 1: what does it say, anyway?** It says "Take 1/2 tablet at 8." Is this "one half" or "the first of February"? Is "Dr. Weiss-Str. 3" a doctor or a street? *The most embarrassing mistakes happen before a single sound has been made.* Rules help here, or a language model that writes out everything first. For medicines, Hana's practice has a list with its own pronunciations.
+
+**Step 2: sound as a language.** The clever idea of the last years: if language models are so good at continuing text, let them continue *sound*. For this, sound needs words. A small network, a **codec**, cuts the sound into short pieces, and describes each of them with a few entries from a fixed list.
+
+One entry is too rough. So a second one describes what is still missing, a third one what is missing after that, and so on:
+
+<VideoEmbed id="kPcg1c28Rr4" title="A voice, rebuilt layer by layer" credit="Unplugged Silicon" start={129} end={191} />
+
+**Step 3: write.** A language model reads the text and writes the entries, piece by piece. The codec turns them back into sound. As the model never looks into the future, one can already hear the beginning while the end is still being written. With the model in the video, the first sound comes after about a tenth of a second, on fast computers.
+
+There is a second family: models that make the sound out of noise, like the pictures in [24.2](/learn/frontier/multimodal-generative-voice/diffusion-models). They need to know how long the sentence is going to be, and are very even. Many new ones mix both: *a language model for what is said, and flow matching for how it sounds.*
+
+**Where voices still stumble**
+- Names, medicines, abbreviations. *And one doesn't notice, because it is said so confidently.*
+- Long texts: passages are left out, without any warning. So one paragraph at a time.
+- The same sentence twice sounds different twice. For an announcement, one listens to it and keeps the good one.
+
+### A voice from three seconds
+
+Today, a few seconds of a recording are enough to imitate a voice. An open model from March 2026 needs three. That is a blessing for somebody who loses their voice through an illness. *And it is a problem for everybody else.*
+
+Can people tell the difference? In 2026, almost 1,800 people judged real and artificial voices. The artificial ones were recognised in 71% of cases, about the same as in 2021. **But real voices were only believed in 64% of cases, instead of 73%.** We are not getting worse at recognising fakes. *We are losing trust in what is real.*
+
+What follows from this for a project?
+
+- Consent in writing, for this purpose, and it can be withdrawn. *A recording on the answering machine is not consent.*
+- Say that it is a computer voice.
+- Never use a voice as proof of who somebody is. Not on the telephone, and not at the bank either.
+- An inaudible mark in the sound is good and right. But don't rely on it: on the way through a landline, most of the tested marks got lost.
+
+## Speech-to-speech models
+
+At the reception desk stands a woman who speaks Tigrinya. A tablet is supposed to translate. One could simply put three models one after the other: listen, translate, speak. This is a **cascade**. What is lost on the way?
+
+<VideoEmbed id="MyxgEx4_Moo" title="Three problems with separate models" credit="Efficient NLP" start={40} end={113} />
+
+"I'm fine." *How* it was said isn't in the text. A frightened "I'm fine" and a cheerful one become the same two words.
+
+So there are models that go directly from speech to speech. There are steps in between:
+
+| Design | How | Strong at | Weak at |
+|---|---|---|---|
+| **Cascade** | Three models, text in between | Tools, control, everything can be read | Tone is lost, adds up delays |
+| **Half** | Hears by itself, but writes text, with a voice on top | Tone is heard, text can be checked | The voice doesn't know the mood |
+| **Direct** | Hears and speaks, sometimes both at once | Quick, natural, laughs along | Thinks less well, hard to check |
+
+Why does the third one think less well? There are far more texts than conversations to learn from. And a minute of sound is about 750 pieces, even with a frugal codec, while the same minute as text is only 200. *The model has to occupy itself with the sound of its voice, while others are already thinking.* So many of these models write a line of text for themselves while they are speaking.
+
+**What would Hana take?** For the letters: ASR, of course, as she needs text. For the reception desk: the cascade. *Because she wants to be able to read afterwards what was said to a patient.* With a language tutor or a story-teller for children, the answer would be different.
+
+## Quality metrics
+
+### For text: count words, and then look at them
+
+The most important number is the **word error rate** (WER): how many words were replaced, are missing or were added, divided by the number of words that were said.
+
+<WordErrors />
+
+Try these three things:
+
+1. Look at A. 42% errors, and nothing is wrong. Then tick the box. *So first make both texts equal in spelling, and say how.* Otherwise one is comparing apples with pears.
+2. Now B. One single word is missing. **8%, and the sentence says the opposite.** In C, it is one word as well, and five times the dose.
+3. Then D and E. Four additional words each. One of them is a stutter, the other one is invented.
+
+WER treats all words alike. So one measures what matters separately: *of 100 dictated doses, how many are right? How often did a "not" go missing? How many words were written where nobody was speaking?*
+
+And never only one average. In a study from November 2026, two well-known services were practically equal for quiet speech: 7.4 and 7.3%. **For whispered speech, it was 35 against 9.** Split it up by speaker, by accent, by room, by device. Otherwise, one finds out from the one patient who is never understood.
+
+### For voices: let people compare
+
+With a voice, there is no right answer. So one asks people: how natural does it sound, from 1 to 5? The average is called **MOS**. There are models that guess this number. They are practical and treacherous:
+
+- They notice noise and crackling. *They don't notice when the emphasis is wrong*, although people are very much bothered by it.
+- If two voices are both clean, they can't say which one people like better. In a study from 2026, some of them were worse than the rule "take the longer recording".
+
+What works better: **play two versions and ask, "Which one would you rather listen to?"** In addition, a list of 200 difficult sentences with names, numbers and abbreviations.
+
+And a popular shortcut: have an ASR model write down what the voice says, and compare it with the text. That finds left-out sentences. But a good ASR model *guesses* what must have been meant. In a study with Chinese news, a voice read the score 13–11 as if it were a range, "from 13 to 11", and the ASR wrote down the score all the same. **Of 55 real mistakes, 46 were hidden in this way.** For what is important, somebody has to listen.
+
+```python
+said = "please do not give her more than two tablets".split()
+def report(name, sentences):                                                  # (what was written, how many of these sentences)
+    n = sum(k for _, k in sentences); wrong = sum(k * sum(a != b for a, b in zip(said, s.split())) for s, k in sentences); critical = sum(k for s, k in sentences if not {"not", "two"} <= set(s.split()))
+    print(f"{name}: word errors {wrong / n / len(said):.1%}, dangerous sentences {critical} of {n}")
+report("system 1", [("please do not give her more than two tablets", 900), ("please do not give him more then two tablets", 100)])
+report("system 2", [("please do not give her more than two tablets", 988), ("please do now give her more than two tablets", 7), ("please do not give her more than ten tablets", 5)])
+# system 1: word errors 2.2%, dangerous sentences 0 of 1000
+# system 2: word errors 0.1%, dangerous sentences 12 of 1000
+```
+
+The second system has far fewer word errors. *I would take the first one.*
+
+**And Hana?** The green tick is gone. In its place, the software now marks every number, every medicine and every "not" in yellow, with the sound next to it. One click, and she hears the doctor say it. It takes four minutes per evening. The surgeon, by the way, wrote back. He had subscribed.
+
+## Notebook
+
+In the notebook, you build the most important parts yourself, with sounds made by the code. It needs no key, no GPU and no installation, and takes about 2 minutes. You will:
+
+- turn a melody into a spectrogram, and recognise which tones it contains,
+- train a tiny recogniser with CTC, without ever telling it where a sound begins,
+- see how a writer without a lead invents things in silence,
+- describe a sound in layers, and hear how much one layer is worth.
+
+<OpenInColab notebook="notebooks/multimodal/speech-asr-tts.ipynb" />
+
+### Common mistakes
+
+- **Only looking at the word error rate.**
+- **Comparing two systems with different spelling rules.**
+- **One average** for all speakers and rooms.
+- **Letting a model write in silence,** without anybody checking.
+- **A detector that is too strict,** and swallows quiet people.
+- **Reading out abbreviations and numbers** without writing them out first.
+- **Trusting a guessed MOS** when both voices are good.
+- **Imitating a voice** because it is technically possible.
+- **Speech-to-speech** where one has to prove afterwards what was said.
+
+## Interview questions
+
+<InterviewQA lesson="24-speech-asr-tts" />

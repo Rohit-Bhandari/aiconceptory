@@ -1,0 +1,310 @@
+{
+  "lesson": "24-speech-asr-tts",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "which-column-is-the-w",
+      "tier": "must",
+      "question": "A recording has 100 columns per second, and the transcript only has letters. Nobody knows which column belongs to which letter. How does CTC solve this? What can it not do?",
+      "tests": "Alignment-free; blank; collapse; double letters; sum over paths via DP; conditional independence; peaky; input>=target; decoding greedy/beam+LM; streaming; vs RNN-T/attention; code forward = brute force.",
+      "answer": "**CTC doesn't ask where a letter lies. For each column, the model says a letter or \"nothing new\". Then all the ways of filling the columns that lead to the right word are added up. If this sum is large, the model is good, no matter which way it has chosen.**\n\n**Tidying up:** first merge neighbours that are the same, then throw away the empty sign. So `t t _ w o o` becomes \"two\". A real double letter needs an empty sign in between: `l _ l`.\n\n**There are far too many ways to go through them all.** For one second and three letters, there are millions. But they overlap, so one calculates from left to right and only remembers: how likely is it to have got *this* far in the word?\n\n```python\nfrom itertools import product, groupby\ndef forward(P, word, blank=0):                                                # P[column][sign]; the word with an empty sign before, between and after\n    s = [blank] + [x for c in word for x in (c, blank)]; a = [0.0] * len(s); a[0], a[1] = P[0][s[0]], P[0][s[1]]\n    for row in P[1:]:\n        a = [(a[i] + (a[i - 1] if i else 0) + (a[i - 2] if i > 1 and s[i] != blank and s[i] != s[i - 2] else 0)) * row[s[i]] for i in range(len(s))]\n    return a[-1] + a[-2]\ndef all_ways(P, word):\n    total = 0\n    for way in product(range(4), repeat=len(P)):\n        if [k for k, _ in groupby(way) if k] == word:\n            p = 1\n            for row, k in zip(P, way): p *= row[k]\n            total += p\n    return total\nP = [[.1, .7, .1, .1], [.4, .3, .2, .1], [.2, .1, .6, .1], [.6, .1, .2, .1], [.2, .1, .1, .6], [.5, .1, .1, .3]]          # 0 = nothing new, 1 = t, 2 = w, 3 = o\nfor w, name in (([1, 2, 3], \"two\"), ([1, 3], \"to\"), ([3, 3], \"oo\")): print(f\"{name:4s} step by step {forward(P, w):.6f}   all {4 ** 6:,} ways {all_ways(P, w):.6f}\")\n# two  step by step 0.226296   all 4,096 ways 0.226296\n# to   step by step 0.060422   all 4,096 ways 0.060422\n# oo   step by step 0.007084   all 4,096 ways 0.007084\n```\n\n*The same result, with 7 fields per column instead of 4,096 ways.*\n\n**What it can't do**\n- **Each column decides for itself.** It doesn't know what the others have written. \"Two\", \"to\" and \"too\" sound the same, and CTC alone has no idea of grammar. So one adds a language model when searching for the text.\n- **It needs at least as many columns as letters.** If one shrinks the sound too much, a fast speaker doesn't fit in any more. The loss is then infinite, and training breaks. *I would filter out these examples beforehand, and count them.*\n- **Most columns say \"nothing new\",** and the letters are thin peaks. For the text, this doesn't matter. For exact times (\"where does the word begin?\"), it does.\n\n**The relatives**\n\n| | Remembers its text | Live | Writes freely |\n|---|---|---|---|\n| CTC | No | Yes | No |\n| Transducer | Yes | Yes | No |\n| Encoder and decoder | Yes | Not by itself | *Yes, even when nobody speaks* |\n\n**When would I take CTC?** When it has to be quick and cheap, when I need times, and *as a watchdog* next to a model that writes freely: if that one writes twelve words where CTC only finds two, I don't believe it.",
+      "followUps": [
+        "Why do most columns say \"nothing new\"?",
+        "How do you bring in a language model?",
+        "Your training suddenly shows \"infinite\". Where do you look?"
+      ],
+      "mistakes": [
+        "Explaining the tidying up in the wrong order.",
+        "Claiming that CTC tells one where a word begins.",
+        "Forgetting the double letters."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/what-problem-does-connectionist-temporal-classification-ctc-loss-solve-for-sequence-tasks",
+        "https://arxiv.org/abs/2603.15045",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/speech-asr-tts"
+      ],
+      "reported": []
+    },
+    {
+      "id": "count-the-wrong-words",
+      "tier": "must",
+      "question": "Write a function that calculates the word error rate and says how many words were replaced, are missing or were added. How do you add up several recordings? And what does the number not say?",
+      "tests": "DP, backtrace; normalisation; >100%; empty ref; corpus pooled not mean; ties; limits: critical words; entity accuracy; O(nm); code; test cases.",
+      "answer": "**It is the edit distance for words: how many changes turn the transcript into what was said? Divided by the number of words that were said. Over several recordings, I add up the errors and the words, and divide once. The average of the individual values would be wrong.**\n\n```python\nimport re\ndef words(t): return re.sub(r\"[^\\w']+\", \" \", t.lower()).split()\ndef count(said, wrote):\n    r, h = words(said), words(wrote); D = [[(j, 0, 0, j) if not i else (i, 0, i, 0) for j in range(len(h) + 1)] for i in range(len(r) + 1)]        # errors, replaced, missing, added\n    for i in range(1, len(r) + 1):\n        for j in range(1, len(h) + 1):\n            a, b, c = D[i - 1][j - 1], D[i - 1][j], D[i][j - 1]; w = r[i - 1] != h[j - 1]\n            D[i][j] = min(((a[0] + w, a[1] + w, a[2], a[3]), (b[0] + 1, b[1], b[2] + 1, b[3]), (c[0] + 1, c[1], c[2], c[3] + 1)), key=lambda x: x[0])\n    return (*D[-1][-1][1:], len(r))\ndef rate(pairs): t = [sum(x) for x in zip(*(count(a, b) for a, b in pairs))]; e = sum(t[:3]); return e / t[3] if t[3] else (float(\"inf\") if e else 0.0)\nprint(\"replaced, missing, added, words:\", count(\"The cat sat on the mat.\", \"the cat sit on mat\"))\ntwo = [(\"Stop.\", \"Shop\"), (\"please turn left at the next corner and then drive on for two miles\", \"please turn left at the next corner and then drive on for two miles\")]\nprint(f\"added up {rate(two):.0%}, average of the two values {sum(rate([p]) for p in two) / 2:.0%}\")\nprint(\"nothing said, nothing written\", rate([(\"\", \"\")]), \"| nothing said, three words written\", rate([(\"\", \"thank you all\")]), f\"| more than 100%: {rate([('hello', 'well hello to you')]):.0%}\")\n# replaced, missing, added, words: (1, 1, 0, 6)\n# added up 7%, average of the two values 50%\n# nothing said, nothing written 0.0 | nothing said, three words written inf | more than 100%: 300%\n```\n\n**Effort:** words said × words written. For long recordings, two rows are enough if I only need the total.\n\n**Special cases that I would mention by myself**\n- *Nothing was said:* dividing by zero. 0 if nothing was written either, otherwise \"infinite\". For such recordings, I count the invented words separately.\n- *More than 100%* is possible. That isn't a bug.\n- *Spelling:* \"don't\" or \"do not\", \"2\" or \"two\". I make both equal beforehand, **and write down how.** Otherwise two teams measure the same model with different results.\n- *Languages without spaces:* count characters instead of words.\n\n**What the number doesn't say**\n\n| Said | Written | Error | Damage |\n|---|---|---|---|\n| do **not** cancel | do cancel | 1 word | The appointment is gone |\n| um, on Friday | on Friday | 1 word | None |\n| to Mrs **Meier** | to Mrs **Maier** | 1 word | Wrong patient |\n\nSo, next to it: *how many order numbers, names, amounts and \"not\" are right?* How many tasks were solved? And separately by speaker, room and accent. A total of 6% can mean: 4% for nineteen people, and 44% for the twentieth.\n\n**Which one would I put on the dashboard?** The share of right numbers and names at the top, the word error rate below. *The second one is good for noticing that something has changed. The first one, for knowing whether it matters.*",
+      "followUps": [
+        "How do you show which word was replaced by which?",
+        "How would you count a recording with two people talking at the same time?",
+        "Two models have 5.1 and 5.3%. Is the first one better?"
+      ],
+      "mistakes": [
+        "Averaging the rates of the individual recordings.",
+        "Not making the spelling equal.",
+        "Treating the rate as the goal."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/word-error-rate-with-error-breakdown",
+        "https://arxiv.org/abs/2611.16919",
+        "https://cloudsoftsol.com/blog/voice-ai-interview-questions/",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/speech-asr-tts"
+      ],
+      "reported": []
+    },
+    {
+      "id": "from-the-air-to-the-model",
+      "tier": "must",
+      "question": "You are building a sound model for a voice assistant. How do you prepare the recordings? Compare the raw wave with calculated features, and describe the way from the data to the evaluation.",
+      "tests": "Raw vs log-mel vs learned encoder; sample rate mismatch; normalise; segmentation/VAD; augmentation: noise, reverb, codec, speed, SpecAugment; labels; split by speaker; pretrain/fine-tune; metrics; on-device latency; pitfalls training/serving skew; code sample-rate/aliasing.",
+      "answer": "**I'd take the usual picture of pitches (log-mel) and a model that was trained beforehand. The raw wave is only worth it with a lot of data. More important than this choice: the recordings in training must sound like those in the kitchen later on. That is where most assistants fail.**\n\n**Raw or calculated?**\n\n| | Good | Bad |\n|---|---|---|\n| Raw wave | Nothing is lost | 16,000 values per second, needs a lot of data |\n| Log-mel picture | Small, proven, close to our hearing | Exact position of the wave is lost |\n| Output of a finished speech model | Needs the fewest labels | Large, not made for my purpose |\n\n**The way**\n1. **Unify:** one sampling rate, one channel. *Here lies the most common silent mistake:*\n\n```python\nimport math\ndef tone(freq, rate, n=400): return [math.sin(2 * math.pi * freq * i / rate) for i in range(n)]\ndef loudest(x, rate):                                                         # which pitch is the strongest?\n    best = max(range(50, rate // 2, 50), key=lambda f: sum(v * math.cos(2 * math.pi * f * i / rate) for i, v in enumerate(x)) ** 2 + sum(v * math.sin(2 * math.pi * f * i / rate) for i, v in enumerate(x)) ** 2); return best\nx = tone(5000, 16000); print(\"a hiss at 5,000 hertz, recorded at 16,000 per second:\", loudest(x, 16000))\nprint(\"every second value left out, without a filter:       \", loudest(x[::2], 8000), \"<- a tone that never existed\")\nprint(\"labelled as 8,000 per second by mistake:             \", loudest(x[:400], 8000), \"<- everything is an octave lower and twice as slow\")\n# a hiss at 5,000 hertz, recorded at 16,000 per second: 5000\n# every second value left out, without a filter:        3000 <- a tone that never existed\n# labelled as 8,000 per second by mistake:              2500 <- everything is an octave lower and twice as slow\n```\n\n   So first filter, then leave out. *And measure in operation too, as the telephone supplies 8,000.*\n2. **Volume:** the same for each recording, calculated in the same way as later on the device. There, I don't know the end of the sentence yet.\n3. **Cut** at pauses, with some air at the edges, otherwise \"p\" and \"t\" are missing. Some pieces *without* speech, so that the model learns to be silent.\n4. **Vary:** kitchen noise, echo of the room, poor microphone, compression of a phone call, slightly faster. And blacken strips in the picture. *Real recordings from kitchens beat any artificial noise.*\n5. **Text:** one rule for numbers and spelling, two people for 5%, so that I know how much people disagree.\n\n**Dividing up:** by *speaker* and household, never by recording. Otherwise, the model recognises the voice, and the test is worthless.\n\n**Training:** take the finished model, first train only the top, then everything with small steps. If it has to run on the device: teach a small model with the large one.\n\n**Evaluation**\n- Word errors, *and:* is the command right? How often does it wake up although nobody called it, per 24 hours of television?\n- Table: age, accent, distance, room, noise. The worst cell is my next job.\n- Time until the result, and battery.\n\n**Before the launch:** let it run silently for two weeks in 100 real homes, with consent. The first surprise is nearly always one that nobody had put into the augmentation: *the extractor hood, or the parrot.*",
+      "followUps": [
+        "What does the mel scale do, and when is it harmful?",
+        "How do you deal with the fact that the device hears its own loudspeaker?",
+        "You have 200 hours in a small language. What do you do?"
+      ],
+      "mistakes": [
+        "Dividing by recording instead of by speaker.",
+        "Different preparation in training and on the device.",
+        "Only adding artificial noise."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.16919",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/speech-asr-tts"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/compare-audio-preprocessing-and-training"
+        }
+      ]
+    },
+    {
+      "id": "three-models-or-one",
+      "tier": "must",
+      "question": "A customer wants a voice assistant. Do you connect speech recognition, a language model and a voice one after the other, or do you take a model that goes directly from speech to speech? How do you decide?",
+      "tests": "Tone, latency, errors propagate; tools, control, audit, guardrails; hybrid; cost; languages; measured gap; swapability; decision by use case; test both; code decision?; numbers.",
+      "answer": "**By default, three models one after the other, as one can read, check and replace each part. The direct model if the way of speaking is the product: practising a language, telling stories, comforting. And there is a middle way that is often the best: it hears by itself, writes text, and a voice reads it out.**\n\n**What really differs**\n\n| Question | Three models | One model |\n|---|---|---|\n| Does it hear that somebody is crying? | No | Yes |\n| Can I check the sentence before it is said? | Yes, as text | *Hardly. It is already being spoken* |\n| Can it look up something reliably? | Well | Worse |\n| Exact voice, exact names | Good, with a list | Difficult |\n| What was said, two years later? | It's written there | Only as a recording and a transcript |\n| Silence before the answer | 0.7 to 1.2 s | 0.3 to 0.8 s |\n| Change a part | Yes | All or nothing |\n\n*(Orders of magnitude, as of the end of 2026. I'd measure them myself.)*\n\n**How large is the gap when it comes to tasks?** In a comparison from 2026, a good text model solved 85% of the customer service tasks. Voice assistants of the direct kind managed 31 to 51% in quiet surroundings, and 26 to 38% with noise and accents. That is improving quickly, *but I wouldn't let it change a booking without a check.*\n\n**My three questions to the customer**\n1. *What is the worst thing that a wrong sentence can cause?* Money, health, contracts → three models.\n2. *Is the way of speaking the benefit?* → direct.\n3. *Which languages and which telephone network?* Direct models are often only good in the large languages. With 8,000 values per second on the telephone, their advantage shrinks.\n\n**What one gives away with three models, and how one gets some of it back**\n- Tone: the recognition can supply notes, \"[hesitates]\", \"[loud noise]\".\n- Mistakes that get passed on: pass on *several* possible transcripts, or the certainty. \"The 3rd or the 30th?\" is then a question to the caller, and not a wrong booking.\n- Time: overlap everything. The model begins before the last word has been written down.\n\n**The middle way** for a pharmacy, for example: a model hears directly, *writes* the answer, a program checks medicine and dose, and the voice reads it out. The tone is heard, and every sentence can be stopped.\n\n**How do I decide in the end?** Not on paper. Two weeks, 50 real tasks, both ways, with people who don't belong to the team. I count solved tasks, wrong actions, time until the first sound, *and how often somebody asked for a person.* I'd build it in such a way that one can change it later: tools, rules and knowledge belong outside of the model, in both cases.",
+      "followUps": [
+        "The customer has heard a demo of a direct model and is thrilled. What do you say?",
+        "How do you check what is being said while it is already being said?",
+        "What would have to happen for you to change your default?"
+      ],
+      "mistakes": [
+        "Deciding by the demo.",
+        "Only comparing the speed.",
+        "Building rules and tools into the model."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2603.13686",
+        "https://arxiv.org/abs/2603.05413",
+        "https://cloudsoftsol.com/blog/voice-ai-interview-questions/",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/speech-asr-tts"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-piece-that-came-too-late",
+      "tier": "often",
+      "question": "A transcription used to work with finished files. Now it is to run live, with several speakers. Pieces of sound arrive late, twice, or break off in the middle of a sentence. How do you rebuild it?",
+      "tests": "Sequence id; reorder buffer bounded wait; dedupe; gap marker; partial vs final revisions with segment id+version; diarisation channels vs mixed; late speaker relabel; backpressure; stateless workers + state store; resume; metrics; code reorder buffer.",
+      "answer": "**Three changes. Each piece of sound has a number, so that I can put it in order. Each piece of text has a state: provisional or final, with a version. And the state of a conversation doesn't belong to a computer, but in a store, so that another one can go on.**\n\n**1. Put the sound in order**\n\n```python\nclass Order:\n    def __init__(s, patience=3): s.next, s.wait, s.patience = 0, {}, patience\n    def arrives(s, number, sound):\n        if number < s.next or number in s.wait: return []                     # too late or twice\n        s.wait[number] = sound; out = []\n        while s.wait:\n            if s.next in s.wait: out.append(s.wait.pop(s.next)); s.next += 1\n            elif max(s.wait) - s.next >= s.patience: out.append(f\"[gap {s.next}]\"); s.next += 1          # don't wait for ever: note the gap, go on\n            else: break\n        return out\no = Order()\nfor n in (0, 2, 1, 1, 3, 5, 6, 7, 8, 4): print(f\"piece {n} arrives -> {o.arrives(n, f's{n}')}\")\n# piece 0 arrives -> ['s0']\n# piece 2 arrives -> []\n# piece 1 arrives -> ['s1', 's2']\n# piece 1 arrives -> []\n# piece 3 arrives -> ['s3']\n# piece 5 arrives -> []\n# piece 6 arrives -> []\n# piece 7 arrives -> ['[gap 4]', 's5', 's6', 's7']\n# piece 8 arrives -> ['s8']\n# piece 4 arrives -> []\n```\n\n*Patience is a price:* three pieces of 100 milliseconds each delay everything by up to 0.3 seconds when something is missing. Then I'd rather have a gap. The gap is written into the text, *so that nobody believes the sentence was complete*.\n\n**2. Text that may still change**\n\n| Event | Example | Meaning |\n|---|---|---|\n| Provisional | segment 7, version 2: \"we meet on the third\" | May change |\n| Final | segment 7, version 3: \"we meet on the thirtieth\" | Fixed |\n| Speaker changed | segment 5: B instead of A | Only the name |\n\nThe screen replaces by segment number, and never appends. Actions (saving, sending) only with final text. *If somebody listens for an hour, a provisional text that jumps is worse than one that is half a second later.*\n\n**3. Who is speaking?** First I ask how the sound arrives. In a video call, each person has their own channel, and then the question is answered. With one microphone in a room, I need voices: each section gets a vector, similar ones belong together. At the beginning, one is often wrong. So names can be corrected later (third row).\n\n**4. When things get tight.** If recognition falls behind, the queue grows. *Then I say so,* and drop the provisional versions first, not the sound. Sound is stored in any case, and after the conversation, the slow, better model goes over everything once more. That is the version for the record.\n\n**5. When a computer fails:** the number of the last final segment is in the store. The next one asks for the sound from there on. At most one sentence is recognised twice, and the segment number takes care of that.\n\n**Measuring**\n- Time from the spoken word to the provisional and to the final text (the slowest 5%).\n- How often does a provisional word change? *Restlessness is its own quality measure.*\n- Word errors live and in the clean second run. The difference is the price of \"live\".\n- Wrong speaker, in minutes. Gaps per hour.\n\n**Testing:** I play finished recordings through a program that delays, doubles and drops pieces. This way, I know the right answer.",
+      "followUps": [
+        "Two people talk at the same time. What is on the screen?",
+        "The connection is gone for 20 seconds. What happens afterwards?",
+        "How do you bring in names that only occur in this company?"
+      ],
+      "mistakes": [
+        "Waiting for a missing piece without a limit.",
+        "Appending provisional text instead of replacing it.",
+        "Keeping the state in one program."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.16919",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/speech-asr-tts"
+      ],
+      "reported": [
+        {
+          "company": "Distyl",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-streaming-speech-and-multi-model-chat-systems"
+        }
+      ]
+    },
+    {
+      "id": "ten-million-clips",
+      "tier": "often",
+      "question": "People upload sound files to a games platform. Design the system that finds out which are fine, which break the rules, and which a person must listen to. How does the review by people work?",
+      "tests": "Event-driven; idempotent by hash; stages cheap→expensive; language id, ASR, sound events, keyword + context; three outcomes thresholds by cost; hallucination on music; review queue: priority, blind double, gold, wellbeing, appeals; policy version re-run; backfill; metrics recall by sample of clean; cost code.",
+      "answer": "**Each file goes through a staircase: known, silent, speech or not, what is said, what else can be heard. At the end, there are three drawers: fine, breaks the rules, a person must listen. The limits between them follow from what each mistake costs. And part of what is \"fine\" is checked by people as well, as otherwise I never find out what I miss.**\n\n**The way**\n1. The file lands in the storage, and this creates an event. *A nightly run* additionally looks for files without a result, in case an event got lost.\n2. **Fingerprint.** The same file has been judged before? Then the result is taken over. On such platforms, a lot is uploaded many times.\n3. **Speech, music, noise, silence?** A small model. It decides what comes next, *and prevents the recognition from inventing sentences for a drum solo.*\n4. **Text,** with times and certainty. Then rules (word lists) and a model that takes the context into account. \"I'll kill you\" is ordinary in a game, and \"I know where you live\" is not.\n5. **Sounds** that aren't words: screaming, shots, moaning.\n6. Result with a reason, a place in the recording, and the *version of the rules*.\n\n**Where do the limits lie?**\n\n```python\nimport random\nr = random.Random(1); files = [(bad, min(1, max(0, r.gauss(.74 if bad else .16, .15)))) for bad in (r.random() < .02 for _ in range(100_000))]\ndef cost(low, high, miss=40, wrong=3, listen=.35):                            # euros: something bad stays online, something harmless is blocked, a person listens\n    m = sum(b and s < low for b, s in files); w = sum((not b) and s >= high for b, s in files); p = sum(low <= s < high for _, s in files); return m * miss + w * wrong + p * listen, m, w, p\nbest = min(((l / 20, h / 20) for l in range(2, 16) for h in range(l, 20)), key=lambda t: cost(*t)[0])\nfor name, t in ((\"one limit at 0.5\", (.5, .5)), (\"two limits at 0.4 / 0.6\", (.4, .6)), (f\"best: {best[0]:.2f} / {best[1]:.2f}\", best)): c, m, w, p = cost(*t); print(f\"{name:24s} {c:6,.0f} euros | missed {m:3d}, blocked wrongly {w:3d}, listened to {p:5,d}\")\n# one limit at 0.5          8,173 euros | missed 118, blocked wrongly 1151, listened to     0\n# two limits at 0.4 / 0.6   4,006 euros | missed  40, blocked wrongly 158, listened to 5,521\n# best: 0.40 / 0.70         3,772 euros | missed  40, blocked wrongly  14, listened to 6,085\n```\n\n*Two limits instead of one, and a person in between, are far cheaper,* even though people cost money.\n\n**The people**\n- **Order:** by damage times reach, not by arrival. What a child might hear next comes first.\n- They see text with times and jump to the place. Four seconds instead of four minutes.\n- Two people independently for difficult cases, a third one if they disagree.\n- 5% of the tasks have a known answer. This way, I notice fatigue and unclear rules. *If ten good people disagree about a rule, the rule is bad.*\n- Protection: at most a few hours per day of the hard stuff, volume limited, support. That belongs in the design, and not in the small print.\n- Whoever was blocked can object, and *somebody else* decides.\n\n**When the rules change:** the stored texts and values are judged anew, without listening to everything again. The backlog runs at night with what computing power is left.\n\n**How do I know that it works?** From the drawer \"fine\", 500 per week are listened to by lot. That is the only way of estimating what I miss. Further: share of successful objections, time until the decision, costs per file, *and all of this per language*. In languages with poor recognition, silence isn't a good sign.",
+      "followUps": [
+        "A new trend uses harmless words for something forbidden. How do you notice?",
+        "How do you deal with 80 languages, 30 of which are poorly recognised?",
+        "What do you do with files that are only problematic together with a picture?"
+      ],
+      "mistakes": [
+        "Only checking what was found.",
+        "One limit for everything.",
+        "Not saying a word about the people who have to listen."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2606.23048",
+        "https://arxiv.org/abs/2609.32560",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/speech-asr-tts"
+      ],
+      "reported": [
+        {
+          "company": "Roblox",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-static-audio-detection-system-2"
+        }
+      ]
+    },
+    {
+      "id": "the-dub-is-too-long",
+      "tier": "often",
+      "question": "A team turns podcasts and courses into other languages: transcript, translation, new voice. Several people work on it at the same time. Design the tool. What do you do when the translated sentence takes longer than the original?",
+      "tests": "Segments with ids; dependency graph; stale propagation; roles; comment on timestamps; versioning; timing: shorten translation, speed limit, pause borrow; consent for voice; pronunciations glossary; QC checks; cost of re-synthesis; export; metrics; code fit algorithm.",
+      "answer": "**The unit is neither the file nor the word, but the section: one speaker, one thought, about five seconds. Transcript, translation and voice hang on it. If somebody changes something at the front, everything behind it is marked as out of date, and nothing is redone secretly.**\n\n**What is linked to a section**\n\noriginal sound → transcript → translation (per language) → voice (per language) → released\n\nIf somebody corrects \"15\" to \"50\" in the transcript, a yellow mark appears in all six languages. The translator decides whether the sentence has to change. *This chain is the actual product.* Without it, teams send each other files called \"final_3\".\n\n**Working together**\n- Roles: transcribe, translate, listen, release. Each one sees their list.\n- Comments are attached to a second in the sound, not to a line.\n- Two people in the same section: the second one sees who is there. That is enough. Letters flying around simultaneously are not necessary here.\n- Every version can be brought back, *including the sound.*\n\n**Too long.** German often needs more time than English. In this order:\n\n```python\ndef fit(need, room, pause_after, fastest=1.12, keep=.25):                     # seconds: length of the new voice, length of the original, pause until the next section\n    if need <= room: return \"fits\", need\n    spare = max(0, pause_after - keep)\n    if need <= room + spare: return \"uses the pause\", need\n    speed = need / (room + spare)\n    if speed <= fastest: return f\"uses the pause, {speed:.0%} speed\", room + spare\n    return f\"shorten the text by {1 - fastest * (room + spare) / need:.0%}\", None\nfor need, room, pause in ((4.1, 4.4, .5), (4.8, 4.4, .8), (5.4, 4.4, .8), (6.6, 4.4, .3)): print(f\"needs {need} s, has {room} s and a pause of {pause} s -> {fit(need, room, pause)[0]}\")\n# needs 4.1 s, has 4.4 s and a pause of 0.5 s -> fits\n# needs 4.8 s, has 4.4 s and a pause of 0.8 s -> uses the pause\n# needs 5.4 s, has 4.4 s and a pause of 0.8 s -> uses the pause, 109% speed\n# needs 6.6 s, has 4.4 s and a pause of 0.3 s -> shorten the text by 24%\n```\n\n1. Take over the pause after it. *Nobody notices.*\n2. Slightly faster, at most by about a tenth. Beyond that, it sounds hectic.\n3. **Shorten the text.** The tool suggests two shorter versions, and the translator chooses. \"At this point in time\" is \"now\".\n4. For pure sound (podcast), it may simply be longer. With a face in the picture, it may not.\n\n**Automatic checks before a person listens**\n- Transcript of the new voice against the text: something left out? *Doesn't find everything,* as a good recognition corrects mistakes silently. So numbers and names are always listened to.\n- Terms from the list of the customer. \"Sprint\" stays \"Sprint\". Pronunciations are stored once and apply everywhere.\n- Volume, clicks, length.\n\n**The voice belongs to somebody.** Imitated only with written consent, for this project and these languages, with an end date. The tool doesn't let you begin without it. If it is withdrawn, one sees at the push of a button where the voice is used. For everybody else, there are voices from the library.\n\n**First version:** one speaker, sound without a picture, two languages, one round of review. **Then** several speakers. **Not at the beginning:** lip movements.\n\n**Success:** finished, released minutes per working hour. And: *share of sections that nobody had to touch*, per language. If Japanese is at 40% and Spanish at 85%, I know what to work on. Not: number of files uploaded.",
+      "followUps": [
+        "The customer changes ten sentences after the release. What happens?",
+        "Two speakers interrupt each other. How does your section work?",
+        "How do you prevent somebody from dubbing a politician?"
+      ],
+      "mistakes": [
+        "Speeding everything up until it fits.",
+        "Redoing translations secretly when the original changes.",
+        "Considering consent only at the export."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2608.10606",
+        "https://arxiv.org/abs/2603.25551",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/speech-asr-tts"
+      ],
+      "reported": [
+        {
+          "company": "ElevenLabs",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/team-workspace-for-editing-ai-transcripts-and-dubbed-voice-tracks"
+        }
+      ]
+    },
+    {
+      "id": "thank-you-for-watching",
+      "tier": "often",
+      "question": "Your transcription writes \"Thank you for watching\" and similar sentences where nobody is speaking. Why does this happen, how do you measure it, and what do you do without losing quiet speakers?",
+      "tests": "LM prior; weak acoustic; 30 s pad; loops; training subtitles; VAD tradeoff; no_speech prob; CTC agreement; words per second; previous text off; train both sides; metric: insertions on non-speech + recall on quiet; code filter tradeoff; UI mark.",
+      "answer": "**The part that writes is a language model. It continues sentences, and it was trained with subtitles from the internet. As long as somebody is speaking, the sound holds it firmly. In silence, nobody holds it, and it writes what usually stands there. So the question is not \"how do I block this sentence?\", but \"how do I notice that nobody was holding it?\"**\n\n**How common is it?** In a test from 2026, a widespread model wrote words on 62% of recordings that only contained room noise. With music, on 97%. On clean, read speech, one hardly ever sees it. *Whoever only tests with clean recordings believes that there is no problem.*\n\n**Measuring: always two numbers**\n1. Invented words per hour *without* speech: waiting music, typing, traffic, an empty room.\n2. Found words with *quiet* speech: whispering, at a distance, mumbling.\n\nA model that never writes anything is perfect in the first and useless in the second.\n\n**Signs that I combine**\n\n```python\nimport random\nr = random.Random(3)\ndef section(kind):                                                            # speech detector (0-1), words per second, words that a second, bound model finds (share)\n    if kind == \"normal\": return min(1, r.gauss(.93, .06)), r.gauss(2.6, .5), min(1, r.gauss(.95, .05))\n    if kind == \"whispered\": return min(1, max(0, r.gauss(.35, .2))), r.gauss(2.2, .5), min(1, r.gauss(.80, .12))\n    return min(1, max(0, r.gauss(.15, .15))), abs(r.gauss(.7, .6)), max(0, r.gauss(.08, .1))\ndata = {k: [section(k) for _ in range(2000)] for k in (\"normal\", \"whispered\", \"nobody\")}\nrules = {\"write everything\": lambda v, w, c: True, \"detector above 0.5\": lambda v, w, c: v > .5, \"detector above 0.2\": lambda v, w, c: v > .2, \"second model agrees\": lambda v, w, c: c > .4, \"one of the two\": lambda v, w, c: v > .6 or c > .4}\nfor name, f in rules.items(): print(f\"{name:20s} keeps normal {sum(f(*x) for x in data['normal']) / 2000:4.0%}, whispered {sum(f(*x) for x in data['whispered']) / 2000:4.0%}, invented {sum(f(*x) for x in data['nobody']) / 2000:4.0%}\")\n# write everything     keeps normal 100%, whispered 100%, invented 100%\n# detector above 0.5   keeps normal 100%, whispered  23%, invented   1%\n# detector above 0.2   keeps normal 100%, whispered  78%, invented  36%\n# second model agrees  keeps normal 100%, whispered 100%, invented   0%\n# one of the two       keeps normal 100%, whispered 100%, invented   0%\n```\n\n*(The distributions are invented, the pattern isn't.)* A detector on its own forces me to choose between inventing and whispering. In a real test, it raised the word errors for whispered speech from 10 to 51%. **A second model that is bound to the sound knows the difference better.**\n\n**At once**\n- Switch off that the previous text is passed on to the next section. Otherwise, one invention pulls the next one along.\n- Recognise repetition: the same three words ten times is never right.\n- A list of the typical sentences. *But only as a hint:* somebody may really say \"Thank you\".\n- Let the detector *cut*, but not throw away.\n\n**Later:** train the model further. With silence and noise as \"write nothing\", **and with recordings in which exactly these sentences are really said.** In the study mentioned, only the combination was good. With silence alone, the model learned to swallow real words.\n\n**In the product:** what is uncertain is written in grey, with the sound next to it. For a doctor's letter, I'd rather have a gap marked \"[inaudible]\" than a nice sentence. *A gap is noticed. An invention is signed.*",
+      "followUps": [
+        "Why does it help to switch off the previous text, and what does it cost?",
+        "How do you find inventions in the middle of real speech?",
+        "A customer only wants a list of forbidden sentences. What do you say?"
+      ],
+      "mistakes": [
+        "Only measuring inventions, not the quiet speakers.",
+        "A blocklist as the solution.",
+        "Testing with clean recordings."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2609.32560",
+        "https://arxiv.org/abs/2611.16919",
+        "https://arxiv.org/abs/2606.23048",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/speech-asr-tts"
+      ],
+      "reported": []
+    },
+    {
+      "id": "half-or-first-of-february",
+      "tier": "often",
+      "question": "A computer voice reads \"Take 1/2 tablet on 1/2\" and says it wrongly. How do you turn written text into text that can be spoken? When do you use rules, and when a model?",
+      "tests": "Text normalisation; ambiguity by context; semiotic classes; rules/FST vs LLM; unacceptable errors; hybrid: LLM classifies, code verbalises; pronunciation lexicon, phonemes, SSML; test set; locale; masking ASR roundtrip; code; confidence fallback.",
+      "answer": "**Before the voice comes a step that hardly anybody sees: deciding what each sign means. I let a model decide what kind of thing it is (fraction, date, telephone number), and a program says it out loud. So the model can never invent another number.**\n\n**Why isn't that trivial?**\n\n| Written | Possible | What decides |\n|---|---|---|\n| 1/2 | a half, 1 February, January 2nd, \"1 of 2\" | Neighbouring words, *country* |\n| 1984 | the year, a number, a PIN | \"in\", \"costs\", \"code\" |\n| Dr. | Doctor, Drive | Position |\n| 0172 445 | digit by digit | Never \"one hundred and seventy-two\" |\n| 3-1 | a score, a range, minus | Sports or a manual? |\n\n**Division of labour**\n\n```python\nimport re\nONES = \"zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen\".split(); TENS = \"x x twenty thirty forty fifty sixty seventy eighty ninety\".split()\nMONTH = \"x January February March April May June July August September October November December\".split(); ORD = {1: \"first\", 2: \"second\", 3: \"third\", 8: \"eighth\", 12: \"twelfth\"}\ndef number(n): return ONES[n] if n < 20 else TENS[n // 10] + (\"-\" + ONES[n % 10] if n % 10 else \"\") if n < 100 else ONES[n // 100] + \" hundred\" + (\" and \" + number(n % 100) if n % 100 else \"\")\ndef kind(text, m):                                                            # here only two rules; in reality a small model that has seen the whole sentence\n    before, after = text[:m.start()].split()[-1:], text[m.end():].split()[:1]\n    return \"date\" if before in ([\"on\"], [\"until\"]) else \"fraction\" if after and after[0].strip(\".\").lower() in (\"tablet\", \"tablets\", \"cup\", \"hour\") else \"ask\"\ndef speak(text):\n    def one(m):\n        a, b = int(m[1]), int(m[2]); k = kind(text, m)\n        return f\"the {ORD.get(a, number(a) + 'th')} of {MONTH[b]}\" if k == \"date\" and b < 13 else {(1, 2): \"half a\", (3, 4): \"three quarters of a\", (1, 4): \"a quarter of a\"}.get((a, b), \"[?]\") if k == \"fraction\" else \"[?]\"\n    return re.sub(r\"\\b(\\d+)/(\\d+)\\b\", one, text)\nfor t in (\"Take 1/2 tablet on 1/2.\", \"Valid until 8/3.\", \"Page 1/2\"): print(f\"{t:26s} -> {speak(t)}\")\n# Take 1/2 tablet on 1/2.    -> Take half a tablet on the first of February.\n# Valid until 8/3.           -> Valid until the eighth of March.\n# Page 1/2                   -> Page [?]\n```\n\n*The third case is the most important one: \"I don't know\" is an answer.* In a doctor's practice, such a sentence goes to a person before anybody hears it.\n\n**Why not leave everything to a large model?** It is right 99% of the time, and the hundredth time it turns \"0.5\" into \"five\". There are mistakes that are merely odd (\"nineteen eighty-four\" for a price) and those that must never happen. *If the program says the number, the second kind can't happen.*\n\n**Why not only rules?** There are thousands of them, for each language again, and they contradict each other. For Polish or Russian, the ending of a number depends on the noun behind it.\n\n**Then the pronunciation**\n- A list per customer: medicines, surnames, products, in phonetic spelling. It is maintained by those who hear the mistakes.\n- For names: ask the person, and save it. *Hardly anything is as polite as a name that is said correctly.*\n- Marks for pauses: digits in groups of three, a short pause after a dose.\n\n**Testing**\n- 300 nasty sentences per language, each with *all* the acceptable readings.\n- Compare the spoken text **before** it becomes sound. That is quick and exact.\n- Don't rely on having a recognition write down the sound: in a study, a good recognition hid 46 of 55 misread numbers and names, because it guessed what must have been meant.\n- Every complaint becomes sentence 301.",
+      "followUps": [
+        "The same text is read out in the USA and in Great Britain. What changes?",
+        "How would you deal with a mixed sentence, half German, half English?",
+        "The voice begins speaking before the sentence has been written completely. What does this mean for your step?"
+      ],
+      "mistakes": [
+        "Having a model write out numbers freely.",
+        "No answer for uncertain cases.",
+        "Only testing the finished sound."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2608.10606",
+        "https://arxiv.org/abs/2607.02633",
+        "https://cloudsoftsol.com/blog/voice-ai-interview-questions/",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/speech-asr-tts"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-one-who-is-never-understood",
+      "tier": "senior",
+      "question": "Your speech recognition has 6% word errors, and everybody is satisfied. Then a letter arrives: \"It never understands me.\" How do you find out whether this is an individual case, and what do you do?",
+      "tests": "Disaggregate per speaker; distribution not mean; groups: accent, age, impairment; sampling small groups; CI by speaker cluster; causes: data, VAD, vocabulary, device; fixes: targeted data w/consent, adaptation LoRA, personal vocabulary, fallback path; targets worst-decile; monitoring proxies: repeats; code.",
+      "answer": "**An average over all words says nothing about people. I calculate the error rate per person and look at the end of the list. If the worst twentieth is above 20%, it is not an individual case. It is only that the others have never written a letter, but simply stopped using it.**\n\n```python\nimport random\nr = random.Random(5); people = []\nfor i in range(400): g = \"strong accent\" if i < 28 else \"over 80\" if i < 60 else \"other\"; people.append((g, min(.9, max(.01, r.gauss({\"strong accent\": .27, \"over 80\": .15, \"other\": .035}[g], {\"strong accent\": .11, \"over 80\": .06, \"other\": .012}[g]))), r.randint(200, 600) if g == \"other\" else r.randint(30, 120)))\nwords = sum(n for *_, n in people); print(f\"all words together: {sum(e * n for _, e, n in people) / words:.1%}\")\ns = sorted(e for _, e, _ in people); print(f\"per person: middle {s[200]:.1%}, worst twentieth from {s[380]:.0%} upwards\")\ndef spread(g):\n    p = [e for a, e, _ in people if a == g]; m = [sum(r.choices(p, k=len(p))) / len(p) for _ in range(1000)]; m.sort(); return sum(p) / len(p), m[25], m[975], len(p)\nfor g in (\"other\", \"over 80\", \"strong accent\"): a, b, c, n = spread(g); print(f\"{g:14s} {a:4.0%} (95%: {b:.0%} to {c:.0%}), {n} people\")\n# all words together: 4.1%\n# per person: middle 3.7%, worst twentieth from 23% upwards\n# other            4% (95%: 3% to 4%), 340 people\n# over 80         16% (95%: 14% to 19%), 32 people\n# strong accent   26% (95%: 22% to 31%), 28 people\n```\n\n*The affected people speak less with it, so they have less weight in the average.* The worse it works, the better the number looks.\n\n**The uncertainty** I calculate over people, not over words: 5,000 words of one single person are *one* person.\n\n**Looking for the cause, in this order**\n1. Listen to the recordings of the person who wrote. With their consent, together with them. Half an hour.\n2. **Does the sound even arrive?** Perhaps the detector for speech swallows quiet or slow voices. *Then no better model helps.*\n3. Does it cut them off, because they pause? After a stroke, pauses are longer.\n4. Is it words (names, dialect) or sounds?\n5. Is it the device? People over 80 more often have an old phone.\n\n**Repairing**\n\n| Cause | What helps |\n|---|---|\n| Swallowed or cut off | Settings, at once |\n| Names, terms | Personal word list |\n| Accent, age | *Suitable* recordings, train further |\n| Very individual way of speaking | Adapt it to this one person, with ten minutes of recordings |\n\nFor the third row: a little of the right data beats a lot of the wrong. In a study with language learners, a small set from the same classrooms was more useful than much larger foreign ones. I pay the people for it, and ask *associations* and not only my own user list. After all, those who are missing have already left.\n\n**And in the meantime:** a way without speech. Buttons, typing, a person. If the same sentence is repeated for the second time, the system offers it by itself, and politely: *\"I'm having trouble hearing you well. Would you rather type?\"* The fault lies with the machine.\n\n**So that it doesn't happen again**\n- The goal is no longer \"6%\", but \"nobody above 15%\", or the worst twentieth.\n- A new version may not become worse for any group, *even if the average gets better.*\n- In operation, I don't know the right text. But I see repetitions, breaking off and \"No, I said …\". Per person.\n\n**I don't store who has which accent** unless they have told me themselves. For measuring, I take a separate group of volunteers. Guessing somebody's origin from their voice in order to be fair would be a strange start.",
+      "followUps": [
+        "Management says: 7% of people, 1% of revenue. What do you answer?",
+        "After adapting, the others are slightly worse. What do you do?",
+        "How large does your volunteer group have to be?"
+      ],
+      "mistakes": [
+        "Calling it an individual case because the average is good.",
+        "Calculating uncertainty over words.",
+        "Training with more data without knowing which is missing."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.38016",
+        "https://arxiv.org/abs/2611.16919",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/speech-asr-tts"
+      ],
+      "reported": []
+    },
+    {
+      "id": "mum-i-need-money",
+      "tier": "senior",
+      "question": "A bank recognises its customers on the telephone by their voice. Now a few seconds of a recording are enough to imitate a voice. What do you advise? And what do you demand from a firm that sells imitated voices?",
+      "tests": "Voice not a secret; factor analysis; detectors in telephone band + base rate; replay; layered: callback, device, transaction limits; phase out; false accusations; human trust shift; provider: consent verification, liveness, watermark limits, logging, blocked list, abuse reports; code base rate.",
+      "answer": "**The voice is a username and not a password. One leaves it on every answering machine, and one can't change it. So I'd stop using it as proof on its own, and not start an arms race with detectors. It may remain as one small sign among several.**\n\n**\"But we'll buy a detector that finds 95% of the fakes!\"**\n\n```python\ncalls, fraud = 200_000, 60                                                    # per month\nfor name, finds, false in ((\"detector alone, 95% and 2% false alarms\", .95, .02), (\"after a telephone line, as it often is: 70% and 5%\", .70, .05)):\n    hit, wrong = fraud * finds, (calls - fraud) * false; print(f\"{name}: {hit:.0f} of {fraud} found, {wrong:,.0f} honest customers suspected, that's {wrong / hit:,.0f} per hit\")\ndef through(voice, question, app): return fraud * voice * question * app\nprint(f\"frauds that get through: voice only {through(.8, 1, 1):.0f}, voice and questions {through(.8, .5, 1):.0f}, confirmation in the app {through(1, 1, .04):.0f}\")\n# detector alone, 95% and 2% false alarms: 57 of 60 found, 3,999 honest customers suspected, that's 70 per hit\n# after a telephone line, as it often is: 70% and 5%: 42 of 60 found, 9,997 honest customers suspected, that's 238 per hit\n# frauds that get through: voice only 48, voice and questions 24, confirmation in the app 2\n```\n\n*(Invented values.)* In addition, the detector was trained on yesterday's voices.\n\n**And people?** In a study with almost 1,800 people from 2026, they recognised 71% of the fakes, hardly fewer than in 2021. *But they only believed 64% of the real voices.* An employee who is supposed to \"listen carefully\" will above all annoy real customers.\n\n**What I advise the bank**\n1. **At once:** no transfer, no new address, no new telephone number because of a voice alone.\n2. **Confirm in the app:** \"You are just talking to us. Change of address?\" → fingerprint. That is quicker than three questions about one's mother's maiden name.\n3. For customers without an app: **we call back,** on the number that has been stored for a long time. If it was changed last week, that is a warning sign.\n4. Time and limits: the first transfer to a new recipient is delayed by a day above 1,000 euros. *Haste is the fraudster's tool.*\n5. The voice comparison may go on running silently. If it does *not* fit, one looks more closely. If it fits, that proves nothing.\n\n**The other direction is worse:** the bank's customers are called, \"Mum, I've had an accident.\" No bank system hears that. Here, information helps, as well as an agreed family word, and a question from the bank on an unusual transfer: \"Did somebody just call you?\" *At this moment, a person interrupts the spell.*\n\n**What I demand from the seller of voices**\n- **Consent that is proven:** the person reads out a random sentence, live. An uploaded recording isn't enough.\n- Well-known people and children are blocked.\n- Each output can be traced back to an account, and is stored for a certain time.\n- A mark in the sound. *But I don't rely on it:* in a test from December 2026, a landline removed most marks. It is for the honest ones.\n- A place to report misuse, with an answer within hours, and the account is blocked first and checked afterwards.\n\n**What I don't promise to anybody:** that one can hear it. I'd write exactly that in the letter to the customers.",
+      "followUps": [
+        "The marketing department loves \"My voice is my password\". How do you convince them?",
+        "A blind customer can't use the app. What do you offer?",
+        "May the bank store calls in order to train a detector?"
+      ],
+      "mistakes": [
+        "Taking a detector as the solution.",
+        "Making employees responsible for hearing it.",
+        "Relying on inaudible marks."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2605.26136",
+        "https://arxiv.org/abs/2612.29798",
+        "https://arxiv.org/abs/2603.25551",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/speech-asr-tts"
+      ],
+      "reported": []
+    },
+    {
+      "id": "which-voice-do-we-take",
+      "tier": "senior",
+      "question": "Your team has to choose between three computer voices for an audio-book app. The automatic score says A. The boss likes B. How do you decide, and how do you notice after four weeks that it was wrong?",
+      "tests": "MOS predictors fail among clean; prosody insensitive; pairwise w/ target listeners; long-form fatigue; texts from use; loudness match; blind/random; listener as unit; stat; per genre; intelligibility at speed, blind users; cost/latency/licence; online metric: listened to the end; A/B; novelty; code: why utterance-level sig misleads.",
+      "answer": "**I let the people decide who will listen for hours, with texts from our books, and always two against each other. The automatic score is good for sorting out broken voices. Among good ones, it is close to a guess. And the boss is one single listener, who moreover knows which one is B.**\n\n**What automatic scores can do, and what they can't.** They were trained on opinions about crackling, noise and hollow sound. If two recordings are both clean, several of them were *worse than the rule \"take the longer one\"* in a study from 2026. They hardly notice wrong emphasis. For an audio book, emphasis is everything.\n\n**My test**\n1. **Texts from use:** dialogue, a long sentence, a sad passage, names, a list. 20 passages of 40 seconds. *Not \"The quick brown fox\".*\n2. **Equally loud.** The louder one wins otherwise. This is the most common mistake.\n3. **Pairs, blind, in random order.** \"Which one would you go on listening to?\" And why, in one word.\n4. 60 people from our target group, among them some who are blind and listen at double speed. *They are our most loyal listeners, and need something different: clarity instead of drama.*\n5. **And one long test:** ten people, one hour each. Some voices are charming for a minute and unbearable after an hour.\n\n**Calculating correctly**\n\n```python\nimport random, math\ndef study(people, each, taste, seed):                                         # every person has their own taste; on average, nobody prefers anything\n    r = random.Random(seed); share = []\n    for _ in range(people): p = min(.98, max(.02, r.gauss(.5, taste))); share.append(sum(r.random() < p for _ in range(each)) / each)\n    m = sum(share) / people; votes = people * each; by_vote = abs(m - .5) / math.sqrt(.25 / votes); sd = math.sqrt(sum((s - m) ** 2 for s in share) / (people - 1)); return by_vote > 1.96, abs(m - .5) / (sd / math.sqrt(people)) > 1.96\nR = [study(20, 50, .2, s) for s in range(2000)]\nprint(f\"20 people, 50 pairs each, truly equally good voices: 'proven difference' if one counts votes {sum(a for a, _ in R) / 2000:.0%}, if one counts people {sum(b for _, b in R) / 2000:.0%}\")\n# 20 people, 50 pairs each, truly equally good voices: 'proven difference' if one counts votes 52%, if one counts people 7%\n```\n\n*1,000 votes of 20 people are 20 opinions.* Whoever counts votes \"proves\" a difference in half of the cases, although there is none.\n\n**The result is rarely \"A wins\".** More likely: B for novels, C for non-fiction, C at double speed. *Then we offer two voices.* That is allowed.\n\n**What else decides**\n- Names and foreign words: can I store pronunciations?\n- Does it leave passages out in long texts? (Compare the transcript with the text. That finds at least this.)\n- Rights: may we use it for commercial purposes, and for how long? Who has lent their voice, and do they know about it?\n- Costs per hour, and whether the provider will still have this voice in two years. *A series whose voice changes in volume 4 gets angry letters.*\n\n**After four weeks**\n\n| Look at | Not at |\n|---|---|\n| Finished chapters | Started ones |\n| Coming back the next day | Clicks on \"try it\" |\n| Changing the voice or the speed | Stars |\n| Reasons for cancelling | The automatic score |\n\nOne tenth of the listeners keep the old voice, otherwise I don't know what was due to the season. Curiosity makes every new voice look good in week one. I decide in week four.\n\n**And the boss?** Is invited to listen blind. If he then chooses B again, good. *It has happened that bosses were unable to find their own favourite.*",
+      "followUps": [
+        "Only 30 listeners are available, and you have a week. What do you leave out?",
+        "Women prefer A, men prefer B. What do you do?",
+        "The provider improves the voice overnight without being asked. What does this mean for you?"
+      ],
+      "mistakes": [
+        "Playing recordings that are not equally loud.",
+        "Counting votes instead of people.",
+        "Judging by single sentences."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2609.13150",
+        "https://arxiv.org/abs/2606.19951",
+        "https://arxiv.org/abs/2608.10606",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/speech-asr-tts"
+      ],
+      "reported": []
+    }
+  ]
+}
