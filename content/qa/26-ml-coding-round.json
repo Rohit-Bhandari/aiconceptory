@@ -1,0 +1,327 @@
+{
+  "lesson": "26-ml-coding-round",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "the-first-word-must-not-know-the-last",
+      "tier": "must",
+      "question": "Implement multi-head attention from scratch. Then prove to me, without comparing it with a library, that it's right.",
+      "tests": "Contract, shapes; split/merge transpose; scaling; mask before softmax -inf; stable softmax; complexity; tests: causality, permutation equivariance w/o mask, uniform weights equal keys, heads=1; padding mask rows; cross-attention lens; dtype.",
+      "answer": "**I write down the shape of each line, then the code. The proof consists of three properties that attention must have, whatever numbers are in it: nobody sees the future, identical words get identical weights, and without a mask, the order of the words doesn't matter. I can check each of them in one line.**\n\nFirst I ask: self-attention or two different inputs? Look ahead or not? Is there padding? NumPy or PyTorch?\n\n```python\nimport numpy as np\ndef softmax(s): e = np.exp(s - s.max(-1, keepdims=True)); return e / e.sum(-1, keepdims=True)\n\ndef mha(q, kv, Wq, Wk, Wv, Wo, H, allowed=None):\n    B, Tq, d = q.shape; Tk = kv.shape[1]\n    split = lambda Z, T: Z.reshape(B, T, H, d // H).transpose(0, 2, 1, 3)       # (B, H, T, d/H)\n    Q, K, V = split(q @ Wq, Tq), split(kv @ Wk, Tk), split(kv @ Wv, Tk)\n    s = Q @ K.transpose(0, 1, 3, 2) / np.sqrt(d // H)                           # (B, H, Tq, Tk)\n    if allowed is not None: s = np.where(allowed, s, -np.inf)                   # before the softmax\n    w = softmax(s)\n    return (w @ V).transpose(0, 2, 1, 3).reshape(B, Tq, d) @ Wo, w\n\ng = np.random.default_rng(0); X = g.normal(size=(2, 6, 8)); W = [g.normal(size=(8, 8)) for _ in range(4)]; tri = np.tril(np.ones((6, 6), bool))\nA, _ = mha(X, X, *W, 2, tri); Z = X.copy(); Z[:, -1] = 99; print(\"1. first five blind to the sixth:\", np.allclose(A[:, :5], mha(Z, Z, *W, 2, tri)[0][:, :5]))\n_, w = mha(X, np.repeat(X[:, :1], 6, 1), *W, 2); print(\"2. six identical words, weights:  \", w[0, 0, 0].round(3))\np = g.permutation(6); print(\"3. shuffled in = shuffled out:    \", np.allclose(mha(X[:, p], X[:, p], *W, 2)[0], mha(X, X, *W, 2)[0][:, p]))\n# 1. first five blind to the sixth: True\n# 2. six identical words, weights:   [0.167 0.167 0.167 0.167 0.167 0.167]\n# 3. shuffled in = shuffled out:     True\n```\n\n**Which mistake is found by which test?**\n\n| Mistake | Test |\n|---|---|\n| Mask forgotten, or turned round | 1 |\n| Mask multiplied after the softmax | 1, as the sum still contains the future |\n| Softmax over the wrong axis | 2 |\n| `reshape` without `transpose`: words and heads mixed up | *3* |\n\n*The last one is the nastiest, as every shape is right.*\n\n**What I say about it**\n- **The root** keeps the scores at about the same size, however wide the heads are. Without it, softmax jumps onto one word, and the gradient is nearly zero.\n- **Cost:** time `T² · d`, memory `T²` per head. That's the reason for all the tricks with long texts.\n- **Padding:** a row in which nothing at all is allowed gives `nan`. I leave out such rows, or allow the first place.\n\n**And only now** would I compare it with a library, if I may. *Properties find out where the mistake is. A library only says that there is one.*",
+      "followUps": [
+        "Extend it so that several query heads share one key head.",
+        "How does the first test change if there's a KV cache?",
+        "Your weights are in 16 bit and suddenly become nan. Where do you look?"
+      ],
+      "mistakes": [
+        "Only checking the shape.",
+        "Applying the mask after the softmax.",
+        "Forgetting the transpose when splitting into heads."
+      ],
+      "sources": [
+        "https://www.calibreos.com/blog/ml-coding-interview-from-scratch",
+        "https://aiconceptory.vercel.app/learn/interview-prep/interview-playbook/ml-coding-round"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-multi-head-attention-head-splitting-scaled-dot-product-and-masking"
+        },
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-multi-head-attention-from-scratch"
+        },
+        {
+          "company": "Apple",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-multi-head-self-attention-correctly"
+        }
+      ]
+    },
+    {
+      "id": "one-centre-has-nobody",
+      "tier": "must",
+      "question": "Implement k-means. What happens in your code if a centre is left without points, if you begin badly, or if two centres are equally near?",
+      "tests": "Lloyd; vectorised distances; init from data/k-means++; empty; ties argmin first deterministic; convergence: tol & max; restarts inertia; complexity nkd; scaling features; memory; code.",
+      "answer": "**The program has two lines: assign, average. Everything else is dealing with special cases, and those are what you're asking about. Empty centres get the point that's served worst. I begin with real points that are far apart. If there's a tie, the first one wins, so that the result is the same each time.**\n\n```python\nimport numpy as np\ndef spread_out(X, k, g):                                                  # k-means++: the further away, the more likely the next centre\n    C = [X[g.integers(len(X))]]\n    for _ in range(k - 1): d = ((X[:, None] - np.array(C)[None]) ** 2).sum(-1).min(1); C.append(X[g.choice(len(X), p=d / d.sum())])\n    return np.array(C, float)\n\ndef kmeans(X, k, g, rounds=100, start=None):\n    C = spread_out(X, k, g) if start is None else np.array(start, float)\n    for r in range(rounds):\n        D = ((X[:, None] - C[None]) ** 2).sum(-1); near = D.argmin(1)      # (n, k), (n,)\n        new = np.array([X[near == j].mean(0) if (near == j).any() else X[D.min(1).argmax()] for j in range(k)])\n        if np.allclose(new, C): break\n        C = new\n    return C, near, D.min(1).sum()\n\ng = np.random.default_rng(0); X = np.concatenate([g.normal(m, .4, (50, 2)) for m in ((0, 0), (5, 0), (0, 5), (5, 5))])\nprint(\"one centre far out:   \", kmeans(X, 4, g, start=[[0, 0], [5, 0], [0, 5], [900, 900]])[2].round(1))\nnaive = [kmeans(X, 4, g, start=X[g.choice(200, 4, replace=False)])[2] for _ in range(200)]; plus = [kmeans(X, 4, g)[2] for _ in range(200)]\nbest = min(plus); print(f\"best solution found:   random points {np.mean(np.array(naive) < 1.01 * best):4.0%}, spread out {np.mean(np.array(plus) < 1.01 * best):4.0%}\")\n# one centre far out:    61.7\n# best solution found:   random points  60%, spread out  96%\n```\n\n*Beginning well is worth more than any trick afterwards.* And because even that isn't certain, I start ten times and take the result with the smallest sum.\n\n**The three cases**\n- **Empty centre:** the mean of nothing is `nan`, and it stays that way for ever. Three ways: keep the old place, new random point, or the worst-served one. *I take the last one, as it definitely makes the sum smaller.*\n- **Bad beginning:** two centres in the same cloud. The method never finds its way out of there by itself.\n- **Tie:** `argmin` takes the first one. That's fine, as long as it is always the same.\n\n**When does it stop?** When nothing moves any more, *and* after 100 rounds at the latest. The sum never rises, so it always ends. But \"ends\" doesn't mean \"best solution\".\n\n**Cost:** points × centres × dimensions per round. With a million points, `X[:, None] - C[None]` blows up the memory. Then in blocks, or by way of `x² − 2xc + c²`.\n\n**What I'd ask before using it at work:** do the columns have the same scale? If one is in euros and one in years, only the euros count.",
+      "followUps": [
+        "All your points are identical, and k is 3. What does your program return?",
+        "How would you choose k?",
+        "The points arrive one after the other and don't fit into memory. What do you change?"
+      ],
+      "mistakes": [
+        "Not noticing the nan.",
+        "Starting with random numbers between 0 and 1 instead of with points.",
+        "Running only once."
+      ],
+      "sources": [
+        "https://www.calibreos.com/blog/ml-coding-interview-from-scratch",
+        "https://www.youtube.com/watch?v=gl96uVKroDM",
+        "https://aiconceptory.vercel.app/learn/interview-prep/interview-playbook/ml-coding-round"
+      ],
+      "reported": [
+        {
+          "company": "Lyft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-k-means-clustering-from-scratch-in-plain-python-or-numpy"
+        }
+      ]
+    },
+    {
+      "id": "eight-hundred-and-not-infinity",
+      "tier": "must",
+      "question": "You may only use pandas and NumPy: clean the data, train a logistic regression, evaluate it. Where do most people lose points?",
+      "tests": "Leakage from imputation/scaling fit on train; encoding unseen categories; stable loss; gradient; bias; l2; scale; baseline; threshold vs ranking; metrics from scratch AUC; check; time mgmt; code pipeline.",
+      "answer": "**Not in the model. That's four lines. The points are lost beforehand, when the mean is calculated from all the data including the test part, and afterwards, when somebody says \"91% right\" with 90% zeros. And in between, at one place: the loss has to be calculated from the score, otherwise it breaks with very sure cases.**\n\n```python\nimport numpy as np, pandas as pd\ng = np.random.default_rng(0); n = 2000\ndf = pd.DataFrame({\"age\": g.normal(40, 12, n), \"visits\": g.poisson(3, n).astype(float), \"city\": g.choice([\"A\", \"B\", \"C\"], n)}); z = .05 * (df.age - 40) - .6 * df.visits + (df.city == \"B\") * 1.2\ndf[\"y\"] = (g.random(n) < 1 / (1 + np.exp(-(z - .6)))).astype(int); df.loc[g.random(n) < .1, \"age\"] = np.nan                       # 10% of the ages are missing\n\ntrain, test = df[:1500], df[1500:]                                        # 1. split first\nclass Prepare:                                                            # 2. learn everything only from the training part\n    def fit(s, d): s.fill = d[[\"age\", \"visits\"]].median(); x = d[[\"age\", \"visits\"]].fillna(s.fill); s.m, s.sd = x.mean(), x.std(); s.cities = sorted(d.city.unique())[1:]; return s\n    def go(s, d): x = ((d[[\"age\", \"visits\"]].fillna(s.fill) - s.m) / s.sd).to_numpy(); return np.c_[x, d.age.isna(), *[(d.city == c) for c in s.cities]].astype(float)\nP = Prepare().fit(train); X, y, XT, yT = P.go(train), train.y.to_numpy(), P.go(test), test.y.to_numpy()\n\nw, b = np.zeros(X.shape[1]), 0.0                                          # 3. the model\nfor _ in range(2000): p = np.exp(-np.logaddexp(0, -(X @ w + b))); w -= .3 * (X.T @ (p - y) / len(y) + 1e-3 * w); b -= .3 * (p - y).mean()\n\nloss = lambda z, y: np.mean(np.logaddexp(0, z) - z * y)                   # 4. from the score\nauc = lambda s, y: ((s[y == 1][:, None] > s[y == 0]).mean() + .5 * (s[y == 1][:, None] == s[y == 0]).mean()); s = XT @ w + b\nprint(f\"ones: {yT.mean():.0%} | always saying 0 is right in {1 - yT.mean():.0%}, model {np.mean((s > 0) == yT):.0%} | AUC {auc(s, yT):.2f}\")\nprint(f\"loss {loss(s, yT):.3f}, always the average {loss(np.full(len(yT), np.log(y.mean() / (1 - y.mean()))), yT):.3f} | sure and wrong: {loss(np.array([800.]), np.array([0])):.0f}\")\n# ones: 19% | always saying 0 is right in 81%, model 83% | AUC 0.81\n# loss 0.386, always the average 0.487 | sure and wrong: 800\n```\n\n**Look at the first line of the result.** The model is only a few points better than somebody who always says 0. Whoever only names the percentage of right answers sells something as a success that is hardly one. *The AUC shows that it does sort well.* So I always say what doing nothing would achieve.\n\n**Where the points are lost**\n\n| Place | Mistake |\n|---|---|\n| Missing values | Mean from all the data: the test part has leaked in |\n| City in the test that wasn't in the training | Program crashes, or wrong column. *Here: all zeros* |\n| Different scales | Learns for ages, or jumps |\n| `log(1 − p)` | Infinite as soon as p = 1 |\n| Penalty | Also applied to `b` |\n| Evaluation | One number, without comparison |\n\n**How I divide up the time:** first a complete chain in 15 minutes, as ugly as necessary, *with a result at the end*. Only then make it better. A perfect cleaning without a model is worth nothing.\n\n**What I say about missing ages:** \"That something is missing can be a signal in itself. So I add a column for it.\" In the interview, this costs five seconds and shows experience.",
+      "followUps": [
+        "The dates are in the table as well. Would you still split at random?",
+        "Your loss goes up and down. What are your first two suspicions?",
+        "How do you check your AUC without a library?"
+      ],
+      "mistakes": [
+        "Preparing first and splitting afterwards.",
+        "Naming accuracy without a comparison.",
+        "Working on the cleaning until the time is up."
+      ],
+      "sources": [
+        "https://www.calibreos.com/blog/ml-coding-interview-from-scratch",
+        "https://www.tensortonic.com/guides/ml-engineer-interview-preparation",
+        "https://aiconceptory.vercel.app/learn/interview-prep/interview-playbook/ml-coding-round"
+      ],
+      "reported": [
+        {
+          "company": "Nextdoor",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/build-a-model-using-only-pandas-numpy"
+        }
+      ]
+    },
+    {
+      "id": "nudge-every-weight",
+      "tier": "must",
+      "question": "Write the backward pass for a network with two layers by hand. How do you convince me that the gradient is right?",
+      "tests": "Derive softmax+CE p-y; transposes by shape; relu mask; bias sum; mean factor; finite difference central, eps, double; relative error; kink; one failing layer locates bug; loss still falls with wrong gradient; code injection of bugs table.",
+      "answer": "**I go back the way I came, and each gradient has the shape of its weight. I prove it with brute force: change each weight a tiny bit upwards and downwards, measure the change in the loss, compare. If both numbers agree to seven places, it's right. That the loss falls proves nothing: it does so with half-wrong gradients too.**\n\n```python\nimport numpy as np\ndef forward(P, X, y): a = X @ P[\"W1\"] + P[\"b1\"]; h = np.maximum(a, 0); z = h @ P[\"W2\"] + P[\"b2\"]; lp = z - np.logaddexp.reduce(z, 1, keepdims=True); return a, h, lp, -lp[np.arange(len(y)), y].mean()\ndef backward(P, X, y, bug=None):\n    a, h, lp, _ = forward(P, X, y); n = len(y)\n    dz = np.exp(lp); dz[np.arange(n), y] -= 1                             # p minus the right answer\n    if bug != \"no average\": dz /= n\n    da = dz @ P[\"W2\"].T\n    if bug != \"ReLU forgotten\": da = da * (a > 0)\n    return {\"W1\": X.T @ da, \"b1\": da.sum(0), \"W2\": h.T @ dz, \"b2\": dz.sum(0)}\ndef check(P, X, y, bug=None, e=1e-5):                                     # relative difference per weight matrix\n    G, out = backward(P, X, y, bug), {}\n    for k, p in P.items():\n        num = np.zeros_like(p)\n        for i in np.ndindex(p.shape): o = p[i]; p[i] = o + e; u = forward(P, X, y)[-1]; p[i] = o - e; num[i] = (u - forward(P, X, y)[-1]) / (2 * e); p[i] = o\n        out[k] = np.linalg.norm(num - G[k]) / (np.linalg.norm(num) + np.linalg.norm(G[k]))\n    return out\ng = np.random.default_rng(0); X, y = g.normal(size=(60, 4)), g.integers(0, 3, 60); new = lambda: (lambda r: {\"W1\": r.normal(size=(4, 8)), \"b1\": np.zeros(8), \"W2\": r.normal(size=(8, 3)), \"b2\": np.zeros(3)})(np.random.default_rng(1))\nfor bug in (None, \"ReLU forgotten\", \"no average\"):\n    P = new(); first = forward(P, X, y)[-1]; c = check(P, X, y, bug)\n    for _ in range(300): G = backward(P, X, y, bug); P = {k: P[k] - (.005 if bug == \"no average\" else .3) * G[k] for k in P}\n    print(f\"{str(bug):15s} loss {first:.2f} -> {forward(P, X, y)[-1]:.2f} | difference \" + \", \".join(f\"{k} {v:.0e}\" for k, v in c.items()))\n# None            loss 3.29 -> 0.74 | difference W1 8e-11, b1 7e-11, W2 3e-11, b2 8e-11\n# ReLU forgotten  loss 3.29 -> 0.94 | difference W1 4e-01, b1 4e-01, W2 3e-11, b2 8e-11\n# no average      loss 3.29 -> 0.74 | difference W1 1e+00, b1 1e+00, W2 1e+00, b2 1e+00\n```\n\n*Look at the losses: all three fall.* Only the check tells them apart. And it even says *where* it is: with the forgotten ReLU, only the first layer is wrong, and with the missing average, everything is.\n\n**How I derive it at the board**\n1. At the end: softmax with this loss gives `p − right answer`. I know this one by heart, and can show it if you wish.\n2. Weight before it: input of the layer, transposed, times what comes from behind.\n3. Further to the front: times the weight, transposed. Then through the switch: where the ReLU was 0, nothing comes through.\n4. Bias: added up over the examples.\n\n**If I get stuck,** the shapes help. `W1` is (4, 8), `X` is (60, 4), `da` is (60, 8). There's only one product that fits.\n\n**Three small things about checking**\n- *Double precision,* otherwise the noise is larger than the difference.\n- Steps of about 1e-5. Smaller is worse and not better.\n- With the ReLU, a value can lie right on the kink. Then a single number is off. That's not a mistake.\n\n**And at work?** A framework calculates the gradient for me. I still use this check: for each operation I write myself.",
+      "followUps": [
+        "How much more expensive is this check with a million weights, and what do you do instead?",
+        "Add dropout. What do you have to change about the check?",
+        "Why is there p minus y at the end, both here and in logistic regression?"
+      ],
+      "mistakes": [
+        "Taking a falling loss as proof.",
+        "Guessing transposes.",
+        "Only checking one of the layers."
+      ],
+      "sources": [
+        "https://www.calibreos.com/blog/ml-coding-interview-from-scratch",
+        "https://www.tensortonic.com/guides/ml-engineer-interview-preparation",
+        "https://aiconceptory.vercel.app/learn/interview-prep/interview-playbook/ml-coding-round"
+      ],
+      "reported": []
+    },
+    {
+      "id": "two-equally-near-neighbours",
+      "tier": "often",
+      "question": "Implement a classifier that takes over the label of the nearest training point. Then with Manhattan distance. Then with a million training points.",
+      "tests": "Broadcast memory; squared distance no sqrt; tie policy lowest index/label; metric param; chunk; quadratic form negative rounding; L1 can't use matmul; validation; scaling; empty; dtype; code & memory calc.",
+      "answer": "**Three lines: all distances, the smallest, its label. I ask beforehand what happens with a tie, and then always take the training point that comes first. Manhattan only changes the calculation of the distance. With a million points, it's no longer about calculating but about memory, so I work in blocks.**\n\n```python\nimport numpy as np\ndef predict(X, y, Q, metric=\"euclid\", block=256):\n    X, y, Q = np.asarray(X, float), np.asarray(y), np.asarray(Q, float)\n    if len(X) == 0: raise ValueError(\"no training points\")\n    if X.shape[1] != Q.shape[1]: raise ValueError(f\"{X.shape[1]} features in training, {Q.shape[1]} in the query\")\n    out = []\n    for i in range(0, len(Q), block):\n        q = Q[i:i + block]\n        if metric == \"euclid\": D = (q ** 2).sum(1)[:, None] - 2 * q @ X.T + (X ** 2).sum(1)              # without the root: the order is the same\n        elif metric == \"manhattan\": D = sum(np.abs(q[:, j, None] - X[:, j]) for j in range(X.shape[1]))  # there's no trick with a product here\n        else: raise ValueError(metric)\n        out.append(y[D.argmin(1)])                                        # tie: the first training point wins\n    return np.concatenate(out)\n\nX, y = [[0, 0], [3, 3], [5, 0]], [\"red\", \"blue\", \"green\"]\nprint(\"exactly between red and blue:\", predict(X, y, [[1.5, 1.5]])[0], \"(the first one wins)\"); print(\"from (0, 0), without red: euclid\", predict(X[1:], y[1:], [[0, 0]])[0], \"| manhattan\", predict(X[1:], y[1:], [[0, 0]], \"manhattan\")[0])\ng = np.random.default_rng(0); A, l, Q = g.normal(size=(3000, 8)), np.arange(3000), g.normal(size=(500, 8)); slow = np.array([((A - q) ** 2).sum(1).argmin() for q in Q])\nprint(\"same as the slow version:\", (predict(A, l, Q) == slow).all()); n, q, d = 10 ** 6, 10 ** 4, 128; print(f\"all at once would need {n * q * d * 8 / 1e12:.0f} TB as differences, {n * q * 8 / 1e9:.0f} GB as distances, a block of 256: {n * 256 * 8 / 1e9:.1f} GB\")\n# exactly between red and blue: red (the first one wins)\n# from (0, 0), without red: euclid blue | manhattan green\n# same as the slow version: True\n# all at once would need 10 TB as differences, 80 GB as distances, a block of 256: 2.0 GB\n```\n\n**What I say while writing**\n- \"I leave out the root. It costs time and doesn't change who is nearest.\"\n- \"The formula with the product saves the large intermediate result. But it can give tiny negative numbers because of rounding. For `argmin`, that doesn't matter. *If I wanted to output the distance, I'd set them to 0.*\"\n- \"First I write the slow version with a loop and compare. It takes one minute.\"\n\n**What differs with Manhattan?** There, no square can be multiplied out. So I add up feature by feature. That's slower, but needs just as little memory.\n\n**A question I ask myself:** are the features on the same scale? If one is in metres and one in millimetres, the nearest neighbour is only the nearest in millimetres. *That isn't a mistake in the program, but the answer is still nonsense.*\n\n**And with a hundred million?** Then I no longer look for the nearest one exactly, but for one that's very likely the nearest, with an index. In exchange, I measure how often it's right.\n\n**Why does this question get asked at all?** It looks like five minutes. *It shows whether somebody clears up ties, checks inputs and estimates memory, before they are asked to.*",
+      "followUps": [
+        "Take the five nearest and let them vote. What do you do if it's 2 to 2 to 1?",
+        "Half of your queries are exactly on a training point. Does something go wrong?",
+        "How would you run this on a graphics card with 24 GB?"
+      ],
+      "mistakes": [
+        "Not mentioning the tie.",
+        "Building a table with queries × points × features.",
+        "Leaving the slow version unmentioned as a check."
+      ],
+      "sources": [
+        "https://www.calibreos.com/blog/ml-coding-interview-from-scratch",
+        "https://aiconceptory.vercel.app/learn/interview-prep/interview-playbook/ml-coding-round"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/implement-a-1-nearest-neighbor-classifier-with-a-manhattan-distance-follow-up"
+        }
+      ]
+    },
+    {
+      "id": "whoever-was-learned-first-wins",
+      "tier": "often",
+      "question": "Write a small tokenizer: learn pairs, encode, decode. Which test cases do you write, and which mistake would not be found by \"there and back again\"?",
+      "tests": "BPE; bytes; training merges; encode by rank not greedy; decode concatenation; overlapping aaa; roundtrip insufficient; unicode invalid; special tokens; speed; determinism ties; code w/ wrong greedy variant.",
+      "answer": "**Learning means: count the most frequent pair, join it, repeat. When encoding, the pair that was learned earliest always goes first. \"There and back again gives the same text\" is a good test, but it overlooks the most expensive mistake: a wrong order gives back the same text too, only with tokens that the model has never seen.**\n\n```python\nfrom collections import Counter\ndef join(t, pair, new):\n    out, i = [], 0\n    while i < len(t):\n        hit = i + 1 < len(t) and (t[i], t[i + 1]) == pair; out.append(new if hit else t[i]); i += 2 if hit else 1\n    return out\n\ndef learn(texts, merges):\n    seqs, rank = [list(x.encode()) for x in texts], {}\n    for new in range(256, 256 + merges):\n        n = Counter(p for s in seqs for p in zip(s, s[1:]))               # not across the borders between texts\n        if not n or max(n.values()) < 2: break\n        best = min(n, key=lambda p: (-n[p], p)); rank[best] = new; seqs = [join(s, best, new) for s in seqs]         # tie: always the same decision\n    return rank\n\ndef encode(text, rank):\n    t = list(text.encode())\n    while (P := [p for p in zip(t, t[1:]) if p in rank]): best = min(P, key=rank.get); t = join(t, best, rank[best])\n    return t\ndef encode_wrong(text, rank):                                             # joins whatever comes first from the left\n    t, i = list(text.encode()), 0\n    while i < len(t) - 1:\n        if (t[i], t[i + 1]) in rank: t[i:i + 2] = [rank[t[i], t[i + 1]]]; i = 0\n        else: i += 1\n    return t\ndef pieces(t, rank):\n    b = {i: bytes([i]) for i in range(256)}\n    for (x, y), n in rank.items(): b[n] = b[x] + b[y]\n    return [b[i] for i in t]\n\nR = learn([\"he she her hers hen when\", \"this that thin thus moth\"] * 3, 14); show = lambda t: \"|\".join(p.decode(errors=\"replace\") for p in pieces(t, R)); back = lambda t: b\"\".join(pieces(t, R)).decode()\nfor w in (\"the\", \"other\"): a, z = encode(w, R), encode_wrong(w, R); print(f\"{w}: right {show(a):12s} wrong {show(z):12s} both give back the text: {back(a) == back(z) == w}\")\nprint(\"aaa:\", encode(\"aaa\", {(97, 97): 256}), \"| empty:\", encode(\"\", R), \"| emoji:\", back(encode(\"🙂\", R)) == \"🙂\", \"| learned twice, the same:\", R == learn([\"he she her hers hen when\", \"this that thin thus moth\"] * 3, 14))\n# the: right t|he         wrong th|e         both give back the text: True\n# other: right o|t|he|r     wrong oth|e|r      both give back the text: True\n# aaa: [256, 97] | empty: [] | emoji: True | learned twice, the same: True\n```\n\n**My tests, in this order**\n1. There and back again, with umlauts, emoji, an empty text.\n2. *A word in which two pairs compete.* I work out the result by hand.\n3. `aaa` with the pair a+a: must be `aa|a`, and nothing may be counted twice.\n4. Learning twice gives the same. Otherwise, a tie decides by chance.\n\n**Decisions I say out loud**\n- **Bytes and not letters.** So there's no unknown sign. In exchange, a single token can be half a letter, and when streaming, one has to wait until it is complete.\n- **Not across borders.** Otherwise it learns the end of one text together with the beginning of the next.\n\n**\"It's too slow.\"** Three steps: count each different word only once and multiply by its frequency. After a join, only correct the pairs next to it instead of recounting everything. When encoding, remember the result per word, as the same thousand words make up most of any text.\n\n**Where this happens in real life:** somebody rewrites the tokenizer in a faster language, there and back again is green, and the model quietly becomes worse. So the test against the old version compares *the numbers* and not the text.",
+      "followUps": [
+        "How do you add a special sign for the end of a text, and what if a user types it?",
+        "Why do models have difficulties with counting letters?",
+        "How large would you choose the vocabulary?"
+      ],
+      "mistakes": [
+        "Joining from left to right.",
+        "Only testing there and back again.",
+        "Working with letters and crashing at an emoji."
+      ],
+      "sources": [
+        "https://www.calibreos.com/blog/ml-coding-interview-from-scratch",
+        "https://aiconceptory.vercel.app/learn/interview-prep/interview-playbook/ml-coding-round"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-next-word-by-weight",
+      "tier": "often",
+      "question": "Build a small language model that only counts which word follows which. It is to suggest a next word, in proportion to the frequency. Then: what if there are ten million different words?",
+      "tests": "Counter of counters; weighted sampling cumulative/bisect; unseen word fallback; end token; smoothing; test via frequencies; alias method; pruning top-k, count-min, on-disk; choose n via perplexity; interpolation; determinism seed; code.",
+      "answer": "**A table: word → followers with counts. For drawing, I add up the counts and look where a random number lands. The questions that show experience: what happens with a word that nobody has seen, and how do I test something random? With ten million words, I only keep the frequent followers, as almost all the others occurred once.**\n\n```python\nimport random, math\nfrom bisect import bisect\nfrom collections import Counter, defaultdict\nfrom itertools import accumulate\nclass Next:\n    def __init__(s, sentences, keep=None):\n        n = defaultdict(Counter); s.all = Counter()\n        for t in sentences:\n            for a, b in zip(t, t[1:] + [\"<end>\"]): n[a][b] += 1; s.all[b] += 1\n        s.table = {}\n        for a, c in n.items(): w, k = zip(*c.most_common(keep)); s.table[a] = (w, list(accumulate(k)))                 # running totals, once\n        w, k = zip(*s.all.most_common()); s.rest = (w, list(accumulate(k)))\n    def draw(s, word, r): w, c = s.table.get(word, s.rest); return w[bisect(c, r.random() * c[-1])]                    # binary search instead of adding up\n    def p(s, a, b, mix=.9):                                               # mixed with the general frequency, so that nothing is impossible\n        c = s.table.get(a); own = 0 if c is None or b not in c[0] else (lambda i: (c[1][i] - (c[1][i - 1] if i else 0)) / c[1][-1])(c[0].index(b)); return mix * own + (1 - mix) * (s.all[b] + 1) / (sum(s.all.values()) + len(s.all) + 1)\nS = [x.split() for x in (\"the dog barks\", \"the dog sleeps\", \"the cat sleeps\", \"the dog barks loudly\", \"a cat sleeps\")]\nm, r = Next(S), random.Random(0); c = Counter(m.draw(\"the\", r) for _ in range(20000)); print(\"after 'the':\", {k: round(v / 20000, 2) for k, v in c.items()}, \"| right would be dog 0.75, cat 0.25\")\nprint(\"unknown word:\", m.draw(\"zebra\", r), \"| after 'barks':\", sorted({m.draw(\"barks\", r) for _ in range(99)}))\ntest = [\"the\", \"cat\", \"barks\"]; print(\"perplexity of a new sentence, mixed:\", round(math.exp(-sum(math.log(m.p(a, b)) for a, b in zip(test, test[1:])) / 2), 1), \"| without mixing: infinite, as 'cat barks' has never occurred\")\n# after 'the': {'cat': 0.25, 'dog': 0.75} | right would be dog 0.75, cat 0.25\n# unknown word: <end> | after 'barks': ['<end>', 'loudly']\n# perplexity of a new sentence, mixed: 17.9 | without mixing: infinite, as 'cat barks' has never occurred\n```\n\n**Decisions**\n- **The end of a sentence is also a word.** Otherwise the model never stops.\n- **Unknown word:** draw by general frequency. No error, no empty answer.\n- **Preparing instead of calculating anew:** running totals once, then a binary search. Drawing takes hardly longer with 100,000 followers than with ten.\n\n**How do I test chance?** With a fixed starting number, 20,000 draws, and a tolerance. *Not with a single draw.*\n\n**Ten million words**\n\n| Problem | Remedy |\n|---|---|\n| Table doesn't fit | Only keep the 50 most frequent followers per word |\n| Most pairs occurred once | *Throw away. Saves most of it and hardly costs quality* |\n| Counting itself is too large | On many machines, sorted by the first word |\n| Response time | Frequent words in memory, the rest on disk |\n\nI measure what throwing away costs: perplexity on texts that weren't in the training, before and after.\n\n**Look back at two words instead of one?** It knows more context and has seen it less often. So I try 1, 2 and 3 on held-back text and mix them. In practice, the best answer is almost always a mixture. *And that's the point at which one says: this is exactly why people use neural networks. \"Cat\" and \"dog\" are completely different rows here, although they behave alike.*",
+      "followUps": [
+        "The suggestions are always the same boring words. What do you change?",
+        "How do you remove one user's data from the finished table?",
+        "How would you compare this model with a small neural network?"
+      ],
+      "mistakes": [
+        "Adding up all the counts for each draw.",
+        "Crashing with an unknown word.",
+        "Testing chance with one single draw."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/interview-prep/interview-playbook/ml-coding-round"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/build-a-bigram-next-word-predictor-with-weighted-sampling"
+        },
+        {
+          "company": "Runway",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/implement-n-gram-model-and-select-n"
+        }
+      ]
+    },
+    {
+      "id": "three-bugs-and-no-error-message",
+      "tier": "often",
+      "question": "You are given a small GPT that runs but talks nonsense. You have 40 minutes, find the bugs, and add a cache. How do you proceed? Don't just read the code.",
+      "tests": "Invariants tests first; cheap to expensive: init loss ln V, overfit one batch, causality, position, tied; bisect layers; read shift; cache equality logits; report symptom/cause/fix; time box; code: decision table + expected loss; not random edits.",
+      "answer": "**I first ask the program questions, and only read afterwards. Five small experiments, each of which rules out a whole corner. In ten minutes, I know which corner it is in, and only then do I read those 20 lines carefully. I change one thing at a time and run all five again. The cache comes last and has a very strict test: exactly the same numbers with it as without it.**\n\n**The five questions**\n\n| Experiment | If it fails, it's in |\n|---|---|\n| Loss at the very beginning = ln(size of the vocabulary)? | Output, loss, initial values |\n| *Learn a single small batch by heart: loss to nearly 0?* | Training loop, gradient |\n| Change the last word: do earlier outputs stay the same? | Mask |\n| Swap two words: does the output change? | Positions missing |\n| Input and target side by side as text: shifted by one? | Data |\n\nThe first and the third need no training at all.\n\n```python\nimport math, numpy as np\nprint(f\"loss at the start: 65 signs -> {math.log(65):.2f}, 50,257 words -> {math.log(50257):.2f}\")\ndef weights(X, mask):                                                     # one attention head; T words\n    T = len(X); s = X @ X.T / math.sqrt(X.shape[1]); see = np.tril(np.ones((T, T), bool)); soft = lambda s: np.exp(s) / np.exp(s).sum(-1, keepdims=True)\n    return {\"-inf before softmax\": lambda: soft(np.where(see, s, -np.inf)), \"0 before softmax\": lambda: soft(np.where(see, s, 0)), \"0 after softmax\": lambda: soft(s) * see, \"turned round\": lambda: soft(np.where(see.T, s, -np.inf)), \"none\": lambda: soft(s)}[mask]()\ng = np.random.default_rng(0); X = g.normal(size=(5, 8)); Z = X.copy(); Z[-1] *= -3                                        # only the last word is different\nfor m in (\"-inf before softmax\", \"0 before softmax\", \"0 after softmax\", \"turned round\", \"none\"): d = np.abs(weights(X, m) @ X - weights(Z, m) @ Z).max(1); print(f\"mask: {m:20s} words that notice it: {[int(i) + 1 for i in np.flatnonzero(d > 1e-9)]}\")\n# loss at the start: 65 signs -> 4.17, 50,257 words -> 10.82\n# mask: -inf before softmax  words that notice it: [5]\n# mask: 0 before softmax     words that notice it: [1, 2, 3, 4, 5]\n# mask: 0 after softmax      words that notice it: [1, 2, 3, 4, 5]\n# mask: turned round         words that notice it: [1, 2, 3, 4, 5]\n# mask: none                 words that notice it: [1, 2, 3, 4, 5]\n```\n\n*Only word 5 may notice that word 5 has changed.* Four wrong masks, and this one test finds all of them, without any training. It takes one minute. Reading the whole program carefully takes 25.\n\n**What gives away the most:** the loss is *too* good. If a small model reaches 0.1 in one minute, it's cheating. Then either it can see the future, or the target is the input.\n\n**For each bug, three sentences:** what one sees, why, and which line. \"The training is excellent, generating is nonsense. The mask puts 0 instead of minus infinity, and e to the power of 0 is 1, so the future still counts. Line 14.\" *That's worth as much as the repair itself.*\n\n**What I don't do:** change five things that look suspicious. If it then works, I don't know why, and if it doesn't, I may have built in a sixth mistake.\n\n**The cache**\n1. Keep K and V per layer, attach the new word.\n2. *The position goes on counting.* The new word isn't number 0. This is the usual mistake.\n3. Test: generate 20 words with and without. All logits equal to 1e-5. Not, \"The text looks similar.\"\n\n**After 30 minutes, only two of three found?** I say so, name where I'd go on looking, and why. And start with the cache, as it was part of the task.",
+      "followUps": [
+        "All five experiments pass, and it still talks nonsense. What's left?",
+        "How would you check the cache if the program draws words at random?",
+        "Which of the five tests would you run on every change at work?"
+      ],
+      "mistakes": [
+        "Reading from top to bottom.",
+        "Changing several things at once.",
+        "Judging the cache by whether the text looks good."
+      ],
+      "sources": [
+        "https://suchibrata.in/blog/machine-learning/ml-interview-guide",
+        "https://aiconceptory.vercel.app/learn/interview-prep/interview-playbook/ml-coding-round"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/debug-a-small-pytorch-gpt-and-add-a-kv-cache-to-generation"
+        }
+      ]
+    },
+    {
+      "id": "may-i-use-my-assistant",
+      "tier": "often",
+      "question": "In our coding round, you may use an AI assistant. How do you work with it, and what do you think we are looking at?",
+      "tests": "Rules first; contract & tests own; small steps; read diff; explain any line; plant verification; when not use; time; evaluate output critical; signals: judgement; be transparent; code: tests catch; failing patterns; what if forbidden.",
+      "answer": "**I use it for what I can check, and not for what I can't. I decide what has to come out and write the tests myself. It writes the code in small pieces, and I read every line as if it came from a new colleague. I think you're looking at whether I notice when it's wrong, and whether I could explain every line without it.**\n\n**What I ask beforehand:** what may it see? Do you want to see my prompts? Is there a part that you want by hand? *And if it isn't allowed, I don't use it, not even for a small thing.* Several companies rule it out in live interviews unless they say otherwise.\n\n**The division of labour**\n\n| I do | It does |\n|---|---|\n| Ask questions, clarify special cases | Boilerplate, reading in data |\n| *Tests with known answers* | First version of the function |\n| Decide between two ways | Name both ways |\n| Explain every line to you | Look up syntax |\n\n**First the tests, then the code.** Here is one that an assistant could well give me. It looks perfect:\n\n```python\ndef top_p(probs, p):                                                      # keep the most likely words until together they reach p\n    order = sorted(range(len(probs)), key=lambda i: -probs[i]); kept, total = [], 0.0\n    for i in order:\n        if total + probs[i] > p: break\n        kept.append(i); total += probs[i]\n    return kept\ndef fixed(probs, p):\n    order = sorted(range(len(probs)), key=lambda i: -probs[i]); kept, total = [], 0.0\n    for i in order:\n        kept.append(i); total += probs[i]\n        if total >= p - 1e-12: break\n    return kept\ncases = {\"ordinary\": ([.5, .3, .2], .8, [0, 1]), \"one very sure word\": ([.95, .05], .9, [0]), \"p = 1 keeps everything\": ([.5, .3, .2], 1.0, [0, 1, 2]), \"between two borders\": ([.5, .3, .2], .7, [0, 1])}\nfor name, (q, p, want) in cases.items(): print(f\"{name:24s} should be {want!s:10s} assistant {top_p(q, p)!s:10s} repaired {fixed(q, p)}\")\n# ordinary                 should be [0, 1]     assistant [0, 1]     repaired [0, 1]\n# one very sure word       should be [0]        assistant []         repaired [0]\n# p = 1 keeps everything   should be [0, 1, 2]  assistant [0, 1, 2]  repaired [0, 1, 2]\n# between two borders      should be [0, 1]     assistant [0]        repaired [0, 1]\n```\n\n*The ordinary case is right. With a very sure word, nothing at all is left, and the program would crash when drawing.* I'd thought of this case before I saw the code. Afterwards, one hardly thinks of it: one reads what's there, and nods.\n\n**What I say out loud while doing it:** \"I'll have it write the loop. I'm especially interested in whether it takes the word that crosses the border.\" So you can hear what I'm checking for.\n\n**When I'd rather do without it**\n- With ten lines that I know by heart. Reading takes longer.\n- When I don't understand the problem yet. *Then it gives me a solution to a different one.*\n\n**If something of its goes wrong:** I don't say, \"The assistant did that.\" I accepted it, so it's mine.\n\n**What I think you're writing down:** does the candidate ask before letting it loose? Do they have tests? Do they notice the planted mistake? Can they change it when I turn the task round? In a survey in 2026, people who hire named *checking the output critically* as one of the most important skills.",
+      "followUps": [
+        "Your assistant and your test contradict each other. Whom do you believe?",
+        "I switch the assistant off now. Change the function so that it works for a whole batch.",
+        "How would you find out whether a candidate has understood the code?"
+      ],
+      "mistakes": [
+        "Pasting in the whole task and accepting the result.",
+        "Writing the tests afterwards, to match the code.",
+        "Hiding that one has used it."
+      ],
+      "sources": [
+        "https://www.anthropic.com/candidate-ai-guidance",
+        "https://arxiv.org/abs/2607.24246",
+        "https://aiconceptory.vercel.app/learn/interview-prep/interview-playbook/ml-coding-round"
+      ],
+      "reported": []
+    },
+    {
+      "id": "stuck-at-minute-twelve",
+      "tier": "senior",
+      "question": "Minute twelve of 45. You've lost your thread, the code doesn't run, and I'm silent. What do you do? Describe it specifically.",
+      "tests": "Recovery protocol: stop typing, state known, reduce, brute force, checkpoint, ask targeted; time budget; protect partial credit; not hide; interviewer silence; practise; stress evidence; code: expected value of switching to simple version.",
+      "answer": "**I take my hands off the keyboard and say one sentence: \"I'm going to sort this out for a moment.\" Then three questions, out loud: what do I know for certain, what's the smallest case, and what would the ugly solution be that definitely works? After two minutes, I either have the mistake or I build the ugly solution. What I don't do is keep typing and hope.**\n\n**Specifically, with attention**\n1. *Certain:* \"Q and K are right, I've printed the shapes. The mistake comes after that.\"\n2. *Smaller:* one sentence, two words, one head, identity matrices as weights. Now I can work out the result by hand.\n3. *Print* the first place where the paper and the program differ.\n4. *Ugly:* three loops, no head, no batch. It runs in three minutes. And I then have something to compare the good version with.\n\n**Why the ugly solution so early?**\n\n```python\ndef value(left, look, ugly=6):                                            # minutes left; how long I go on looking before I build the simple version\n    points, still = 0.0, 1.0\n    for m in range(1, look + 1): p = .12 * .85 ** m; points += still * p * (100 if left - m >= 8 else 70); still *= 1 - p       # the longer I've been looking in vain, the less likely it becomes\n    return points + still * (60 if left - look >= ugly else 15)           # simple but running: 60, half-finished: 15\nfor minute, looks in ((12, (0, 5, 10, 20, 33)), (30, (0, 3, 6, 9, 15))): print(f\"minute {minute}: look for \" + \", \".join(f\"{k} min -> {value(45 - minute, k):.0f}\" for k in looks) + \" points\")\n# minute 12: look for 0 min -> 60, 5 min -> 73, 10 min -> 77, 20 min -> 80, 33 min -> 58 points\n# minute 30: look for 0 min -> 60, 3 min -> 70, 6 min -> 74, 9 min -> 76, 15 min -> 52 points\n```\n\n*(Points and chances are assumed.)* The first minutes of looking are worth it. After that, it hardly brings anything more. **And whoever looks until the end has less than somebody who had built the simple version straight away.** So I set myself a limit out loud: \"I'll give it five minutes, then I'll take the simple way.\"\n\n**And your silence?** It usually means that you're writing. I don't interpret it. But I may ask something specific: \"I'm not sure whether the softmax goes over the words. Shall I check, or would you like to say something?\" *A precise question costs few points. Ten minutes of standing still cost many.*\n\n**What I say when I've found it:** what it was, how one would have noticed earlier, and a test for it. Thirty seconds. This turns the hole into the best part of the interview.\n\n**And if I don't find it?** Then at minute 40, I stop, and summarise: \"This runs. This doesn't. I suspect the mask, because the first test passes and the second doesn't. My next step would be …\" That's a handover, as at work.\n\n**How I prepare for it:** I practise with somebody watching, and once a week with a task I *can't* do. An experiment in 2020 showed that people who are being watched solve the same task less well. One doesn't get used to it by practising alone.",
+      "followUps": [
+        "You've used up your five minutes, but feel that you're very close. What do you do?",
+        "I say, \"That's wrong,\" but you're sure you're right. How do you react?",
+        "How do you notice as an interviewer that somebody is stuck and not just thinking?"
+      ],
+      "mistakes": [
+        "Going on typing in silence.",
+        "Beginning again from scratch at minute 30.",
+        "Hiding the hole instead of naming it."
+      ],
+      "sources": [
+        "https://news.ncsu.edu/?p=509799",
+        "https://www.tensortonic.com/guides/ml-engineer-interview-preparation",
+        "https://aiconceptory.vercel.app/learn/interview-prep/interview-playbook/ml-coding-round"
+      ],
+      "reported": []
+    },
+    {
+      "id": "a-million-rows-on-a-laptop",
+      "tier": "senior",
+      "question": "Your k-means is right. Now it is to run with ten million points, 1,000 centres and 128 dimensions on one machine. Where do you begin, and what do you calculate beforehand?",
+      "tests": "Estimate flops & memory; memory layout; quadratic form; blocks; float32; BLAS; GPU; rounding negative; minibatch; triangle ineq; sample; convergence early; measure; code measure speedup + estimate.",
+      "answer": "**First on paper: how much memory, how many calculations, and what is the smallest time this can take? Then I know whether I need a better program, a better machine or a different question. Usually the third one: nobody needs 1,000 centres that are exact to six places. A sample of the points gives almost the same.**\n\n```python\nimport time, numpy as np\nn, k, d = 10 ** 7, 1000, 128; print(f\"points {n * d * 4 / 1e9:.1f} GB | differences {n * k * d * 4 / 1e12:.1f} TB | distances {n * k * 4 / 1e9:.0f} GB | {2 * n * k * d / 1e12:.1f} trillion operations per round -> at 200 billion/s about {2 * n * k * d / 2e11:.0f} s\")\ng = np.random.default_rng(0); X = g.normal(size=(4000, 64)).astype(\"f4\"); C = X[:50].copy()\ndef loops(X, C): return np.array([min(range(len(C)), key=lambda j: float(((x - C[j]) ** 2).sum())) for x in X])\ndef at_once(X, C): return ((X[:, None] - C[None]) ** 2).sum(-1).argmin(1)\ndef product(X, C, block=2000): c2 = (C ** 2).sum(1); return np.concatenate([(c2 - 2 * X[i:i + block] @ C.T).argmin(1) for i in range(0, len(X), block)])         # x² is the same for all centres, so leave it out\nref = at_once(X, C); T = {}\nfor f in (loops, at_once, product): t = time.perf_counter(); r = f(X[:400] if f is loops else X, C); T[f.__name__] = (time.perf_counter() - t) * (10 if f is loops else 1); assert (r == ref[:len(r)]).all()\nprint(\"same result, order from slow to fast:\", \" > \".join(sorted(T, key=lambda f: -T[f])), \"| product at least 5x faster than loops:\", T[\"loops\"] / T[\"product\"] > 5)\ndef cost(C, X): return float(np.min((X ** 2).sum(1)[:, None] - 2 * X @ C.T + (C ** 2).sum(1), 1).mean())\ndef fit(X, k, rounds, batch, seed=0):\n    g = np.random.default_rng(seed); C = X[g.choice(len(X), k, replace=False)].copy(); seen = np.zeros(k)\n    for _ in range(rounds):\n        B = X if batch is None else X[g.integers(0, len(X), batch)]; a = product(B, C); m = np.bincount(a, minlength=k); S = np.zeros_like(C); np.add.at(S, a, B); u = m > 0\n        if batch is None: C[u] = S[u] / m[u, None]\n        else: seen += m; C[u] += (S[u] - m[u, None] * C[u]) / seen[u, None]\n    return C\nM = g.normal(0, 4, (30, 16)); Y = (M[g.integers(0, 30, 40000)] + g.normal(size=(40000, 16))).astype(\"f4\"); full, mini = fit(Y, 30, 20, None), fit(Y, 30, 60, 1000); print(f\"points looked at: all {20 * len(Y):,}, in portions {60 * 1000:,} | cost {cost(mini, Y) / cost(full, Y):.2f} times that of the full version\")\n# points 5.1 GB | differences 5.1 TB | distances 40 GB | 2.6 trillion operations per round -> at 200 billion/s about 13 s\n# same result, order from slow to fast: loops > at_once > product | product at least 5x faster than loops: True\n# points looked at: all 800,000, in portions 60,000 | cost 1.00 times that of the full version\n```\n\n**In this order**\n1. **Never build the large table of differences.** 5 terabytes. Multiplying out saves it entirely.\n2. **In blocks,** so that the distances fit into memory. 40 GB become a few hundred megabytes.\n3. **32 bit instead of 64.** Half the memory, about twice as fast. *Careful:* with very large numbers, digits are lost when multiplying out. So first subtract the mean from all points.\n4. **Let the library multiply.** It uses all cores. A loop in Python uses one, and badly.\n5. **Look at fewer points.** Portions of a few thousand, and move the centres a little each time. Here, the result is practically the same with a thirteenth of the effort.\n6. Only then: graphics card, or several machines.\n\n*Most people begin with number 6.*\n\n**What I measure before I optimise:** where does the time go? Often, it isn't the distances, but reading in the file or the averaging with a loop over 1,000 centres.\n\n**What I ask back:** what are the centres for? As a rough division for a search, 98% of the quality is enough. As the basis of an invoice, it isn't. And does it have to be calculated anew every night, or is starting from yesterday's centres enough? *This saves most of the rounds and doesn't cost a single line of clever code.*\n\n**How do I know that the fast version is right?** The slow one is still there. With 4,000 points, both have to give the same.",
+      "followUps": [
+        "After the change to 32 bit, a few points land in the wrong group. Why, and is it bad?",
+        "How do you deal with centres that no longer get any points in small portions?",
+        "You are given a graphics card with 16 GB. What does your block size look like?"
+      ],
+      "mistakes": [
+        "Optimising before calculating how much it is.",
+        "Beginning with more machines.",
+        "Not keeping the slow version for comparison."
+      ],
+      "sources": [
+        "https://www.calibreos.com/blog/ml-coding-interview-from-scratch",
+        "https://aiconceptory.vercel.app/learn/interview-prep/interview-playbook/ml-coding-round"
+      ],
+      "reported": []
+    },
+    {
+      "id": "you-are-asking-the-questions-now",
+      "tier": "senior",
+      "question": "You're to set up the ML coding round for your company. Which task do you set, how do you score it, and how do you prevent it from only finding people who have learned by heart?",
+      "tests": "Job relevance; one base task w/ extensions; planted bug; rubric anchors before; same for all; calibrate; AI policy; stress: private time; noise: two raters; validity; adverse impact; leak rotation; candidate experience; code reliability/ number of items.",
+      "answer": "**I begin with the work: what did somebody on the team do last week that a new person will also have to do? Usually, that isn't writing attention from an empty page, but finding out why something that runs is wrong. So I give them finished code with two mistakes and small tests to write. The points are fixed beforehand, with an example of what a 1, a 3 and a 5 look like.**\n\n**The task, 50 minutes**\n1. *10 minutes alone.* Read the code, camera off. \"It runs, but the results are bad.\"\n2. 25 minutes together: find, prove, repair.\n3. 10 minutes: one extension that changes the rules. \"Now there are two languages in the text.\"\n4. 5 minutes for their questions.\n\n**Why alone at first?** An experiment with 48 students found: with somebody watching, stress was higher and the results were worse. I want to measure what they can do, and not how they react to me.\n\n**Learned by heart?** That's allowed. But the third part can't be learned by heart, as it changes an assumption. Whoever has understood the code changes two lines. Whoever has learned it begins again.\n\n**The sheet, before the first interview**\n\n| What | 1 | 5 |\n|---|---|---|\n| Finding | Changes lines at random | Narrows it down with small experiments |\n| Proof | \"Now it runs\" | *A test that was red beforehand* |\n| Explaining | Reads the code aloud | Says what one would see, and why |\n| Rebuilding | Begins again | Changes one assumption |\n\n\"Speed\" isn't on it. Neither is \"I'd like to work with them\".\n\n**How reliable is a round like this?**\n\n```python\nimport random\ndef study(rounds, sheet, n=4000, seed=1):                                 # true ability, day's form, strictness of the interviewer; hired: the best 20%\n    r = random.Random(seed); P = []\n    for _ in range(n): a = r.gauss(0, 1); s = sum(a + r.gauss(0, .9) + r.gauss(0, .3 if sheet else 1.1) for _ in range(rounds)) / rounds; P.append((s, a))\n    P.sort(reverse=True); top = sorted((a for _, a in P), reverse=True)[n // 5]; h = P[:n // 5]; return sum(a >= top for _, a in h) / len(h)\nfor rounds in (1, 2, 4): print(f\"{rounds} round(s): of the people hired, really among the best fifth: without a sheet {study(rounds, False):.0%}, with a sheet {study(rounds, True):.0%}\")\n# 1 round(s): of the people hired, really among the best fifth: without a sheet 48%, with a sheet 59%\n# 2 round(s): of the people hired, really among the best fifth: without a sheet 58%, with a sheet 69%\n# 4 round(s): of the people hired, really among the best fifth: without a sheet 68%, with a sheet 76%\n```\n\n*(Assumed spread.)* A sheet with examples brings about as much as a second round, and costs the candidate nothing.\n\n**Assistant allowed?** I decide according to how the team works, and write it in the invitation. If yes, the planted mistake is one that assistants typically make themselves.\n\n**Before the first real candidate:** three people from the team do the task. If one of them doesn't finish, it's too long. And two people score the same recording independently. If they're two points apart, the sheet is bad and not the candidate.\n\n**After half a year, I check:** do the points have anything to do with how people do later? And do certain groups do noticeably worse in one of the parts? *A round that nobody ever checks is a habit and not a measurement.*\n\n**And the candidate?** They hear on the same day how it goes on. They were told beforehand what it's about. Whoever sets a surprise test finds out who likes surprises.",
+      "followUps": [
+        "Your task has turned up on the internet. What do you do on Monday?",
+        "A candidate does everything right in the first part and nothing in the third. Hire?",
+        "The manager would like \"something harder\". What do you answer?"
+      ],
+      "mistakes": [
+        "Choosing the task one was once set oneself.",
+        "Agreeing on the points after the interview.",
+        "Never checking whether the round says anything."
+      ],
+      "sources": [
+        "https://news.ncsu.edu/?p=509799",
+        "https://arxiv.org/abs/2607.24246",
+        "https://www.tensortonic.com/guides/ml-engineer-interview-preparation",
+        "https://aiconceptory.vercel.app/learn/interview-prep/interview-playbook/ml-coding-round"
+      ],
+      "reported": []
+    }
+  ]
+}

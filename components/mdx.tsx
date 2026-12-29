@@ -174,6 +174,8 @@ import { WhoLooks } from '@/components/lesson/WhoLooks';
 import { BarSlide } from '@/components/lesson/BarSlide';
 import { WhoListens } from '@/components/lesson/WhoListens';
 import { NightPorter } from '@/components/lesson/NightPorter';
+import { KillerTest } from '@/components/lesson/KillerTest';
+import { TenMinutePaper } from '@/components/lesson/TenMinutePaper';
 import { BeltCup } from '@/components/lesson/BeltCup';
 import { DriftOff } from '@/components/lesson/DriftOff';
 import { TurnTimer } from '@/components/lesson/TurnTimer';
@@ -388,6 +390,8 @@ export function getMDXComponents(components?: MDXComponents) {
     BarSlide,
     WhoListens,
     NightPorter,
+    KillerTest,
+    TenMinutePaper,
     BeltCup,
     DriftOff,
     TurnTimer,

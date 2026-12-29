@@ -410,8 +410,8 @@ export const curriculum: Tab[] = [
     icon: 'Briefcase',
     modules: [
       mod(26, 'interview-playbook', 'Interview playbook', true, 'intermediate', [
-        ['ml-coding-round', 'ML coding round', 'l', 'Implement attention, k-means, logistic regression, backprop and a tokenizer from scratch.', ['Attention from scratch', 'k-means and logistic regression', 'Backprop', 'A tokenizer']],
-        ['paper-discussions', 'Paper discussions', '', 'Read and present a paper in 10 minutes.', ['Reading a paper fast', 'A 10-minute structure', 'Handling questions', 'Practice papers']],
+        ['ml-coding-round', 'ML coding round', 'l', 'Implement attention, k-means, logistic regression, backprop and a tokenizer from scratch.', ['Attention from scratch', 'k-means and logistic regression', 'Backprop', 'A tokenizer'], 30],
+        ['paper-discussions', 'Paper discussions', '', 'Read and present a paper in 10 minutes.', ['Reading a paper fast', 'A 10-minute structure', 'Handling questions', 'Practice papers'], 30],
         ['project-deep-dives', 'Project deep-dives', '', 'Tell the story of a system you shipped.', ['Problem and metric', 'Trade-offs', 'Result', 'Likely follow-ups']],
         ['system-design-mocks', 'System design mocks', 'ac', 'Practise ten timed mock system-design prompts.', ['Timed prompts', 'How to self-score', 'Common gaps', 'Review checklist']],
         ['behavioural-rounds', 'Behavioural rounds', '', 'Prepare stories on failures, ownership and build vs buy.', ['Failures in production', 'Ownership', 'Build vs buy', 'Story structure']],
