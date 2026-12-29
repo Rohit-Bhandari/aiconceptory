@@ -3,10 +3,207 @@ title: "Diffusion models"
 description: "Explain how diffusion models generate images."
 id: "24-diffusion-models"
 number: "24.2"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 30
 difficulty: advanced
 topics: ["Adding and removing noise","Training objective","Sampling and guidance","Latent diffusion"]
 ---
+
+Ruth has a bakery and an idea. Customers describe their birthday cake on the website, and see a picture of it before anybody has broken an egg. A student builds this for her in a week.
+
+On Monday, the cakes are blurry, *like seen through a shower curtain*. On Tuesday, he turns up a dial, and now they are as bright as traffic lights. On Wednesday, they are beautiful, but every "chocolate cake" looks the same, whoever orders it. On Thursday, it says "Hapyy Birdthay Ana" on a cake. And on Friday, a letter arrives from a competitor: this cake there, on Ruth's website, *is the photo from his shop window.*
+
+None of these five days was an accident. **Each of them shows one part of how these models work.** Whoever understands the five mistakes understands diffusion models.
+
+By the end of this lesson you will be able to:
+
+- explain why a model that paints pictures only ever learns to remove noise,
+- say what "flow matching" has simplified,
+- choose the number of steps and the strength of the guidance, and say what each of them costs,
+- explain why writing and small faces go wrong, and what a model has memorised.
+
+*The first look was in [6.5](/learn/deep-learning/architectures-representations/autoencoders-vaes-gans): forwards, backwards, compared with GANs and VAEs. Here, we go deeper. The bakery is invented, the studies are as of December 2026.*
+
+## Adding and removing noise
+
+How does one teach a machine to paint a cake? One can't show it "the right cake", as there isn't one. So one uses a trick: **one teaches it something that has a right answer.**
+
+Take a photo of a cake, and scatter a little noise over it, like snow on an old television. Whoever sees both pictures knows exactly what the right answer is: the snow. So a network can learn it: *here is a snowy picture, what is the picture underneath?*
+
+One does this with a little snow, with a lot, and with so much that nothing can be seen any more. And then comes the leap: **give the network pure snow, in which there has never been a cake, and ask what lies underneath.** It believes that there is something. It finds a hint of a round shape, removes a little snow around it, looks again, and now the round shape is somewhat clearer. After 30 such looks, there is a cake that never existed.
+
+### Monday: why not all at once?
+
+If the network can say what lies under the snow, why does it need 30 looks? Why not just one?
+
+Because under pure snow, *anything* could be lying: a tall cake, a flat one, one with cherries. The network was trained to be wrong by as little as possible on average. And what is the least wrong if everything is possible? **The average of everything.** The average of 10,000 cakes is a brown, blurry disc.
+
+<VideoEmbed id="iv-5mZ_9CPY" title="Why averages look blurry" credit="3Blue1Brown and Welch Labs" start={1172} end={1239} />
+
+So one only goes a small step towards the average. Now there is no longer pure snow. It is a little darker on the left, so perhaps rather a tall cake. The new average is one of *tall* cakes, and thus a little sharper. **With each step, there are fewer possibilities, and at the end only one.** The rough shape is decided first, and the crumbs last.
+
+Try it out. This small generator is complete, and nothing in it is faked:
+
+<OutOfNoise />
+
+1. Leave everything at 1 step, and press "Play". Eight different kinds of snow, the same blurry picture. *That's Ruth's Monday.*
+2. Take 10 steps, and tick "Show what the model suspects underneath". At the beginning, it suspects the same thing eight times. Watch the suspicions part ways.
+3. Set the guidance to 0, then to 8. We'll come to that.
+
+## Training objective
+
+So what exactly does the network practise? There used to be long formulas here. Today, most new models use a version that fits on a napkin. It is called **flow matching**, with straight paths ("rectified flow").
+
+Imagine a line. At one end is the photo of the cake, at the other end pure snow. Every point in between is a mixture: 70% cake and 30% snow, for instance.
+
+1. Take a photo and random snow.
+2. Choose a random point on the line between them, and mix.
+3. Show the network the mixture and say how far along it is.
+4. **The network says in which direction the photo lies.** The right answer is simply: photo minus snow.
+5. The further off, the higher the penalty. Repeat, a few billion times.
+
+<VideoEmbed id="firXjwZ_6KI" title="One training step of flow matching" credit="AI Coffee Break with Letitia" start={621} end={705} />
+
+As a program, this is the whole training, here for "pictures" that consist of a single number. The cakes lie at −2 (flat) and +2 (tall):
+
+```python
+import random, math
+r = random.Random(0); cakes = [-2.0, 2.0]; BIN = 24
+sums = {}                                                                     # our "network" is a large table: place and time -> average direction
+for _ in range(400_000):
+    photo, snow, t = r.choice(cakes), r.gauss(0, 1), r.random()               # t = 0 is snow, t = 1 is the photo
+    mix = (1 - t) * snow + t * photo; key = (round(mix * 4), int(t * BIN)); s = sums.setdefault(key, [0, 0]); s[0] += photo - snow; s[1] += 1
+def direction(x, t): s = sums.get((round(x * 4), int(t * BIN))); return s[0] / s[1] if s else 0
+def paint(steps):
+    x = r.gauss(0, 1)
+    for k in range(steps): x += direction(x, k / steps) / steps
+    return x
+for steps in (1, 2, 4, 24): out = [paint(steps) for _ in range(4000)]; near = sum(min(abs(x - c) for c in cakes) < .4 for x in out) / 4000; print(f"{steps:2d} steps: {near:4.0%} are real cakes, {sum(x > 0 for x in out) / 4000:.0%} of them on the tall side")
+#  1 steps:   0% are real cakes, 52% of them on the tall side
+#  2 steps:  67% are real cakes, 41% of them on the tall side
+#  4 steps:  86% are real cakes, 47% of them on the tall side
+# 24 steps:  90% are real cakes, 53% of them on the tall side
+```
+
+With one step, nearly nothing is a real cake: everything lands in the middle, where there isn't any. *With enough steps, both kinds come out, and about half of each.*
+
+**What is different from before?** The older version (DDPM, 2020) takes a curved path, and asks for the snow instead of the direction. Both answers can be converted into each other: whoever knows the mixture and the snow also knows the photo. So it isn't a new kind of model. **It is a better question.** Straight paths can be walked with fewer steps, because one goes less astray with a long stride.
+
+But careful, this is a popular trick question: *the straight lines are only in the training.* Many lines cross, and at a crossing the network says the average of the directions. So the paths that it actually walks do bend. This is why one step still isn't enough.
+
+**Which points on the line does one practise the most?** Not all equally. Right at the start, the answer is always "somewhere in the middle", and right at the end, there is hardly any snow left. The difficult decisions are made in between. So the makers of Stable Diffusion 3 (2024) chose points in the middle more often, *and the same network painted better pictures*.
+
+### Friday: the photo from the shop window
+
+What would a *perfect* network do? One that makes no mistake at all?
+
+You have already seen it: the generator above calculates the best possible answer for its 36 pictures. And what comes out at the end? *Always one of the 36.* It never invents a 37th house. **A perfect model of this kind is a copying machine with a detour.** New pictures only arise because real networks don't learn perfectly: they learn "round, with a rim", and not each crumb.
+
+So when does a model copy? Research from 2025 and 2026 agrees on this:
+
+- **When a picture occurs many times** in the training data. The competitor's photo was in 200 advertisements.
+- **When there is little around it.** 40,000 birthday cakes blend into each other. For "cake in the shape of a windmill", there was one photo, *and so that is what comes out*.
+- **When one trains for too long.** First, a model learns what cakes are like. Only much later does it learn single photos by heart. Whoever stops in between gets the good part. The student had trained the model further on 60 photos, for a whole night.
+
+In 2023, researchers already got over a thousand training pictures out of well-known models, among them photos of individual people. So duplicates are removed today before training. For Ruth, the more practical thing: before a picture goes out, it is compared with the training photos. *Too similar? Then paint again.*
+
+## Sampling and guidance
+
+### Tuesday: the dial
+
+The network receives not only the snow, but also the order: "chocolate cake with raspberries". From a text model, it gets numbers for it, and looks at them at each step.
+
+Strangely enough, that isn't enough. The pictures turn out *roughly* right, and the raspberries are missing. The snow and the general idea of a cake are louder than the order.
+
+The remedy is called **classifier-free guidance**, and the idea is lovely: one asks twice.
+
+- Where would you go **without** an order? Towards some cake.
+- Where would you go **with** the order? Towards the chocolate cake with raspberries.
+- *The difference is what the order is about.* So go further in this direction than you were told: three times as far, or five times.
+
+<VideoEmbed id="iv-5mZ_9CPY" title="Two directions, and their difference" credit="3Blue1Brown and Welch Labs" start={1800} end={1931} />
+
+For this to work, the network has to know what to do without an order. That is why the text is simply left out in about every tenth exercise during training.
+
+**What does it cost?** Twice the calculating time, as one asks twice. And too much of it is harmful, as you have seen above with "push hard":
+
+- Raspberries as red as traffic lights, because the direction leads out of the range of real pictures.
+- **Less variety.** All orders are pushed to the most typical chocolate cake.
+
+A study from 2024 found that guidance harms at the beginning, hardly matters at the end, and only helps in the middle. If one limits it to that, the pictures get better *and* are finished sooner. At the beginning, the variety is decided. *Whoever pushes there pushes everybody through the same door.*
+
+### Wednesday: four steps instead of thirty
+
+A picture in eight seconds is too slow for a website. So a second network is trained to imitate the first one, but with long strides. That is called **distillation**. Four steps instead of 30, and the guidance is already built in: instead of 60 calculations, only four.
+
+There are two ways of teaching this, and their weaknesses are different:
+
+| The pupil is to | Strength | Weakness |
+|---|---|---|
+| **take the same path** as the teacher, only with larger strides | Variety is preserved | A little blurred |
+| **paint pictures that look real**, whatever the path | Sharp | Favours few kinds. *Always the same cake* |
+
+Many of the papers of 2026 try to combine the two: first the path (for the rough shape), then the sharpness (for the crumbs). For Ruth, it means: a fast model must not only be judged by *one* picture. **Order the same thing eight times, and put the eight next to each other.** In a single picture, one can't see monotony.
+
+## Latent diffusion
+
+A picture with 1,024 × 1,024 pixels has three million numbers. Asking a large network about it 60 times would take minutes. So one doesn't paint the picture itself, but its **shorthand**.
+
+An autoencoder (lesson [6.5](/learn/deep-learning/architectures-representations/autoencoders-vaes-gans)) learned beforehand to condense pictures and to unfold them again. All the noise and all the steps take place in the shorthand, and at the end it is unfolded once:
+
+```python
+w = h = 1024
+print(f"picture: {w * h * 3:9,} numbers")
+for name, c in (("older models, 4 values per 8 x 8 pixels", 4), ("newer ones, 16 values per 8 x 8 pixels", 16)): n = w // 8 * (h // 8) * c; print(f"{name}: {n:7,} numbers, {w * h * 3 / n:.0f} times smaller")
+# picture: 3,145,728 numbers
+# older models, 4 values per 8 x 8 pixels:  65,536 numbers, 48 times smaller
+# newer ones, 16 values per 8 x 8 pixels: 262,144 numbers, 12 times smaller
+```
+
+### Thursday: "Hapyy Birdthay"
+
+Now it is clear why precisely writing, small faces and fingers go wrong. There are two reasons, and they have different cures:
+
+1. **The shorthand is too short.** A small letter, 12 pixels high and 8 wide, touches at most six of these fields, and what isn't in there can't be unfolded. A simple test: *condense a real photo and unfold it again, without any painting.* If the writing is already broken after that, no better painter helps. In the study on Stable Diffusion 3, the error of unfolding fell by more than half with 16 values instead of 4.
+2. **The text model doesn't know the spelling.** To the painter, "Birthday" arrives as an idea and not as a row of letters. The cure: a stronger text model, and exercises with pictures that contain writing.
+
+Newer models write short words correctly nearly always. *And yet Ruth does it differently today:* the cake is painted empty, and the name is written on it by an ordinary program with a real font. A name must not be right "nearly always". A child notices.
+
+**What does the painter look like?** It used to be a network that makes the picture smaller and larger again (U-Net). Today, it is mostly a **transformer**: the shorthand is cut into tokens, just like the text, and the two look at each other. The order and the picture are then in the same conversation. And there is a countertrend: painting directly in pixels again, without shorthand, because then nothing gets lost. That is being researched a lot, *and isn't cheap yet*.
+
+### Three more things that Ruth needed
+
+**The same cake, with a different colour.** Whoever orders a new picture gets a completely different cake. For changes, one starts not with pure snow, but with the finished picture *plus a little snow*. A lot of snow: many changes. A little: only the frosting. Or one covers a part and only has that repainted.
+
+**Is it any good?** One picture says nothing. A well-known test (GenEval) lets a program check whether "two red apples" are in the picture. When it was new, it agreed with people. By now, it is up to 18 points off for current models, *because the pictures have changed and the examiner hasn't*. And even if everything ordered is in the picture: in a study from December 2026, 22% of the pictures that had passed every such check had a property in the wrong place as well. The raspberries were there. They were also on the plate that was to stay white. So Ruth's team compares pairs, and people choose.
+
+**"Painted by a computer."** In the EU, generated pictures have had to carry a mark that machines can read since August 2026, with a short transitional period for older systems. This is quickly done and quickly lost: in a test, large platforms labelled only 36 of 59 generated pictures and videos, and they often removed the mark when uploading. *For Ruth, it isn't a duty of the kind that one grumbles about.* Under each picture, it now says: "A sketch. Your cake is baked by hand, and will look a little different." Since then, there have been fewer complaints.
+
+## Notebook
+
+In the notebook, you train a small painter yourself. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- teach a small network flow matching, and see its points land in the right places,
+- compare 1, 2, 4 and 50 steps, and turn the guidance up too far,
+- train on 12 points and on 2,000, and find out when it copies,
+- condense small pictures, and watch the writing disappear first.
+
+<OpenInColab notebook="notebooks/multimodal/diffusion-models.ipynb" />
+
+### Common mistakes
+
+- **"It removes the noise in one go."** That gives the average.
+- **"Flow matching needs one step, as the paths are straight."** Only in training.
+- **Turning up the guidance** until the order is right, without looking at the variety.
+- **Judging a fast model by one picture.**
+- **Blaming the painter** for what the shorthand has lost.
+- **Not removing duplicates** before training.
+- **Training on a few photos for a whole night.**
+- **Believing an automatic score** that is older than the model.
+- **Having names and prices painted** that a program can write.
+
+## Interview questions
+
+<InterviewQA lesson="24-diffusion-models" />

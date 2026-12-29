@@ -169,6 +169,8 @@ import { InvoiceDesk } from '@/components/lesson/InvoiceDesk';
 import { WorldKitchen } from '@/components/lesson/WorldKitchen';
 import { GreedyNeighbour } from '@/components/lesson/GreedyNeighbour';
 import { KeepWhich } from '@/components/lesson/KeepWhich';
+import { OutOfNoise } from '@/components/lesson/OutOfNoise';
+import { WhoLooks } from '@/components/lesson/WhoLooks';
 import { WaitingRoom } from '@/components/lesson/WaitingRoom';
 import { WhoReadsAlong } from '@/components/lesson/WhoReadsAlong';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
@@ -374,6 +376,8 @@ export function getMDXComponents(components?: MDXComponents) {
     WorldKitchen,
     GreedyNeighbour,
     KeepWhich,
+    OutOfNoise,
+    WhoLooks,
     WaitingRoom,
     SwitchOrStay,
     RepairTheTest,

@@ -1,0 +1,315 @@
+{
+  "lesson": "24-diffusion-models",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "straight-lines-that-bend",
+      "tier": "must",
+      "question": "What has changed from the original diffusion model (DDPM) to flow matching with straight paths? If the paths are straight, why isn't a single step enough?",
+      "tests": "Interpolation, target velocity vs eps; conversions; same family; marginal field is average, crossing → curvature; reflow/distil; timestep weighting; ODE vs SDE; code conversion + curvature.",
+      "answer": "**What has changed is the path between picture and snow, and the question to the network. Formerly: a curved path, and \"which snow is in there?\" Today: a straight line, and \"in which direction does the picture lie?\" The straight lines only exist in training, though. The network learns the average of all the lines that pass through a point, and this average bends.**\n\n| | DDPM (2020) | Straight flow matching |\n|---|---|---|\n| Mixture | √a · picture + √(1−a) · snow | (1−t) · picture + t · snow |\n| Question | Snow | Snow minus picture |\n| Painting | With fresh snow in each step | Without chance, along the direction |\n| Steps | Up to 1,000, later 20 to 50 | About 20 to 50, distilled 1 to 8 |\n\n**It is the same family.** Whoever knows the mixture, the time and one of the two can calculate the other. So a model for snow can be converted into one for directions.\n\n**Why the paths bend:**\n\n```python\nimport math\npictures = [-1.0, 1.0]\ndef direction(x, t):                                                          # the best possible answer: the average over all lines through this point\n    w = [math.exp(-((x - (1 - t) * p) ** 2) / (2 * t * t)) for p in pictures]; best = sum(a * p for a, p in zip(w, pictures)) / sum(w); return (x - best) / t, best\nsnow = .6; x = snow; track = []\nfor k in range(100):\n    t = 1 - k / 100; d, best = direction(x, t)\n    if k % 25 == 0: track.append(f\"t={t:.2f} place {x:+.2f}, suspects a picture at {best:+.2f}\")\n    x -= d / 100\nprint(\"\\n\".join(track)); print(f\"arrives at {x:+.2f}\"); d, _ = direction(snow, 1); print(f\"in a single step it would land at {snow - d:+.2f}, where no picture is\")\n# t=1.00 place +0.60, suspects a picture at +0.00\n# t=0.75 place +0.47, suspects a picture at +0.21\n# t=0.50 place +0.47, suspects a picture at +0.73\n# t=0.25 place +0.71, suspects a picture at +1.00\n# arrives at +1.00\n# in a single step it would land at +0.00, where no picture is\n```\n\nAt the beginning, the network suspects something in the middle, and only later decides. *With a single step, one follows the first suspicion to the end.* That is the blurry average.\n\n**How does one get to a few steps nevertheless?**\n- *Straighten:* let the finished model paint pairs of snow and picture, and train on these pairs. Now fewer lines cross.\n- *Distil:* a pupil learns to do several steps of the teacher at once.\n\n**And what is really better about it?**\n1. Simpler, so there are fewer mistakes when building it.\n2. Fewer steps for the same quality, as there is less bending.\n3. One can decide more easily which times are practised more. The middle is the hardest part. In the paper on Stable Diffusion 3, this choice was what made the straight version better than the old ones. *Straight lines alone did not win everywhere.*\n\n**A trap in the interview:** some write t = 0 for the picture, others for the snow. I say at the beginning which one I use. Otherwise, one argues about a sign for ten minutes.",
+      "followUps": [
+        "How do you convert the predicted snow into the picture?",
+        "When would you add fresh snow while painting all the same?",
+        "Why is the middle of the path practised more often?"
+      ],
+      "mistakes": [
+        "Claiming that one step is enough because the paths are straight.",
+        "Presenting the two as completely different kinds of models.",
+        "Mixing up the direction of time."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2403.03206",
+        "https://wanshuiyin.github.io/ARIS-in-AI-Offer/tutorials/diffusion_foundations_tutorial_en.html",
+        "https://www.youtube.com/watch?v=firXjwZ_6KI",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/diffusion-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-dial-at-fifteen",
+      "tier": "must",
+      "question": "Your image generator follows the prompt well only when the guidance is turned up very high. Then the colours look burnt, and all pictures resemble each other. Explain what guidance calculates, why this happens, and what you do.",
+      "tests": "w extrapolation; needs dropout in training; two passes; leaves data range; diversity; interval; rescale/threshold; weak conditioning is root cause: captions, text encoder; negative prompt; distilled guidance; code variance & off-range.",
+      "answer": "**Guidance asks the network twice, with and without the prompt, takes the difference, and goes several times as far in this direction. That strengthens the prompt. But a direction is only right close by. Whoever goes 15 times as far leaves the region in which real pictures lie. And the fact that the dial has to be so high is the real symptom.**\n\nFormula in one line: *result = without + strength × (with − without)*. At 1, it is simply the answer with the prompt.\n\n```python\nimport random, math\nr = random.Random(3); data = [(r.gauss(1, .6), \"cake\") for _ in range(300)] + [(r.gauss(-1, .6), \"other\") for _ in range(300)]                 # brightness of the pictures\ndef best(x, t, only):\n    w = [(math.exp(-((x - (1 - t) * p) ** 2) / (2 * t * t)), p) for p, k in data if k == only or not only]; s = sum(a for a, _ in w); return sum(a * p for a, p in w) / s if s > 1e-280 else min(w, key=lambda q: abs(x - (1 - t) * q[1]))[1]\ndef paint(g, span=(0, 1), n=20):\n    x = r.gauss(0, 1)\n    for k in range(n):\n        t = 1 - k / n; c = best(x, t, \"cake\"); s = g if span[0] <= t <= span[1] else 1\n        x -= (x - (c if s == 1 else (u := best(x, t, \"\")) + s * (c - u))) / t / n\n    return x\nown = [p for p, k in data if k == \"cake\"]; top = max(own)\ndef line(name, xs): m = sum(xs) / len(xs); print(f\"{name:32s} average {m:4.1f}, spread {(sum((v - m) ** 2 for v in xs) / len(xs)) ** .5:.2f}\")\nline(\"real cakes\", own)\nfor g in (1, 3, 15): line(f\"strength {g}\", [paint(g) for _ in range(150)])\nline(\"strength 15, only in the middle\", [paint(15, (.2, .7)) for _ in range(150)])\n# real cakes                       average  0.9, spread 0.60\n# strength 1                       average  1.0, spread 0.49\n# strength 3                       average  1.6, spread 0.33\n# strength 15                      average  2.4, spread 0.01\n# strength 15, only in the middle  average  2.1, spread 0.09\n```\n\n**One sees both kinds of damage:** the average moves away from the real ones, and the spread shrinks. *The prompt is followed by painting only what is most typical.*\n\n**At once, without training**\n1. **Only in the middle of the way.** A study from 2024: harmful at the beginning, unnecessary at the end. It also saves calculations.\n2. **Bring the values back** into the normal range after each step. This takes the burnt look away, but not the monotony.\n3. Turn down to 3 to 6, and paint four pictures instead of one. *Choosing is often better than pushing.*\n\n**The real cause:** why doesn't the model listen at normal strength?\n- **The captions in training are bad.** \"IMG_2041\" or \"my weekend\". Have the pictures described anew by a model that takes in pictures, in detail. This is usually the greatest gain.\n- The text model is too weak for \"red cup to the left of the blue one\".\n- **Was the prompt ever left out in training?** If not, \"without\" is not a real answer but nonsense, and the difference as well. *That would be the first thing I check.* About 10% should be without.\n\n**Costs:** two calculations per step. In fast models, the strength is therefore trained in. Then the dial is gone, or only has a small effect.\n\n**The negative prompt** is the same trick: instead of \"without\", one takes \"blurry, six fingers\", and moves away from it.\n\n**How do I choose the strength?** Three curves over the dial: follows the prompt, looks real, and *variety of eight pictures for the same prompt*. Whoever only draws the first one always ends up at 15.",
+      "followUps": [
+        "What happens at strength 0, and what at −1?",
+        "How do you measure variety?",
+        "Your fast model no longer has a dial. A customer wants one. What are the options?"
+      ],
+      "mistakes": [
+        "Turning up the dial as the only remedy.",
+        "Not checking whether the prompt was left out in training.",
+        "Only measuring how well the prompt is followed."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2207.12598",
+        "https://arxiv.org/abs/2404.07724",
+        "https://www.youtube.com/watch?v=iv-5mZ_9CPY",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/diffusion-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "where-did-this-picture-come-from",
+      "tier": "must",
+      "question": "Choose an image model that you have adapted. Where did the training data come from? Follow one example from its source to what the network really saw. How do you find out whether artificial examples have helped?",
+      "tests": "Provenance chain; rights; caption origin; crop/resize; latent; noise t; target; dropout; base unknown → model card/tests; synthetic ablation on real holdout, diversity; leakage; near-dup; missing coverage; versioning; code trace+split by source.",
+      "answer": "**I take one single picture, and tell its story. Whoever can do this for one has understood their data. Whoever only says \"we had 40,000 pictures\" usually can't.**\n\n**Example: a model for tiles of a manufacturer**\n\n| Station | Picture 8,113 | What can go wrong here |\n|---|---|---|\n| Source | Photo by the firm, contract from May, *training allowed in writing* | Rights only for the catalogue |\n| Selection | One of 14 photos of this tile, two kept | 14 times the same = learned by heart |\n| Cropping | 3,000 × 2,000 → 1,024 × 1,024, *the edge is gone* | \"With a grey border\" is in the text, but no longer in the picture |\n| Caption | Written by a model, corrected by a person | \"Blue\" instead of \"petrol\" |\n| Shorthand | 128 × 128 × 16 values | Fine joints disappear |\n| Exercise | Mixed with snow at 0.62 | |\n| **Goal** | *Snow minus shorthand* | Not the photo itself! |\n\nIn one of ten exercises, the caption is empty. I say this unasked, because it shows that I know what the network sees.\n\n**What was in the base model?** *I often don't know, and I say so.* What I can do: read the documentation, test it with typical requests (does it paint well-known brands? living artists?), and, for risky purposes, choose one with a documented origin. What I can't do is vouch for it.\n\n**Have the artificial examples helped?** Only one comparison counts: the same training with and without them, *measured on real pictures from sources that occur in neither*.\n\n```python\nimport random\nr = random.Random(9); photos = [(f\"tile{i // 14}\", i) for i in range(1400)]                                      # 100 tiles, 14 photos each\nr.shuffle(photos); cut = 1120; train, test = photos[:cut], photos[cut:]; known = {t for t, _ in train}\nprint(f\"split by photo: {sum(t in known for t, _ in test) / len(test):.0%} of the test photos show a tile from the training\")\ntiles = [f\"tile{i}\" for i in range(100)]; r.shuffle(tiles); T = set(tiles[:80]); test = [p for p in photos if p[0] not in T]; print(f\"split by tile:  {sum(t in T for t, _ in test) / len(test):.0%}, with {len(test)} test photos\")\nruns = {\"real only\": [71, 69, 72], \"plus 10% artificial\": [75, 74, 77], \"plus 80% artificial\": [70, 73, 66]}                          # people preferred it to the base model, three trainings each\nfor n, v in runs.items(): print(f\"{n:20s} {sum(v) / 3:.0f}% (from {min(v)} to {max(v)})\")\n# split by photo: 100% of the test photos show a tile from the training\n# split by tile:  0%, with 280 test photos\n# real only            71% (from 69 to 72)\n# plus 10% artificial  75% (from 74 to 77)\n# plus 80% artificial  70% (from 66 to 73)\n```\n\n*(The preferences are invented.)* A pattern like this is common: a little fills gaps, and a lot makes everything alike. That is why I don't only ask \"better?\", but also \"still as varied?\".\n\n**What are artificial examples good for?** For what is missing: tiles in an old bathroom at dusk. Not for more of what is already there. *And each one carries a mark,* so that it can be taken out again.\n\n**How would I notice gaps?** A table: room, light, colour, region. Empty fields are gaps. And I look at 200 pictures myself. In one of my tables, \"kitchen\" was full. All of them were white kitchens.\n\n**If somebody withdraws their consent:** thanks to the number, I know in which version of the data and in which model the picture is. *Without this chain, one can only shrug.*",
+      "followUps": [
+        "The captions come from a model that calls every blue \"blue\". What do you do?",
+        "How do you test whether a certain picture was in the base model?",
+        "Your boss wants to use pictures from the internet \"just for testing\". What do you say?"
+      ],
+      "mistakes": [
+        "Only giving the number of pictures.",
+        "Splitting by photo instead of by object.",
+        "Pretending to know what was in the base model."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2305.20086",
+        "https://arxiv.org/abs/2606.14390",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/diffusion-models"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/where-did-the-training-data-for-your-generative-model-come-from"
+        }
+      ]
+    },
+    {
+      "id": "one-card-each",
+      "tier": "must",
+      "question": "Design a service that makes videos from text. Each job occupies one graphics card for minutes. Many users are waiting. How do you distribute the cards fairly, and what happens if somebody cancels, before or while it is running?",
+      "tests": "Jobs state machine; per-user queue; fair by GPU-seconds; concurrency cap; tiers weights; no preemption vs checkpoint; cancel flag at step boundary; race finished vs cancelled; idempotency; ETA; lease; accounting; code sim fair vs fifo and cancel race.",
+      "answer": "**Three rules. Each user has their own queue. A free card goes to the user who has had the fewest card seconds so far. And cancelling is a wish that is written down and that the card looks at between two steps. The most important thing is not the drawing, but that each job is in exactly one state.**\n\n**States:** waiting → running → finished, failed or cancelled. Only one place may change them, and only along these arrows. \"Finished\" and \"cancelled\" are final.\n\n**Fair by what?** Not by the number of jobs: one user makes 5-second videos, another one 60-second ones. So by estimated card seconds (length × resolution × steps), and corrected at the end by the real ones.\n\n```python\nimport random\ndef day(fair, cards=8, seed=1):\n    r = random.Random(seed); jobs = [(0, \"studio\", 240)] * 200 + sorted((r.uniform(0, 3600), f\"user{i}\", r.choice((60, 120))) for i in range(60)); q = list(jobs)\n    free = [0.0] * cards; used = {}; wait = {}\n    while q:\n        c = min(range(cards), key=lambda i: free[i]); here = [j for j in q if j[0] <= free[c]]\n        if not here: free[c] = min(j[0] for j in q); continue\n        j = min(here, key=lambda j: (used.get(j[1], 0), j[0])) if fair else here[0]\n        q.remove(j); wait.setdefault(j[1] == \"studio\", []).append(free[c] - j[0]); used[j[1]] = used.get(j[1], 0) + j[2]; free[c] += j[2]\n    s = sorted(wait[False]); return s[len(s) // 2] / 60, s[-1] / 60, max(free) / 60\nfor f in (False, True): m, w, e = day(f); print(f\"{'fair by card seconds' if f else 'first come, first served':25s} single users wait {m:5.1f} min (longest {w:5.1f}), everything done after {e:.0f} min\")\n# first come, first served  single users wait  73.5 min (longest  98.7), everything done after 112 min\n# fair by card seconds      single users wait   0.9 min (longest   2.8), everything done after 113 min\n```\n\n*The studio with its 200 jobs is hardly slower for it,* as the cards are never idle in either case. Only the order is different.\n\nIn addition: at most so many jobs at a time per user (otherwise somebody occupies all the cards while nobody else is there, *and the next ones wait four minutes*), and paying customers get more weight, not an own queue that always goes first.\n\n**Cancelling while waiting:** change the state, done. The queue skips it.\n\n**Cancelling while running**\n1. The state becomes \"is being cancelled\". The user immediately sees that it has worked.\n2. The card looks at the state after each step, about every two seconds. If it is there, it stops and frees the memory.\n3. If the card doesn't react within 30 seconds, the program on it is restarted.\n\n**The race:** the video is finished in the same moment in which somebody clicks. *Whoever is first in the database wins.* The change is only allowed if the old state is still right. So there is never a job that is finished and cancelled.\n\n**Who pays?** Used seconds, not more. If we were to blame, nothing.\n\n**If a card dies:** each running job has a sign of life every ten seconds. If it is missing, the job goes back to the front of the queue, at most three times. The number of the job makes sure that no second video is created.\n\n**What does the user see?** Place and estimated time. I calculate it from the seconds that are ahead of them *according to the fair rule*, and I'd rather say \"8 to 12 minutes\" than \"9\".\n\n**Pausing a job for a more important one?** Possible, as one could store the state between two steps. But I'd leave it out at first: most jobs are done in minutes. *The simplest thing that is fair is better than the cleverest one.*",
+      "followUps": [
+        "A user creates 50 accounts. What does your fairness do?",
+        "Jobs differ by a factor of 100 in length. Does your rule still hold?",
+        "How do you work out the waiting time if new users keep arriving?"
+      ],
+      "mistakes": [
+        "One queue for everybody.",
+        "Fair by number instead of by seconds.",
+        "Setting \"cancelled\" without checking the old state."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/diffusion-models"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-sora-style-video-generation-service-with-fair-queueing-and-cancellation"
+        }
+      ]
+    },
+    {
+      "id": "died-at-ninety-percent",
+      "tier": "often",
+      "question": "A video takes three minutes on a graphics card. The computers are unreliable: some break down in the middle, some deliver black pictures. Design the way of a job from the request to the finished file, so that nothing gets lost, nothing is delivered twice, and nobody pays for rubbish.",
+      "tests": "Async; idempotency key; DB source of truth; lease+heartbeat+attempt number fencing; checkpoint latent; retries classify; poison; output validation; atomic publish; safety pre/post; bad host detection; cost of checkpoint; code fencing/expected time.",
+      "answer": "**The truth is in the database, and not on the computer with the card. A computer only borrows a job for a short time. If it stops reporting, somebody else gets it. And a file only counts as finished once it has been checked and a single line in the database points to it.**\n\n**The way**\n1. Request with a number of the user's own. *The same number twice is the same job.* The answer comes at once: job number, not video.\n2. Check of the prompt (not allowed?) before a card is used.\n3. A computer borrows the job for 30 seconds and extends that continuously. With each borrowing, the **attempt number** goes up by one.\n4. Every minute, it stores the intermediate state.\n5. The finished file goes to a place that contains the attempt number. Then it is checked. Then the database: \"finished, file of attempt 2\", *only if attempt 2 is still the current one*.\n\n**What is the attempt number good for?** Computer A hangs for a minute. B takes over. Then A wakes up and delivers as well. Its number is out of date, and so nothing happens.\n\n**Is storing in between worth it?**\n\n```python\nimport random\ndef average(every, cost=1.0, work=180, life=1500, n=20000, seed=2):           # seconds; a computer breaks down every 25 minutes on average\n    r = random.Random(seed); total = 0\n    for _ in range(n):\n        done = 0\n        while done < work:\n            piece = min(every, work - done); t = r.expovariate(1 / life); need = piece + (cost if piece + done < work else 0)\n            if t < need: total += t + 20                                      # 20 s until somebody else has taken over; back to the last stored state\n            else: total += need; done += piece\n    return total / n\nfor e in (180, 60, 20, 5): print(f\"store every {e:3d} s: {average(e):5.0f} seconds per video\")\n# store every 180 s:   193 seconds per video\n# store every  60 s:   188 seconds per video\n# store every  20 s:   192 seconds per video\n# store every   5 s:   218 seconds per video\n```\n\n*The gain is small on average, and whoever stores too often even loses time.* I would only build it in for long videos, or if computers are really as unreliable as that. For those at 170 seconds, however, it is the difference between \"just a moment\" and \"all over again\".\n\n**Not every mistake is the same**\n\n| What | What to do |\n|---|---|\n| Computer gone, network | Again, on a different one |\n| Not enough memory | On a larger card, *not again on the same one* |\n| Prompt makes the program crash | After three attempts: put aside, tell the user |\n| Black or frozen video | Again with a different starting number |\n| Content not allowed | Finished, no second attempt |\n\n**Black pictures** aren't reported by any program: everything went \"well\". So each file is looked at: average brightness, movement between frames, length. This takes milliseconds. *And I count per computer:* if five black videos come from the same one, it is the card. It is taken out before it ruins fifty more.\n\n**Delivering:** the user asks for the state, or we call an address of theirs. Such calls can come twice. So the job number is in there, and they are repeated until the other side confirms.\n\n**Paying** happens at the change to \"finished\", in the same step in the database. So it can happen neither twice nor for black pictures.\n\n**What do I watch?** Time from order to delivery, for the slowest 5%. Attempts per job. Card seconds that were thrown away. And jobs that have been in the same state for too long. *These are the ones that nobody complains about, because everybody thinks that they are still running.*",
+      "followUps": [
+        "The database is down for five minutes. What happens to running jobs?",
+        "The intermediate state is 3 GB. Where do you put it?",
+        "How do you test all of this without waiting for real breakdowns?"
+      ],
+      "mistakes": [
+        "Holding the truth on the computer with the card.",
+        "Repeating every mistake.",
+        "Trusting a program that says \"done\"."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/diffusion-models"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-text-to-video-generation-system"
+        }
+      ]
+    },
+    {
+      "id": "where-is-my-picture",
+      "tier": "often",
+      "question": "Making a picture takes longer than a connection may stay open. The user closes the tab, opens the phone, and wants to see all their pictures of the day there, and be told when one is finished. What do you build?",
+      "tests": "Job API 202; list endpoint, index user+time, cursor; push SSE + poll fallback; outbox for notification exactly-once-ish; dedupe; push+email prefs; partial previews; cache; retention; code outbox; rate limit; sizes.",
+      "answer": "**The connection isn't allowed to have anything to do with the picture. The request only creates an order and is answered in milliseconds. Everything else is a list in the database that every device can look at, and a message when something in it changes.**\n\n**Four addresses are enough**\n\n| Call | Answer |\n|---|---|\n| `POST /pictures` with own number | At once: order number, \"waiting\" |\n| `GET /pictures?day=today` | List: state, small preview, time |\n| `GET /pictures/17` | One of them, with a link to the file |\n| `GET /events` | An open line that reports changes |\n\n**The list** is called up most often. So the table is sorted by user and time, and one page is one single look into it. The small previews come from the storage near the user. The link to the large file is only valid for an hour.\n\n**How does the open page find out?** Through the open line. If it breaks off (tunnel, tab closed), the page calls up the list once on returning. *So the line may lose something without anything being missing.* That is the trick that makes it simple: the list is the truth, and the message is only a \"have a look\".\n\n**Being told when it is finished, exactly once.** Here lies the usual mistake: first \"finished\" is written, then the message is sent, and in between, the program crashes. So both are written in the same step, and a second program sends what is still open.\n\n```python\nimport random\ndef run(careful, n=10000, seed=5):\n    r = random.Random(seed); got = [0] * n; open_ = []\n    for i in range(n):\n        if careful: open_.append(i)                                           # \"finished\" and \"message still to be sent\" are written together\n        elif r.random() > .01: got[i] += 1                                    # crashes between writing and sending in 1%\n    seen = set()\n    while open_:                                                              # the sender: crashes after sending, before ticking off, in 1%; then it sends again\n        i = open_.pop()\n        if i not in seen: got[i] += 1                                         # the phone recognises the number of the message and shows it once\n        seen.add(i)\n        if r.random() < .01: open_.append(i)\n    return sum(g == 0 for g in got), sum(g > 1 for g in got)\nfor c in (False, True): print(f\"{'written together, sent afterwards' if c else 'written, then sent':34s} never arrived: {run(c)[0]:3d}, shown twice: {run(c)[1]}\")\n# written, then sent                 never arrived:  83, shown twice: 0\n# written together, sent afterwards  never arrived:   0, shown twice: 0\n```\n\n**Which message, and when?** If the page is open, none, *the picture simply appears*. Otherwise on the phone. If ten pictures become finished within a minute: one message, \"10 pictures are ready\". At night, none.\n\n**And while waiting?** Place in the queue and honest time. With image models, there is something nice: *one can show the blurred intermediate state.* After five of 30 steps, one sees whether the composition is right, and can stop. That saves computing time as well.\n\n**What goes wrong?** Failed orders stay visible in the list, with a reason and a button \"again\". One that disappears creates a call to the support.\n\n**Limits:** at most ten waiting orders per person. The eleventh gets a clear answer, and not an endless queue.\n\n**Calculated roughly:** a million pictures a day are 12 per second, and four times as many in the evening. The list is called up perhaps 20 times as often, so a thousand times a second. *Any ordinary database can do that.* The difficult part is the graphics cards, not the website. So I'd keep the website boring.",
+      "followUps": [
+        "The user has 40,000 pictures. How does the list stay quick?",
+        "What do you change for videos that take 20 minutes?",
+        "How long do you keep the files, and who decides?"
+      ],
+      "mistakes": [
+        "Keeping the connection open and hoping.",
+        "Writing and sending as two independent steps.",
+        "Letting failed orders disappear."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/diffusion-models"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-video-generation-orchestration"
+        },
+        {
+          "company": "Bobyard",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-comments-and-async-image-generation"
+        }
+      ]
+    },
+    {
+      "id": "the-mug-has-changed",
+      "tier": "often",
+      "question": "A shop wants to have advertising pictures made automatically: the real product, in beautiful surroundings, with text next to it, from product photos and customer reviews. The first pictures are lovely, but the handle of the mug looks different. What do you do, and what else can go wrong?",
+      "tests": "Never generate product: mask+composite, paint background, harmonise lighting, shadows; masked inpaint; compare product crop; OCR check; text by program; claims grounded in reviews; bias in people/scenes; multimodal vs text-only value; approvals; A/B; code tolerance check.",
+      "answer": "**The product must not be painted. It is cut out and placed in the picture as it is, and only the surroundings are painted. Whoever sells a mug with a handle that doesn't exist gets it sent back, and in the worst case, a lawyer writes to them.**\n\n**Why does the handle change?** The model paints everything anew, the mug as well. It knows what mugs usually look like. *A logo with an unusual letter becomes a usual one.* In a study from 2026, special training brought the errors in the writing on products down to a fifth. That is a lot, and it is not zero.\n\n**The way**\n1. Cut out the product from the real photo, with a separate model.\n2. Paint the surroundings around it, with the product's area locked.\n3. **Shadow and light** afterwards in a separate, small step. Otherwise the mug looks as if it had been glued on. Here, the brightness may change, but not the shape.\n4. Text and price come from a program with the real font.\n5. **Check:** is the product in the finished picture still the same?\n\n```python\ndef check(orig, made):\n    n = len(orig); m = lambda v: sum(v) / len(v); k = m(made) / m(orig)                                      # overall brighter or darker is allowed\n    worst = max(sum(abs(b / k - a) for a, b in zip(orig[i:i + 5], made[i:i + 5])) / 5 for i in range(0, n, 5)); return worst\nmug = [.8] * 40 + [.2, .8, .2, .8, .2] + [.8] * 30 + [.4] * 10 + [.8] * 15                                     # brightness along a line: mug, letters, mug, handle, mug\ndarker = [v * .7 for v in mug]; logo = mug[:40] + [.2, .2, .8, .8, .2] + mug[45:]; handle = mug[:75] + [.8] * 5 + mug[80:]\nfor name, x in ((\"only darker\", darker), (\"a different letter\", logo), (\"handle thinner\", handle)): w = check(mug, x); avg = sum(abs(a - b) for a, b in zip(mug, x)) / len(mug); print(f\"{name:19s} average difference {avg:.2f}, worst place {w:.2f} -> {'stop' if w > .1 else 'ok'}\")\n# only darker         average difference 0.22, worst place 0.00 -> ok\n# a different letter  average difference 0.01, worst place 0.24 -> stop\n# handle thinner      average difference 0.02, worst place 0.38 -> stop\n```\n\n*The average would have complained about the harmless one, and let the wrong letter through.* So I look for the worst place, after adjusting the brightness.\n\n**What do photos contribute, in addition to the reviews?** From the reviews, one learns what people love (\"stays warm for a long time\"). From the photo, colour, material, style. A model that has both writes about the mug and not about mugs. But it is more expensive, and there is one more source of mistakes. *I'd test text only against both, and look at whether it sells more.*\n\n**What else can go wrong**\n\n| Danger | Countermeasure |\n|---|---|\n| \"Unbreakable\", because a customer wrote it | Claims only from a released list |\n| Reviews contain names | Remove them beforehand |\n| Who is in the kitchen? Always the same kind of people | Count 500 pictures: age, skin, gender, kind of home |\n| Only few reviews: invented enthusiasm | Below ten reviews, no quotations |\n| A brand of a competitor in the background | Search for writing and logos |\n\n**The third row** is not decoration. If the prompt says \"family\", the model paints the family that was most frequent in its data. I put variety into the task deliberately and count afterwards. *And I'd have the ones whom it is about look at it.*\n\n**Who releases it?** At first, a person looks at every picture. After 1,000 without a complaint, only those that the check considers doubtful, and 5% by lot. **Success** is sales and returns, not clicks. A picture that is too beautiful gets clicks, *and then the mug is sent back*.",
+      "followUps": [
+        "The product is made of glass, and one can see the background through it. What now?",
+        "The same mug is to appear in 40 countries. What changes?",
+        "How do you find out whether the pictures really sell more?"
+      ],
+      "mistakes": [
+        "Having the product painted as well.",
+        "Only comparing the average difference.",
+        "Measuring clicks and not returns."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/multi-modal-ai-tool",
+        "https://arxiv.org/abs/2606.19103",
+        "https://arxiv.org/abs/2609.26375",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/diffusion-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "which-painter-is-better",
+      "tier": "often",
+      "question": "Two image models are to be compared. The automatic score says that A is better by four points. People like B better. Whom do you believe, and how do you build an evaluation that you can rely on?",
+      "tests": "Metrics types; drift of judge; judge systematic bias; per-image agreement; pairwise, blind, side randomised; ties; skills split; same prompts, multiple seeds; diversity; negative probes; cherry-pick; CI by prompt; Elo; code: judge noise shrinks gap/reverse.",
+      "answer": "**At first, neither. I look at 50 pairs myself, in which the score and the people disagree. Usually, the score measures something else than what people see, or the examiner is worse than the painters by now.**\n\n**An automatic score is a second model that looks at pictures.** So the number says something about three things at once: the painter, the examiner, and the list of tasks.\n\n```python\nimport random\nr = random.Random(11); truth = {\"A\": .80, \"B\": .86}                                                                  # B really fulfils the order more often\ndef examiner(ok, painter): return r.random() < (.95 if ok else {\"A\": .60, \"B\": .25}[painter])                          # A's mistakes look prettier: the examiner overlooks more of them\nn = 4000; score = {p: 0 for p in truth}; same = 0\nfor p, q in truth.items():\n    for _ in range(n): ok = r.random() < q; e = examiner(ok, p); score[p] += e / n; same += (e == ok) / n / 2\nprint(f\"really:   A {truth['A']:.0%}, B {truth['B']:.0%}\"); print(f\"examiner: A {score['A']:.0%}, B {score['B']:.0%}, although it agrees with people on {same:.0%} of the pictures\")\n# really:   A 80%, B 86%\n# examiner: A 87%, B 85%, although it agrees with people on 89% of the pictures\n```\n\n*Right in nine of ten pictures, and the order is wrong all the same.* The mistakes of the examiner aren't distributed evenly. That was also found in practice in 2026: when counting objects, every setting of the examiners shrank the distance between two painters, and with a third one, the order was reversed.\n\n**In addition, examiners age.** A well-known test from 2023 agreed with people when it was new. With the models of 2025, it was up to 18 points off.\n\n**What I build**\n1. **Tasks from use,** 300 of them, sorted: number, position, writing, people, style. Not a ready-made list that everybody has trained on.\n2. **Four pictures each** per model, with fixed starting numbers. *Nobody chooses the most beautiful one.*\n3. **Pairs, blind,** left and right at random. \"Which one would you use?\" with \"both\" and \"neither\". People can compare much better than give marks out of ten. In one study, the same was true of models as examiners.\n4. **Separately by kind.** \"B is better overall\" helps nobody. \"B is better at people, A at writing\" does.\n5. **Four pictures next to each other:** how different are they?\n\n**Also ask about what must not be there.** \"Is there a red cup?\" \"Yes\" is not enough. \"Is the blue plate red as well?\" In a study from December 2026, 22% of the pictures that had passed all the ordinary questions had such a mistake.\n\n**How certain is it?** 300 tasks with four pictures are not 1,200 independent ones. I calculate the uncertainty *per task*. With 300, a preference of 53% to 47% is still chance, and 58% is not.\n\n**Then the examiner may help:** I check it against the people's judgements, per kind of task, and use it where it is good (writing, number). For taste, people. Every quarter, or with each new model, it is checked again.\n\n**And the answer to the boss?** \"B is preferred in 58% of cases, especially with people. With writing, A is better. If we mainly make posters, I'd take A.\" *A number without a purpose isn't an answer.*",
+      "followUps": [
+        "The people don't agree with each other. What does this mean?",
+        "How many people do you need, and who should they be?",
+        "The new version has been trained on your examiner. What happens to the score?"
+      ],
+      "mistakes": [
+        "Believing a score because it is well known.",
+        "Showing one picture per model.",
+        "Calculating the uncertainty per picture."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.15433",
+        "https://arxiv.org/abs/2512.16853",
+        "https://arxiv.org/abs/2612.43493",
+        "https://arxiv.org/abs/2602.06013",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/diffusion-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "tiny-faces",
+      "tier": "often",
+      "question": "Your image generator paints lovely landscapes, but small faces and writing look melted. The team wants to train a larger model. What do you check beforehand?",
+      "tests": "Autoencoder round trip; upper bound; channels; pixels per face; text encoder; resolution; training data small; loss weight; crop&refine 2nd pass; upscaler; render text; decision tree; code roundtrip w/ averaging PCA?",
+      "answer": "**I take a real photo with small faces, condense it into the shorthand, and unfold it again. Without any painting. If the faces are already melted after that, the larger model is money thrown away: it can never be better than what is unfolded at the end.**\n\nThis takes ten minutes, and divides the problem in two.\n\n```python\nimport random\nr = random.Random(7); W = 64\nface = lambda x, s: any((abs(x - 20 - k * s) < s / 6) for k in (0, 1)) * 1.0                                          # two dark eyes at a distance s from each other\ndef roundtrip(line, field=8, values=2):                                        # shorthand: per field of 8 pixels, only the average (and the slope) are kept\n    out = []\n    for i in range(0, W, field):\n        f = line[i:i + field]; m = sum(f) / field; c = (field - 1) / 2; k = sum((j - c) * (v - m) for j, v in enumerate(f)) / sum((j - c) ** 2 for j in range(field)) if values > 1 else 0\n        out += [m + k * (j - c) for j in range(field)]\n    return out\nfor s in (24, 12, 6):\n    a = [face(x, s) for x in range(W)]; row = []\n    for v in (1, 2): b = roundtrip(a, values=v); keep = 1 - sum((p - q) ** 2 for p, q in zip(a, b)) / sum((p - sum(a) / W) ** 2 for p in a); row.append(f\"{keep:.0%}\")\n    b = roundtrip(a, field=4); keep = 1 - sum((p - q) ** 2 for p, q in zip(a, b)) / sum((p - sum(a) / W) ** 2 for p in a)\n    print(f\"distance between the eyes {s:2d} pixels: 1 value per field keeps {row[0]:>4s}, 2 values {row[1]:>4s}, fields half the size {keep:4.0%}\")\n# distance between the eyes 24 pixels: 1 value per field keeps  84%, 2 values  89%, fields half the size  95%\n# distance between the eyes 12 pixels: 1 value per field keeps  22%, 2 values  44%, fields half the size  82%\n# distance between the eyes  6 pixels: 1 value per field keeps  10%, 2 values  13%, fields half the size  48%\n```\n\n**If the shorthand is to blame**\n- An autoencoder with more values per field. In the paper on Stable Diffusion 3, 16 instead of 4 values made the unfolded pictures clearly better. *But the painter then has to be larger as well,* since there is more to learn.\n- That means training anew. Quicker: **make the face larger.** Find the faces in the finished picture, enlarge each one, have it painted again with a little snow, and put it back. That is a well-known trick, and it works because the face now covers 100 fields instead of 4.\n\n**If the round trip is fine, and only painted faces melt**\n\n| Suspicion | Test |\n|---|---|\n| Too few small faces in the training | Count them: how large are faces in the training data? |\n| Pictures were shrunk before training | Look at 20 of them *exactly as the network sees them* |\n| Small things count little in the penalty | Compare the error at faces with that of the sky |\n| Too few steps, or distilled too hard | The same picture with 50 steps |\n\n**With writing,** something else is added: does the text model know the letters at all? \"Bakery Huber\" can arrive as one or two word pieces. A test: \"B-A-K-E-R-Y\", spelled out. If this gets better, it's the text side.\n\n*And with writing that has to be right, I don't paint at all:* leave the place empty, and put a real font on top.\n\n**What do I say to the team?** \"Ten minutes of testing before three weeks of training. If the round trip is bad, the largest model in the world doesn't help. If it is good, we'll first look at the data.\" Larger is the right answer if *everything* is somewhat bad. If only something small is bad, the cause is usually small as well.",
+      "followUps": [
+        "How large does a face have to be so that your shorthand can cope?",
+        "A new autoencoder: which parts of the system do you have to train again?",
+        "When is painting directly in pixels worth it?"
+      ],
+      "mistakes": [
+        "Starting with a larger model.",
+        "Never testing the autoencoder on its own.",
+        "Having writing painted that must be right."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2403.03206",
+        "https://arxiv.org/abs/2607.17585",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/diffusion-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "is-it-a-copy",
+      "tier": "senior",
+      "question": "A photographer claims that your image model reproduces her photo. How do you examine this? Why do such models learn some pictures by heart and others not, and what do you change so that it doesn't happen again?",
+      "tests": "Optimal denoiser = memoriser; duplicates, local density, training time, small ft; test: prompt with caption, many seeds, embed + patch matching, compare baseline distance to nearest vs holdout; dedupe, early stop, caption variation, output filter; legal handoff; not promise; code.",
+      "answer": "**I take her claim seriously, and test it with her picture: its caption and similar ones, a few hundred attempts, and compare the results with her photo, in parts as well. \"Similar\" isn't enough for the comparison. I need a yardstick: how close do results come to photos that were certainly never in the training?**\n\n**Why does it happen at all?** The mathematically best answer to the training exercise is a copying machine. That new pictures arise is thanks to the model *not* having learned everything exactly.\n\n```python\nimport random, math\ndef generator(data, blur):                                                    # the best denoiser for these pictures; blur = how roughly the model has learned\n    r = random.Random(4); out = []\n    for _ in range(400):\n        x = [r.gauss(0, 1), r.gauss(0, 1)]\n        for k in range(30):\n            t = 1 - k / 30; v = t * t + (1 - t) ** 2 * blur ** 2; d = [sum((a - (1 - t) * b) ** 2 for a, b in zip(x, p)) for p in data]; m = min(d); w = [math.exp(-(q - m) / 2 / v) for q in d]; s = sum(w)\n            pull = (1 - t) * blur ** 2 / v; best = [sum(wi * (p[j] + pull * (x[j] - (1 - t) * p[j])) for wi, p in zip(w, data)) / s for j in (0, 1)]\n            x = [a - (a - b) / t / 30 for a, b in zip(x, best)]\n        out.append(x)\n    return out\nr = random.Random(0); crowd = [[r.gauss(-.8, .3), r.gauss(0, .3)] for _ in range(60)]; lonely = [1.6, 1.2]           # 60 similar pictures close together, and one that is alone\nnear = lambda x, P: min(math.dist(x, p) for p in P)\nfor name, data, blur in ((\"learned exactly\", crowd + [lonely], .01), (\"learned roughly\", crowd + [lonely], .1), (\"roughly, the lonely one 20 times\", crowd + [lonely] * 20, .1)):\n    G = generator(data, blur); print(f\"{name:33s} copies: {sum(near(x, data) < .03 for x in G) / 4:3.0f}% | near the lonely one: {sum(math.dist(x, lonely) < .4 for x in G) / 4:2.0f}%\")\n# learned exactly                   copies:  80% | near the lonely one:  2%\n# learned roughly                   copies:  16% | near the lonely one:  2%\n# roughly, the lonely one 20 times  copies:  14% | near the lonely one: 25%\n```\n\n**So three things matter:** how exactly was it learned (training for too long, on too few pictures), how often does the picture occur, and *how lonely is it*? A study from 2026 confirmed the last one: in dense areas, models mix, and in thin ones, they copy. A photographer with an unusual subject is thus at particular risk.\n\n**The examination**\n1. Is the photo in our data? How many times, also cropped and mirrored? *We need a searchable list for this. If there is none, that's the first finding.*\n2. Prompts: her caption word for word, slightly changed, and only the subject. 200 pictures each.\n3. Compare as a whole *and in pieces*. Often, only the main figure is copied, and the background is new.\n4. **The yardstick:** the same with 500 photos that were certainly not in there. If hers is closer than 499 of them, it's not a coincidence.\n5. A person looks at the closest ten pairs.\n\n**What does the result mean?** Whether it is *legally* a copy isn't for me to decide. I provide the pairs, the numbers and the origin, and the legal department takes over. I wouldn't write to her \"impossible\" or \"surely not\". *In 2023, researchers got over 1,000 training pictures out of well-known models.*\n\n**At once:** block her photo (output too similar → paint again), and if she wants, take it out of the data for the next version. I can't take it out of the finished model with certainty, *and I say that as well*.\n\n**So that it doesn't happen again**\n- Remove duplicates, nearly identical ones too. This helps the most and costs the least.\n- When adapting to a few pictures: train for a short time, with varied captions. The same caption for the same photo is an invitation to learn by heart. Test after every hour whether copies come out.\n- Check before each release: 1,000 captions of rare pictures, count the copies.\n- A comparison of every output with the training data. With good vectors, that takes milliseconds.",
+      "followUps": [
+        "The photo is not in your data, but in those of the base model. What now?",
+        "The model copies her style but no picture. How does your answer change?",
+        "How do you find copies without knowing the captions?"
+      ],
+      "mistakes": [
+        "Rejecting the claim because \"models don't store pictures\".",
+        "Comparing without a yardstick.",
+        "Promising that the picture has been removed from the model."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2301.13188",
+        "https://arxiv.org/abs/2606.14390",
+        "https://arxiv.org/abs/2609.35377",
+        "https://arxiv.org/abs/2607.08041",
+        "https://arxiv.org/abs/2305.20086",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/diffusion-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "everybody-gets-the-same-cake",
+      "tier": "senior",
+      "question": "You have distilled your image model from 50 steps to four. It is ten times as fast, and the quality score is even higher. After four weeks, fewer people come back. What do you suspect, and how do you go about it?",
+      "tests": "Mode collapse of DMD; score blind to diversity; evaluate per-prompt multi-seed; regen behaviour; novelty; confounds first; trajectory vs distribution; fixes: hybrid, start noise, first step teacher, teacher guidance lower, offer both; rollout; cost; code diversity metric.",
+      "answer": "**I suspect monotony. Fast models are often trained to paint pictures that look real, and the safest way is always the same beautiful picture. A quality score looks at each picture on its own. It can't see that all of them are the same. People can, on the third day.**\n\n**First, though, I rule out what is simpler:** did something else change four weeks ago? Do people who still have the old model come back more often? Is it holiday time? *If I didn't keep a group on the old model, that is the first mistake of this story,* and I set one up now.\n\n**Then I look at behaviour, not at scores**\n\n| Sign | Monotony would mean |\n|---|---|\n| \"Again\" pressed per order | More often, and *in vain* |\n| Kept pictures per visit | Fewer |\n| Length of the prompts | Longer: people try to force variety |\n| First visit vs fifth visit | The first one is the same, the fifth is worse |\n\n**And I measure variety directly.** 200 prompts, eight pictures each, old and new:\n\n```python\nimport random, math\nr = random.Random(3)\ndef pictures(kinds, spread, n=8): return [[c + r.gauss(0, spread) for c in kinds[r.randrange(len(kinds))]] for _ in range(n)]\ndef variety(P): d = [math.dist(a, b) for i, a in enumerate(P) for b in P[:i]]; return sum(d) / len(d)\ndef beauty(P, ideal): return sum(math.exp(-math.dist(p, ideal) / 6) for p in P) / len(P)\nold = new = 0; so = sn = 0; best = 0\nfor _ in range(200):\n    kinds = [[r.gauss(0, 1) for _ in range(6)] for _ in range(6)]; ideal = kinds[0]                                      # six ways of understanding the prompt; the examiner likes the first one best\n    a, b = pictures(kinds, .3), pictures(kinds[:1] * 9 + kinds[1:2], .2); old += variety(a) / 200; new += variety(b) / 200; so += beauty(a, ideal) / 200; sn += beauty(b, ideal) / 200\nprint(f\"score per picture: old {so:.2f}, new {sn:.2f}   | difference between eight pictures: old {old:.1f}, new {new:.1f}\")\n# score per picture: old 0.63, new 0.90   | difference between eight pictures: old 3.0, new 1.1\n```\n\n*The score goes up because the variety goes down.* Both numbers describe the same thing.\n\n**Where does it come from?** There are two ways of teaching few steps. If the pupil follows the teacher's path, variety is preserved and details suffer. If it only has to look \"real\", it is sharp and becomes narrow. In addition, the teacher is usually set to strong guidance, and that is narrow already. The papers of 2026 confirm this and suggest combining: first the path, then the sharpness.\n\n**What do I do?**\n1. **This week:** the first step with the old model, the rest with the new one. The first step decides the rough shape, *and so the variety*. Costs one or two calculations more, not a hundred.\n2. **Also this week:** \"Again\" doesn't only change the starting noise, but the prompt as well: a different angle, a different light.\n3. **In the next training:** the teacher with weaker guidance, combined goals, and variety as a condition for the release.\n4. If people need it for work: let them choose, \"fast\" or \"varied\".\n\n**Rollout this time with a comparison:** 5% old, 5% with the mixed way, four weeks long. The goal is coming back in week four, *as the damage only becomes visible late*.\n\n**And the costs?** Ten times faster means a tenth of the cards. If 3% fewer people come back, that is quickly more expensive. I'd put both numbers next to each other for the boss. *The fast model was not a mistake. The mistake was believing one number.*",
+      "followUps": [
+        "How do you measure variety if a prompt only allows one picture?",
+        "Your comparison group is too small after four weeks. What do you do?",
+        "Would you tell users that the model has changed?"
+      ],
+      "mistakes": [
+        "Trusting the score per picture.",
+        "Not looking for other causes.",
+        "Going back to the old model without a comparison."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2604.04018",
+        "https://arxiv.org/abs/2609.14725",
+        "https://arxiv.org/abs/2612.35006",
+        "https://arxiv.org/abs/2606.03746",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/diffusion-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "sixty-one-percent",
+      "tier": "senior",
+      "question": "You run a platform on which people share pictures. Some of them are made by AI. How do you recognise and label them? A newspaper photo has just been labelled wrongly as \"AI\". What is your concept?",
+      "tests": "Signals: signed metadata, watermark, detector, self-declare, uploads; conflicts between; base rate; strip on upload; label semantic (edited vs generated); severity ×reach; appeal; precision; missing ≠ real; EU duties; preserve; adversary; code base rate.",
+      "answer": "**There are four sources of evidence, and none of them is sufficient. A label is a claim about a person, so it needs evidence that one can show. And the most important rule: no label does not mean \"real\". Whoever promises that will be used by the forgers.**\n\n**The four sources**\n\n| Source | Strength | Weakness |\n|---|---|---|\n| Signed note in the file | Can be verified, says by whom | Gone after a screenshot |\n| Invisible mark in the pixels | Survives some things | Only finds one's own generator's |\n| The person says it | Free, often honest | Precisely the others keep quiet |\n| A model guesses | Always possible | *Wrong, without a reason* |\n\n**Why the fourth one must never decide on its own:**\n\n```python\nday, ai = 10_000_000, .06\nfor name, finds, false in ((\"detector, 'very good'\", .92, .02), (\"signed note or mark\", .45, .00001)):\n    good, bad = day * ai * finds, day * (1 - ai) * false; print(f\"{name:23s} labels {good + bad:9,.0f} pictures a day, {bad:8,.0f} of them wrongly ({bad / (good + bad):.1%})\")\nreach = 200_000; print(f\"of the few with more than 10,000 views, {reach * (1 - ai) * .02:,.0f} would still be wrong every day\")\n# detector, 'very good'   labels   740,000 pictures a day,  188,000 of them wrongly (25.4%)\n# signed note or mark     labels   270,094 pictures a day,       94 of them wrongly (0.0%)\n# of the few with more than 10,000 views, 3,760 would still be wrong every day\n```\n\n*188,000 people a day whom we wrongly call forgers.* One of them was the newspaper photographer.\n\n**What happened there?** Probably this: a tool for removing dust uses AI, and writes that into the file. Technically correct, and as a label \"AI\" it is wrong. So I need more than one word:\n- **\"Made with AI\"**: the picture was created by a machine.\n- **\"Edited with AI\"**: something visible was added or taken out.\n- *Nothing*, for dust, brightness, cropping. The details can be looked up.\n\n**The way of a picture**\n1. When it is uploaded: read the note and marks **before** the picture is shrunk, *and keep them*. A study from 2026 uploaded 59 generated pictures and videos to four large platforms. 36 were labelled (61%). The marks were often gone after uploading.\n2. Certain evidence → label immediately, with a reason.\n3. Only a suspicion by the detector → no label. But if the picture spreads quickly *and* shows an election, a war or a known person, a person looks at it within minutes.\n4. **If evidence contradicts itself** (the note says \"camera\", the mark in the pixels says \"generated\"), that is its own case, and goes to a person. Such pictures can be made on purpose with ordinary tools.\n\n**Appeal:** a button, an answer within an hour for the press, a person who decides, and the reason. The photographer submits the original file. *And if we were wrong, those who saw the wrong label see the correction.*\n\n**What applies by law?** In the EU since August 2026: generators have to mark their output in a machine-readable way, and whoever publishes deepfakes has to disclose it. As the platform, I don't rely on others doing that. The details belong with the legal department.\n\n**What do I measure?**\n- Wrong labels, by successful appeals: the hard limit.\n- *Share labelled of the deceptive pictures with many views.* In the study, it was only a third. This number matters more than the average of all pictures.\n- How quickly?\n\n**What this can't do:** a real photo with a false caption (\"today in Berlin\", in truth 2014) deceives just as much, and no AI was involved. So the more useful help is often: *\"This picture has been known since 2014.\"* A search for older copies belongs in the same design.",
+      "followUps": [
+        "A state sends you a list of pictures that are supposedly AI. What do you do?",
+        "Somebody removes marks automatically and offers this as a service. What does this change?",
+        "Should artists get a label if they use AI for a part?"
+      ],
+      "mistakes": [
+        "Letting a detector decide alone.",
+        "One label for dust removal and invention.",
+        "Suggesting that everything without a label is real."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2609.38571",
+        "https://arxiv.org/abs/2603.02378",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/diffusion-models"
+      ],
+      "reported": []
+    }
+  ]
+}

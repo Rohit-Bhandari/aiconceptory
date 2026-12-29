@@ -1,0 +1,340 @@
+{
+  "lesson": "24-vision-language-models",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "two-dogs-one-batch",
+      "tier": "must",
+      "question": "Walk one batch through the training of CLIP, from pictures and captions to the loss. Then: two pictures in the batch show the same dog, and both captions fit both pictures. What happens, and what do you do?",
+      "tests": "Two encoders, normalise, NxN, temperature, symmetric CE; false negatives; floor of loss; dedupe, soft targets, sigmoid; retrieval both ways; zero-shot; eval on unseen; code loss.",
+      "answer": "**All the pictures and all the captions become vectors. Then I compare each picture with each caption. In the resulting table, the diagonal should be large and everything else small. With two pictures of the same dog, the loss punishes the model for being right.**\n\n**The steps**\n1. 1,000 pictures through one network, 1,000 captions through the other. Each vector is brought to length 1.\n2. Multiply: a table of 1,000 × 1,000 similarities.\n3. Multiply by a learned factor (the temperature). It decides how strictly near misses are punished.\n4. Each row is a multiple-choice question: \"which caption belongs to this picture?\" Each column asks the other way round. The loss is the average of both.\n\n```python\nimport math\ndef loss(table, target):                                                      # target[i] = how much of the right answer lies on each caption\n    total = 0\n    for rows, goal in ((table, target), (list(zip(*table)), list(zip(*target)))):\n        for r, g in zip(rows, goal): s = math.log(sum(map(math.exp, r))); total += -sum(w / sum(g) * (v - s) for v, w in zip(r, g))\n    return total / 2 / len(table)\nright = [[10, 10, 0], [10, 10, 0], [0, 0, 10]]                                # pictures 1 and 2: the same dog; 3: a cat. The model sees everything correctly\ntorn = [[10, 0, 0], [0, 10, 0], [0, 0, 10]]                                   # a model that keeps the two dogs apart although nothing is different\none = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]; both = [[1, 1, 0], [1, 1, 0], [0, 0, 1]]\nfor name, t in ((\"only the diagonal counts\", one), (\"both captions count\", both)): print(f\"{name:25s} model that is right: {loss(right, t):.2f}   model that invents a difference: {loss(torn, t):.2f}\")\n# only the diagonal counts  model that is right: 0.46   model that invents a difference: 0.00\n# both captions count       model that is right: 0.46   model that invents a difference: 3.33\n```\n\n*With the usual loss, the model that invents a difference gets the better mark.* So it learns to look for tiny differences that mean nothing, such as compression noise.\n\n**What do I do?** In this order:\n- **Clean the data.** Find nearly identical pictures beforehand, and keep one. In videos, neighbouring frames are the main source of this.\n- **Don't put them in the same batch.** Two frames of a video go into different ones.\n- **Divide the right answer** if I know the groups, as in the second row.\n- **Judge each pair on its own** (yes or no, as SigLIP does). That does not remove the mistake, but one wrong \"no\" no longer competes with the right \"yes\" in the same row.\n\n**How do I check?** On pictures from *other sources*, in both directions: does the picture find its caption among 1,000, and the caption its picture? If several captions are right, each of them counts. Otherwise I measure the same mistake that I have just repaired.\n\n**Classification without training:** one writes \"a photo of a dog\", \"a photo of a cat\", turns these into vectors once, and takes the closest one. *The sentence is the classifier.*\n\n**What CLIP does not learn from this:** who has which property. \"Red bag, blue shoe\" and the reverse are never in the same batch, so there is no reason to keep them apart.",
+      "followUps": [
+        "Why is there a learned factor, and what happens if it gets too large?",
+        "Your batch only fits 256 pairs. What do you lose?",
+        "How would you find out how many wrong \"no\" answers your data contains?"
+      ],
+      "mistakes": [
+        "Forgetting the second direction.",
+        "Taking larger batches as the cure for duplicates.",
+        "Testing on pictures from the same source."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2502.14786",
+        "https://arxiv.org/abs/2507.07985",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/vision-language-models"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-do-you-train-clip-on-image-and-text-pairs"
+        },
+        {
+          "company": "Kuaishou",
+          "year": 2026,
+          "source": "https://gitcode.csdn.net/69f8558e54b52172bc71bf4c.html"
+        }
+      ]
+    },
+    {
+      "id": "right-without-looking",
+      "tier": "must",
+      "question": "Your model answers questions about photos and is right 94% of the time. A colleague claims that it doesn't look at the photos at all. How do you find out who is right?",
+      "tests": "Blind baseline; majority; swap image; counterfactual edit + control edit; pairs scoring; per class; unusual; McNemar/uncertainty; fix; not explanation prompts/attention maps; code.",
+      "answer": "**I take the photos away. What is left is the value of guessing. If it is right 91% of the time without a picture, then of 94 points, it earned three by looking. It takes an hour, and settles most of the argument.**\n\n**Four tests, from cheap to thorough**\n\n| Test | What it shows | Its weakness |\n|---|---|---|\n| No photo | How far guessing gets | Some models behave differently without one |\n| Wrong photo | Whether it notices | Only coarse |\n| One place changed | Whether it uses *this* place | Work, needs a control |\n| Pairs: broken and whole | Whether it keeps them apart | Needs matching pairs |\n\n**The third one is the most honest.** I retouch the crack out of a photo. Then the answer must change. *But perhaps it only reacts to the retouching.* So I also retouch something unimportant in the same photo, just as large. Here, the answer must stay the same. Both together prove something, neither alone does.\n\n```python\nimport random\nr = random.Random(1); n = 400\ndef test(name, sees, guess):                                                  # sees: chance that it really uses the crack; otherwise it says \"broken\" with chance guess\n    say = lambda crack: crack if r.random() < sees else r.random() < guess\n    a = [say(True) for _ in range(n)]; b = [say(False) for _ in range(n)]; c = [say(True) for _ in range(n)]\n    print(f\"{name:14s} crack there: {sum(a) / n:4.0%} 'broken' | crack retouched: {sum(b) / n:4.0%} | something else retouched: {sum(c) / n:4.0%}\")\ntest(\"looks\", .85, .5); test(\"suspicious\", .10, .90); test(\"trusting\", .10, .05)\n# looks          crack there:  91% 'broken' | crack retouched:   6% | something else retouched:  93%\n# suspicious     crack there:  88% 'broken' | crack retouched:  76% | something else retouched:  90%\n# trusting       crack there:  15% 'broken' | crack retouched:   4% | something else retouched:  13%\n```\n\nThe second one finds nearly all the cracks. *It also finds them where there are none.*\n\n**That this isn't just theory** was shown by a study with medical images in 2026. Tumours were erased, and specialists saw nothing any more. Nine commercial models that had been right in 83 to 89% of cases still reported the finding in 41 to 62% of the erased images.\n\n**What I don't trust**\n- *Asking the model why.* It describes convincingly what it would have seen.\n- *Coloured maps* of where it looked. Looking at a place and using it are two different things.\n- *The average.* If 91% are fine, I look at the broken ones separately.\n\n**And what if the colleague is right?** Then I check whether the information gets into the model at all: a sharper photo, the part enlarged. If this helps, it was the eye. If not, it has learned to guess. Then it needs training examples in which guessing is punished: photos without a bicycle, unusual ones, and both versions of the same photo.\n\n**From then on,** the number without a photo is next to every result. A new model that gains two points *and whose blind value has also risen by two* has learned nothing about seeing.",
+      "followUps": [
+        "Without a photo, the model refuses to answer. Is your test worthless now?",
+        "How many retouched photos do you need to be sure?",
+        "Your boss only knows the 94%. How do you explain the drop to 92%?"
+      ],
+      "mistakes": [
+        "Asking the model whether it has looked.",
+        "Retouching without a control.",
+        "Only reporting the overall number."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.13006",
+        "https://arxiv.org/abs/2606.10400",
+        "https://arxiv.org/abs/2612.18988",
+        "https://www.youtube.com/watch?v=vI_COhoCqmw",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/vision-language-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-blue-banana",
+      "tier": "must",
+      "question": "A multimodal model sees a photo of a blue banana and says that it is yellow. Why does this happen? What do you do about it if you may not train, and which data do you collect if you may?",
+      "tests": "Language prior vs evidence; encoder has it; prior stats; amplify by contrast; crop, ask neutral, abstain; data: counterfactual pairs, both label ways, negatives, balance; DPO; avoid overcorrecting; eval both usual & odd; code prior×evidence.",
+      "answer": "**The model has two sources: what it sees, and what it has read a million times. \"Banana\" and \"yellow\" belong together in nearly every text. If the picture is weak or the habit strong, the habit wins. Usually, the eye has seen the blue. It just isn't listened to.**\n\n```python\ndef says(habit, sight, trust):                                                # habit and sight: how strongly each speaks for yellow and blue\n    p = {c: habit[c] * sight[c] ** trust for c in habit}; s = sum(p.values()); return {c: v / s for c, v in p.items()}\nhabit = {\"yellow\": .97, \"blue\": .03}; sight = {\"yellow\": .1, \"blue\": .9}\nfor name, trust in ((\"normal\", 1), (\"picture counts double\", 2), (\"picture counts three times\", 3)): print(f\"{name:27s} yellow {says(habit, sight, trust)['yellow']:4.0%}\")\nyellow = {\"yellow\": .55, \"blue\": .45}; print(f\"dark photo of a yellow one   yellow {says(habit, yellow, 1)['yellow']:4.0%}  (here, the habit helps)\")\n# normal                      yellow  78%\n# picture counts double       yellow  29%\n# picture counts three times  yellow   4%\n# dark photo of a yellow one   yellow  98%  (here, the habit helps)\n```\n\n*The habit is not a mistake.* In a dark photo, it is usually right. The mistake is that it is not weaker when the picture is clear. So I don't want to remove it, but to adjust it.\n\n**Without training**\n1. **Make the picture stronger:** sharper, the object enlarged. The cheapest thing.\n2. **Ask without the trigger word.** \"Which colour does the object in the middle have?\" instead of \"Which colour does the banana have?\" *Often enough.*\n3. **Separate seeing from concluding.** First: \"List the colours in the area.\" Then the question.\n4. **Calculate twice:** once with the picture, once with a blurred one, and strengthen the difference. This needs no training, but costs double, and pushes too far at times.\n5. **Check with something else.** The colour of an area is one line of code.\n\n\"Look very carefully!\" as an instruction helps little. In one study from 2026, models followed the picture unreliably even when they had been told explicitly to do so.\n\n**With training: which data?**\n\n| Kind | Example | What for |\n|---|---|---|\n| Same question, two pictures | Yellow and blue banana | Guessing doesn't pay |\n| Something missing | \"What colour is the dog?\" with no dog | Learns \"there isn't one\" |\n| Usual pictures | An ordinary banana | *Otherwise it says blue everywhere* |\n| Good and bad answer | \"Blue\" better than \"yellow\" | For training with preferences |\n\n**The third row is what most people forget.** If 80% of the data are odd, the model learns a new habit: the unusual. I take about as many usual ones as odd ones.\n\n**Who writes the answers?** People, or a program that has painted the picture itself and therefore knows the truth. Not another model: *it says yellow too.*\n\n**Measure** both lists separately: usual and odd. And a third one with real photos from use, so that I notice whether painted pictures have only taught painted pictures. If the odd ones rise from 40 to 75% and the usual ones fall from 98 to 90, that is a bad trade for a supermarket, *and a good one for a quality check*.",
+      "followUps": [
+        "How do you find out whether the eye has seen the blue?",
+        "The model now says \"unusual\" about everything. What went wrong?",
+        "Does a larger model solve this?"
+      ],
+      "mistakes": [
+        "Only training with odd pictures.",
+        "Having another model write the answers.",
+        "Thinking that the habit is always harmful."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2607.26326",
+        "https://arxiv.org/abs/2506.08008",
+        "https://arxiv.org/abs/2606.10400",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/vision-language-models"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://deepseek.csdn.net/6a7dc6c410ee7a33f29aa715.html"
+        }
+      ]
+    },
+    {
+      "id": "what-are-we-paying-for",
+      "tier": "must",
+      "question": "Your team is choosing a design for a model that takes in pictures and text. What choices are there today, from the eye to the way the picture gets into the language model? Which would you take?",
+      "tests": "Encoder choice (CLIP/SigLIP2/DINO), native resolution, 2D position, multi-level features, projector vs cross-attn vs encoder-free; token budget; frozen; train stages; when; cost calc; code token count.",
+      "answer": "**Four decisions: which eye, how sharp, how it is connected, and what is trained. The first two matter most for quality, the second one for the costs. I'd take a ready-made open model, and only change what my task demands.**\n\n**1. The eye**\n- *Trained with captions* (SigLIP 2): knows what things are called, good at writing. The standard.\n- *Trained with pictures only* (DINO): better at edges, positions, comparing. Worse at reading.\n- *None:* the squares go directly into the language model. Elegant, one part fewer. But the first layers have to learn to see, and then there are fewer left for thinking. Studies from the end of 2026 say: what the trained eye brings is mainly the arrangement and reading.\n\n**2. How sharp?** A fixed square is over. Today, the picture keeps its shape, and each token knows its row and column. That has a price:\n\n```python\ndef tokens(w, h, cell=32, most=None):                                         # one token stands for cell x cell pixels; too large pictures are shrunk\n    s = min(1, (most * cell * cell / (w * h)) ** .5) if most else 1\n    return round(w * s / cell) * round(h * s / cell), s\nfor name, w, h, letter in ((\"photo\", 1024, 768, None), (\"receipt\", 900, 3200, 26), (\"A4 page, scanned\", 2480, 3508, 22)):\n    for most in (None, 1280):\n        n, s = tokens(w, h, most=most); print(f\"{name:17s} at most {str(most):5s} {n:5d} tokens, for a million pictures {n * 1e6 * .2 / 1e6:6,.0f} euros\" + (f\", letters {letter * s:.0f} pixels high\" if letter else \"\"))\n# photo             at most None    768 tokens, for a million pictures    154 euros\n# photo             at most 1280    768 tokens, for a million pictures    154 euros\n# receipt           at most None   2800 tokens, for a million pictures    560 euros, letters 26 pixels high\n# receipt           at most 1280   1273 tokens, for a million pictures    255 euros, letters 18 pixels high\n# A4 page, scanned  at most None   8580 tokens, for a million pictures  1,716 euros, letters 22 pixels high\n# A4 page, scanned  at most 1280   1290 tokens, for a million pictures    258 euros, letters 9 pixels high\n```\n\n(20 cents per million tokens.) The limit makes the page more than six times cheaper. *In return, small print is hardly readable any more.* So this is not a technical question, but: what is the smallest thing that has to be recognised?\n\n**3. The connection**\n\n| Way | For | Against |\n|---|---|---|\n| Tokens into the prompt, small network in between | Simple, strong, standard | Fills up the context |\n| Extra layers that look at the picture | Prompt stays short, good for long videos | More to train |\n| Several floors of the eye into several layers | Small things aren't lost, no more tokens | More complicated |\n\n**4. What is trained?** First only the connection, with eye and language model frozen. *Otherwise the untrained part destroys what the others can already do.* Then the language model as well. The eye only at the end and cautiously, or not at all.\n\n**What would I take?** For receipts and pages: an eye from the first group, the picture in its own size, several floors passed on. For counting and measuring: *a small detector next to it*. That is cheaper than any redesign.\n\n**What I would not do:** begin with the design. I'd take two open models and 300 of our own pictures, and look at the mistakes. Very often, most of them are resolution and data. Then the question of the eye never comes up.",
+      "followUps": [
+        "You have to process an hour of video. Which of your decisions changes?",
+        "How do you find out whether a mistake comes from the eye?",
+        "Why does one usually freeze the eye?"
+      ],
+      "mistakes": [
+        "Counting names of models instead of naming decisions.",
+        "Not calculating the costs of sharpness.",
+        "Training everything at once from the beginning."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2511.21631",
+        "https://arxiv.org/abs/2502.14786",
+        "https://arxiv.org/abs/2611.26917",
+        "https://arxiv.org/abs/2612.15118",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/vision-language-models"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://deepseek.csdn.net/6a7dc6c410ee7a33f29aa715.html"
+        },
+        {
+          "company": "Kuaishou",
+          "year": 2026,
+          "source": "https://gitcode.csdn.net/69f8558e54b52172bc71bf4c.html"
+        }
+      ]
+    },
+    {
+      "id": "count-the-islands",
+      "tier": "often",
+      "question": "In a grid of black and white cells, count the connected areas. Solve it once by going deep and once by going wide. And then: why do large multimodal models fail at this task when they see it as a picture?",
+      "tests": "DFS/BFS iterative; recursion depth; 4 vs 8 neighbours; O(nm); mark on push; union-find for stream; VLM: global state, no marking, patches; tool; code both + test equal.",
+      "answer": "**I go through all cells. When I find a black one that nobody has visited, that is a new area, and I colour in everything that hangs together with it. Going deep takes the last cell found next, going wide the first one. The result is the same.**\n\n```python\nimport random\nfrom collections import deque\ndef count(grid, wide, corners=False):\n    H, W = len(grid), len(grid[0]); seen = set(); areas = 0\n    step = [(0, 1), (1, 0), (0, -1), (-1, 0)] + ([(1, 1), (1, -1), (-1, 1), (-1, -1)] if corners else [])\n    for y in range(H):\n        for x in range(W):\n            if not grid[y][x] or (y, x) in seen: continue\n            areas += 1; todo = deque([(y, x)]); seen.add((y, x))\n            while todo:\n                a, b = todo.popleft() if wide else todo.pop()\n                for d, e in step:\n                    n = (a + d, b + e)\n                    if 0 <= n[0] < H and 0 <= n[1] < W and grid[n[0]][n[1]] and n not in seen: seen.add(n); todo.append(n)       # mark when putting in, not when taking out\n    return areas\nr = random.Random(3); g = [[r.random() < .5 for _ in range(10)] for _ in range(10)]\nprint(\"deep\", count(g, False), \"| wide\", count(g, True), \"| corners count as well\", count(g, True, True))\nprint(\"one snake of 90,000 cells:\", count([[1] * 300 for _ in range(300)], False), \"| empty:\", count([[0] * 4], True))\nprint(\"same result for 300 random grids:\", all(count(h, True) == count(h, False) for h in ([[r.random() < .45 for _ in range(12)] for _ in range(12)] for _ in range(300))))\n# deep 15 | wide 15 | corners count as well 5\n# one snake of 90,000 cells: 1 | empty: 0\n# same result for 300 random grids: True\n```\n\n**Effort:** each cell is touched a fixed number of times, so it grows with the number of cells. The same for the memory.\n\n**What I would point out by myself**\n- I use my own list instead of a function that calls itself. *With 90,000 connected cells, Python would give up,* as its limit is about 1,000 calls.\n- Marked when putting in. Otherwise, the same cell gets into the list several times.\n- **I ask:** do corners count as connected? That changes the answer.\n- If the grid doesn't fit into memory: row by row, with a table of which numbers belong together (union-find).\n\n**Why do models fail at this?** In a test from August 2026 with 10 × 10 grids, the best model was right in 28% of cases, the other one in 7%. People got 64%.\n\n1. **They can't mark anything.** My program notes what it has visited. A model that answers directly has no pencil.\n2. **It is a question about the whole.** One single cell can connect two areas. A summary of the picture, however good, loses precisely this cell.\n3. **The squares of the eye don't match the cells.** A border runs through the middle of a token.\n4. **There is no caption for it.** Nobody writes \"a picture with 13 connected areas\".\n\n*Thinking out loud helped little:* the models often stated the right rule, and then put the areas together wrongly all the same.\n\n**What does one do in practice?** Let the model read the grid (as a table of 0 and 1), check whether the table has the right size, and then have these 15 lines calculate. *Seeing is the model's job, and counting is the program's.*",
+      "followUps": [
+        "The grid grows by a row every second. How do you keep the count up to date?",
+        "How do you find the largest area instead of the number?",
+        "How would you check that the model has read the grid correctly?"
+      ],
+      "mistakes": [
+        "A function that calls itself, on a large grid.",
+        "Marking only when taking out.",
+        "Not asking about corners."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2608.20414",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/vision-language-models"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://deepseek.csdn.net/6a7dc6c410ee7a33f29aa715.html"
+        }
+      ]
+    },
+    {
+      "id": "the-photo-is-missing",
+      "tier": "often",
+      "question": "Design a network that uses the text and the photo of a product at the same time, for searching and for sorting into categories. How do you put the two together? What happens if the photo is missing, or doesn't match the text?",
+      "tests": "Early/late/cross fusion; two tower for retrieval + rerank fusion; joint losses; modality dropout; missing token; mismatch detection; modality dominance; metrics by availability; latency; domain fine-tune; code dropout sim.",
+      "answer": "**Two tasks, so two forms. For searching, text and photo of each product must become one vector beforehand, as there are millions of products. For sorting into categories, I can afford to have both look at each other. The missing photo is not a special case: I train for it.**\n\n**How do the two come together?**\n\n| Way | Good for | Weakness |\n|---|---|---|\n| Late: two judgements, then weigh them | Robust, simple, easy to repair | Doesn't see \"the text says red, the photo is blue\" |\n| Middle: two vectors, small network on top | Searching, a good standard | Can lean on one of them |\n| Early: tokens of both look at each other | Categories, checking for contradictions | Expensive, can't be calculated beforehand |\n\nMy design: two eyes (one for text, one for photos), a small network that makes *one product vector* out of them. This is used for the search. The best 100 then go through the expensive way.\n\n**Learning goals:** search queries should be close to the products that were bought, and in addition the category. Both together, as the categories give the vector order where there are only a few purchases.\n\n**The problem that nobody expects:** the network becomes lazy. Text is usually easier, so it learns nothing from the photo. *And then a product with an empty text arrives.* The remedy: while training, I hide the text or the photo at random.\n\n```python\nimport random, math\nD = 40                                                                        # the photo has 40 numbers, each of them says very little; the text has one that says it clearly\ndef example(r): y = r.random() < .5; s = 1 if y else -1; return y, [s * 4 + r.gauss(0, 1)] + [s * .25 + r.gauss(0, 1) for _ in range(D)]\ndef learn(hide):\n    r = random.Random(1); w = [0] * (D + 1)\n    for _ in range(3000):\n        y, x = example(r)\n        if r.random() < hide: x = [0] + x[1:]                                 # the text is hidden: now the photo has to do it\n        p = 1 / (1 + math.exp(-sum(a * b for a, b in zip(w, x)))); w = [a + .02 * (y - p) * b for a, b in zip(w, x)]\n    test = [example(r) for _ in range(4000)]\n    def sure(text): return sum(abs(w[0] * x[0] * text + sum(p * q for p, q in zip(w[1:], x[1:]))) > math.log(9) for _, x in test) / 4000          # at least 90% certain\n    return sure(1), sure(0)\nfor hide in (0, .4): both, photo = learn(hide); print(f\"text hidden in {hide:3.0%} of the exercises: sure of its answer with both {both:4.0%}, with the photo only {photo:4.0%}\")\n# text hidden in  0% of the exercises: sure of its answer with both 100%, with the photo only   6%\n# text hidden in 40% of the exercises: sure of its answer with both  99%, with the photo only  73%\n```\n\nWith both, one hardly notices any difference. *Only when the text is missing does the lazy one have no opinion.* The reason: as soon as the text gives the right answer, there is no mistake left from which the photo could learn.\n\n**Missing** gets its own learned token, \"there is no photo\". Not a black picture: *black shoes exist.*\n\n**Doesn't match** (the photo shows a different product): the similarity of the two eyes is unusually low. Then the product goes to a person or the seller is asked. For the search, the text counts more until then.\n\n**Measuring:** hits among the first ten and purchases, *separately for products with both, only text, only photo*. The average hides that the last group can't be found. Categories: per category, as there are 5,000 and most are small.\n\n**Speed:** products are calculated at night, only the query immediately, about 10 milliseconds. **A new field** (furniture after fashion): first only train the small network on top, with a few thousand examples, and leave the eyes alone.",
+      "followUps": [
+        "A seller writes 40 popular words into every text. What do you do?",
+        "How do you notice that the photo is being ignored?",
+        "Would you use a large multimodal model for everything here?"
+      ],
+      "mistakes": [
+        "A black picture for \"missing\".",
+        "Only measuring products that have both.",
+        "Early fusion for a million products per query."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2502.14786",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/vision-language-models"
+      ],
+      "reported": [
+        {
+          "company": "Amazon",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-multimodal-neural-network"
+        }
+      ]
+    },
+    {
+      "id": "right-page-wrong-number",
+      "tier": "often",
+      "question": "An assistant answers questions from technical manuals with tables and drawings. The right page is nearly always found, and the answer is wrong in a third of cases. Where do you look, and what do you change?",
+      "tests": "Oracle page; resolution/token budget; what is sent; page+OCR; crop; merged cells; units; citing cell; verify number by OCR match; abstain; budget curve; fewer pages; code verify number.",
+      "answer": "**If the page is right and the number wrong, the search isn't to blame. Then it is what the model gets to see: usually the page has been shrunk until the 6 looks like an 8. That is the first thing I check, with my own eyes.**\n\n**In this order**\n1. **Look at the picture that the model received.** Not at the PDF, but at the file after shrinking. *Can I read the number?* If I can't, nobody can.\n2. **More tokens per page.** In a study from October 2026, moving from 1,000 to 32,000 tokens per question brought 15 points, with the same pages and the same model. The systems used up to then lay at 700 to 2,700.\n3. **Fewer pages.** Ten pages with 1,000 tokens each are worse for tables than three with 3,300.\n4. **Text next to it.** The text read out from the relevant area, together with the page. The picture knows the row, and the text knows the digits. In the same study, this was better than either alone.\n5. **The area enlarged,** the whole page small next to it. It helped in one collection, and not in the other. *So measure.*\n\n**And then a check that costs nearly nothing:** a number in the answer must occur in the text of the page.\n\n```python\nimport re\npage = \"Rear wheel, cargo bike 40-45 Nm | Rear wheel, city bike 30-35 Nm | Crank bolt 38 Nm | Seat clamp 5 Nm\"\ndef numbers(t): return set(re.findall(r\"\\d+(?:[.,]\\d+)?\", t))\ndef check(answer, row):\n    alien = numbers(answer) - numbers(page)\n    if alien: return f\"stop: {sorted(alien)} is not on the page\"\n    line = next((c for c in page.split(\"|\") if row in c), \"\")\n    return \"ok\" if numbers(answer) <= numbers(line) else \"stop: on the page, but in another row\"\nfor a in (\"40-45 Nm\", \"48 Nm\", \"30-35 Nm\"): print(f\"{a:9s} {check(a, 'Rear wheel, cargo bike')}\")\n# 40-45 Nm  ok\n# 48 Nm     stop: ['48'] is not on the page\n# 30-35 Nm  stop: on the page, but in another row\n```\n\n*The third case is the dangerous one.* The number is on the page and looks plausible, but it belongs to another bicycle. For this, the model has to say which row and which column it took it from. A form with three fields: row, column, value.\n\n**What else happens with tables?**\n- Merged cells: \"same as above\" gets lost.\n- The unit is in the heading, two pages before.\n- Footnotes: \"except models from 2024\".\n- The table continues on the next page. *So always pass the neighbouring page as well if the table touches the edge.*\n\n**Measuring:** 200 questions with the right page fixed. Then I only measure reading, not searching. And I sort the mistakes: digit misread, wrong row, unit, footnote, not on the page at all. After an hour, one knows what is worth doing.\n\n**What do I say to the user?** The value *and the cut-out of the page*. A mechanic sees at a glance whether it is the right row. For a torque that a brake depends on, that is not decoration. And if row and value don't match: \"I found the table, but can't read it reliably. Here it is.\"",
+      "followUps": [
+        "More tokens triple the costs. How do you decide for which questions they are worth it?",
+        "The drawing has no text, only arrows. What now?",
+        "How do you build the 200 questions without writing them all by hand?"
+      ],
+      "mistakes": [
+        "Improving the search although the page is right.",
+        "Passing on as many pages as possible.",
+        "Only checking whether the number occurs somewhere."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.21318",
+        "https://arxiv.org/abs/2608.28572",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/vision-language-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "upside-down-and-twice",
+      "tier": "often",
+      "question": "Many customers upload training data: pictures, videos, sequences of movements and labels. Design the system that receives them, sorts out what is unusable (upside down, duplicate, junk), and stores the rest. How do you notice that the collection is lopsided?",
+      "tests": "Direct-to-storage upload; states; idempotent; cheap→expensive checks; orientation; perceptual hash; sequence dedupe; quarantine not delete; versions; reviewer sample; bias dashboards, per client caps; feedback; privacy; code near-duplicate of sequences.",
+      "answer": "**Large files go directly into the storage, and only a short message goes into the queue. After that, a staircase of checks, from cheap to expensive. Nothing is deleted, but put aside with a reason. And lopsidedness is not noticed by looking at single files, only by counting the whole.**\n\n**The way**\n1. The customer asks for a place, gets an address, and uploads directly there. My servers never see the gigabytes.\n2. \"Finished\" creates an entry: received → checked → accepted, or put aside. Each file has a fingerprint. *If the same one is uploaded twice because the connection broke off, that is not a new one.*\n3. Workers take entries from the queue. If one dies, the entry comes back.\n4. Accepted ones go into a version of the data set that never changes again. A new version is a new list.\n\n**The staircase**\n\n| Check | Costs per file | Finds |\n|---|---|---|\n| Can be opened, size, length | Nearly nothing | Broken files |\n| Brightness, blur, frozen picture | Little | Lens cap, standstill |\n| Fingerprint of the *look* | Little | The same picture, recompressed |\n| Small model: which way is up? | A fraction of a cent | Upside down |\n| Does the label match the picture? | More | Wrong labels |\n| A person, 1% by lot and all disputes | Most | What nobody thought of |\n\n**Upside down** doesn't always mean unusable: *a camera on a robot arm may well hang upside down.* So I first look at what is normal for this customer. If a device is always upside down, I turn it, and note it down.\n\n**Duplicate movements** are harder than duplicate pictures, as the same movement can be slightly faster:\n\n```python\nimport math, random\nr = random.Random(4)\ndef shape(seq, k=8):                                                          # same number of points, regardless of the pace; start at zero\n    p = [seq[round(i * (len(seq) - 1) / (k - 1))] for i in range(k)]; return [round((v - p[0]), 3) for v in p]\ndef apart(a, b): return max(abs(x - y) for x, y in zip(shape(a), shape(b)))\ngrab = [math.sin(i / 30) for i in range(100)]\nothers = {\"same file again\": list(grab), \"a little faster\": [math.sin(i / 24) for i in range(80)], \"with sensor noise\": [v + r.gauss(0, .01) for v in grab], \"other movement\": [math.cos(i / 30) for i in range(100)], \"stopped half way\": grab[:50]}\nfor name, s in others.items(): print(f\"{name:18s} distance {apart(grab, s):.2f} -> {'duplicate' if apart(grab, s) < .1 else 'new'}\")\n# same file again    distance 0.00 -> duplicate\n# a little faster    distance 0.02 -> duplicate\n# with sensor noise  distance 0.01 -> duplicate\n# other movement     distance 2.41 -> new\n# stopped half way   distance 1.16 -> new\n```\n\nWith millions of sequences, I don't compare all with all. Rough fingerprints first find the few candidates. *And \"nearly the same\" is not always junk:* 50 slightly different attempts at the same grip are valuable for a robot. So I keep up to ten per group.\n\n**Lopsided** shows itself in tables, not in files: how much comes from which customer, country, device, time of day, kind of task?\n- One customer supplies 60%? A limit per customer *in the version*, not when uploading.\n- **What gets put aside?** If the dark pictures are nearly all from one country, *my check is lopsided*, not the data. This is the most common mistake: filters throw out what is rare.\n- Compare with what the model will meet later.\n\n**The customer** sees why something was put aside, within minutes, with a picture. Otherwise he sends the same junk again tomorrow. **Personal things** (faces, number plates) are recognised at the beginning, and consent is part of the entry. Whoever wants something back finds out from the list which versions it is in.",
+      "followUps": [
+        "A customer uploads 10 terabytes in one night. What do the others notice?",
+        "Your filter for blurred pictures turns out to be too strict. What do you do with what has already been put aside?",
+        "How do you find out whether a new filter improves the model?"
+      ],
+      "mistakes": [
+        "Sending videos through one's own servers.",
+        "Deleting instead of putting aside.",
+        "Only checking the data for lopsidedness, not the filters."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2507.07985",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/vision-language-models"
+      ],
+      "reported": [
+        {
+          "company": "Figure",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-multimodal-training-data-pipeline"
+        }
+      ]
+    },
+    {
+      "id": "what-does-she-do-meanwhile",
+      "tier": "often",
+      "question": "Design the surface of an AI product that takes in speech, photos and live camera pictures. Answers sometimes take one second and sometimes two minutes. What does the user see and hear while waiting?",
+      "tests": "Waiting per modality; ack <200ms; voice filler honest; barge-in; photo quality feedback before send; show what was seen; streaming; background job + notification; cancel; progress honesty; live camera privacy; errors; metrics.",
+      "answer": "**\"Waiting\" is four different things. In a conversation, one second of silence is long. With a photo, two seconds are fine if one sees something happening. With two minutes, nobody waits: that is an order, and the person should go away and be called. So I design per kind, not one spinning circle for all.**\n\n| Situation | While waiting | When it is done |\n|---|---|---|\n| Talking | At once a sound: heard you. Then: \"I'll have a look at the timetable\" | Speaks, *can be interrupted at any time* |\n| Photo | A frame around what was recognised, then text word by word | The place that matters is marked |\n| Live camera | The frame follows the object. \"A little closer, please\" | A mark stays on the object |\n| Two minutes of work | \"I'll let you know.\" One can leave, stop, or add something | Message, with the result at the top |\n\n**The most valuable second is the one before sending.** \"The photo is too dark to read the serial number\" while the person is still standing in front of the machine. The same sentence ten seconds later costs them the walk back. This check runs on the phone, without a large model.\n\n**Show what was understood.** With photos, a frame: \"I'm looking at this valve.\" If it is the wrong one, the person taps on the right one. *That is quicker than any explanation, and it prevents an answer about the wrong part.*\n\n**Honest progress.** No bar that crawls to 99% and stays there. Rather steps that really exist: \"Read 3 of 7 pages.\" If it takes longer than announced, say so before the time has run out.\n\n**Interrupting** is part of it. When talking, the machine falls silent as soon as the person speaks, within a fifth of a second. With long orders: \"Stop\" keeps what has already been found.\n\n**Speech plus screen:** long lists belong on the screen, and only the most important thing is said. In the car or for blind people, there is no screen. *So each answer needs a version that works by ear alone.*\n\n**The live camera** is a special case, because it also films other people. A visible sign that it is on, pictures are only sent when a question is asked, and off when the phone is lowered.\n\n**When something goes wrong:** no signal, no answer, not recognised. Each has its own sentence, with a next step. \"I can't see any number. Can you type it in?\" is better than \"Error\".\n\n**How do I know that it is good?**\n- How many give up while waiting, *per situation*?\n- How often is the photo taken a second time? This is my measure for the hint before sending.\n- How often do people interrupt because the answer is off target?\n- Do they come back after a long order to look at the result?\n\n**Where would I begin?** With one situation: photo of a device, question by voice, answer on the screen and by ear. I'd test this with ten people in a real, loud environment. *In the office, every voice product works.*",
+      "followUps": [
+        "The large model is overloaded, everything takes three times as long. What does the surface do?",
+        "How do you explain to a blind person that the photo is blurred?",
+        "Should the machine say \"hm\" so that it seems more human?"
+      ],
+      "mistakes": [
+        "The same waiting circle for everything.",
+        "A progress bar that is made up.",
+        "Only noticing after sending that the photo is unusable."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2612.18988",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/vision-language-models"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/designing-ai-product-ux-for-model-latency-and-multimodal-input-and-output"
+        }
+      ]
+    },
+    {
+      "id": "red-shoes-blue-bag",
+      "tier": "senior",
+      "question": "Customers of a shop type \"blue bag with a red strap\", and get red bags with blue straps. The search uses vectors for pictures and texts. Explain why, and repair it for 200 million products without searching becoming slow.",
+      "tests": "Binding failure; retrieval training; why data; can't scale out; linear fix/hard negatives; index attributes; rerank with VLM on top-k; route only when needed; eval set of swaps; metrics; freshness; cost; code recall via rerank.",
+      "answer": "**The vector knows that blue, red, bag and strap occur. It doesn't know what belongs to what. In training, that never mattered: among thousands of captions, the four words were enough. I don't repair the vector first. I let it fetch candidates, and have somebody look closely at the last 100.**\n\n**Is it really this?** I build 500 pairs from our own catalogue: the same words, swapped. If the search prefers the right one in 50 to 60% of cases, it is tossing a coin. That is typical. And I look in the logs: *how many queries have two properties and two things at all?* If it is 4%, I repair it for 4%.\n\n**The way**\n\n```python\nimport random\nr = random.Random(8); COL = [\"red\", \"blue\", \"green\", \"black\"]\nshop = [(r.choice(COL), r.choice(COL)) for _ in range(20000)]                                                      # colour of the bag, colour of the strap\ndef vector(q, p): return len({q[0], q[1]} & set(p)) + (q[0] == q[1]) * (p[0] == p[1]) + r.gauss(0, .15)          # only knows which colours occur\ndef close_look(q, p): return ((p == q) if r.random() < .93 else r.random() < .5)                                   # a model that looks at one product: right 93% of the time\nqueries = [(\"blue\", \"red\"), (\"black\", \"green\"), (\"red\", \"black\")] * 20; a = b = 0\nfor q in queries:\n    top = sorted(r.sample(shop, 2000), key=lambda p: -vector(q, p))[:100]; a += sum(p == q for p in top[:10]) / 10\n    b += sum(p == q for p in sorted(top, key=lambda p: -close_look(q, p))[:10]) / 10\nprint(f\"right among the first ten: vectors alone {a / len(queries):.0%}, with a close look at 100: {b / len(queries):.0%}\")\nprint(f\"looks per query: 100 instead of 200,000,000; at 3 ms each on 10 machines at once: {100 * 3 / 10:.0f} ms\")\n# right among the first ten: vectors alone 48%, with a close look at 100: 96%\n# looks per query: 100 instead of 200,000,000; at 3 ms each on 10 machines at once: 30 ms\n```\n\n**Making it cheap**\n1. **Only if necessary.** A small rule recognises queries with two things. The other 96% stay as fast as before.\n2. **Calculate beforehand.** For each product, a model once notes at night: \"bag: blue; strap: red; clasp: gold\". Then it is a filter in the database, *and no longer a question for a model*. 200 million products, once, then only the new ones.\n3. The close look only for what the list doesn't cover (\"strap thinner than usual\").\n\nI would begin with 2 for the ten most frequent properties. This solves most of it, can be explained, and the shop's filters on the left benefit as well.\n\n**And the vector itself?**\n- *Hard counterexamples in training* (the swapped caption as wrong) help, but not completely. In a controlled study from 2025, it rose from 50 to about 77% for colours. Better captions that mention everything reached 95 to 100%.\n- *A small correction on top:* another study found that the assignment is contained in the picture vector and in the text vector, and only gets lost when comparing them. A linear layer improved it. That is a cheap experiment, as the 200 million vectors stay as they are.\n- *Buying a larger model* hardly helped in the first study. I'd try that last.\n\n**Measuring:** the 500 swapped pairs, the first ten for real queries (judged by people), and then half of the customers for two weeks: do they buy, do they search again? *And returns:* whoever receives the wrong colour sends it back. That is the number that convinces the boss.\n\n**What must not happen:** the filter hides good things because the note is wrong. \"Turquoise\" is blue to one person and green to another. So properties push up, and only exclude if we are very sure.",
+      "followUps": [
+        "The note about the strap is wrong for 3% of products. How do you notice?",
+        "\"Bag like in the photo, but in blue\": does your design cope with this?",
+        "Why not have the close look at 1,000 candidates?"
+      ],
+      "mistakes": [
+        "Blaming the size of the model.",
+        "A close look for every query.",
+        "Excluding strictly by uncertain properties."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/text-to-image-retrieval",
+        "https://arxiv.org/abs/2210.01936",
+        "https://arxiv.org/abs/2507.07985",
+        "https://arxiv.org/abs/2502.03566",
+        "https://arxiv.org/abs/2306.14610",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/vision-language-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "two-almost-identical-reports",
+      "tier": "senior",
+      "question": "An investment firm searches two million pages of reports as pictures, without reading out the text. Analysts complain: they ask for the quarterly figures of March and get those of June, which look exactly the same. What is going on, and how would you build the search?",
+      "tests": "Single vector dominated by layout; late interaction; storage; pooling; two stage; metadata filter (period, entity) first; hybrid text; version discrimination; eval confusable pairs; code mean pool vs max; cost numbers.",
+      "answer": "**On these pages, 99% is the same: logo, lines, headings. The difference is a word in the title and a few digits. If the whole page is condensed into one vector, this one percent disappears. I'd separate two questions. \"Which report?\" is a filter. \"Which place in it?\" is a search.**\n\n**Why it disappears**\n\n```python\nimport math, random\nr = random.Random(2); vec = lambda: [r.gauss(0, 1) for _ in range(64)]\ncos = lambda a, b: sum(x * y for x, y in zip(a, b)) / math.sqrt(sum(x * x for x in a) * sum(y * y for y in b))\nbase = [vec() for _ in range(400)]; march, june = vec(), vec()                                                      # 400 areas that are the same in both reports, one that names the quarter\nA, B = base + [march], base + [june]; mean = lambda P: [sum(c) / len(P) for c in zip(*P)]\nprint(f\"one vector per page:  similarity of March and June {cos(mean(A), mean(B)):.4f}\")\nq = [m + r.gauss(0, .5) for m in march]                                                                              # the word \"March\" in the question\nprint(f\"question '... March': one vector: March {cos(q, mean(A)):.2f}, June {cos(q, mean(B)):.2f} | best single area: March {max(cos(q, v) for v in A):.2f}, June {max(cos(q, v) for v in B):.2f}\")\n# one vector per page:  similarity of March and June 0.9972\n# question '... March': one vector: March 0.05, June 0.01 | best single area: March 0.87, June 0.38\n```\n\nThat was also measured in 2026 with real reports: a digit changed from 5.21 to 9.99, *similarity over 0.99*, with small and large models, and also with those trained specially for searching.\n\n**My structure, from front to back**\n1. **Filter.** Company, period, kind of report, version. They are taken from the title page and the file when it is received, once per report and not per page. \"March\" in the question becomes `period = Q1`. *This alone solves the complaint.* If the question names no period, the system asks, or takes the latest one **and says so**.\n2. **Find.** Many vectors per page, the question looks for the best area for each of its words.\n3. **Text next to it.** Exact words and numbers through an ordinary word search. A customer number has no \"meaning\".\n4. **Look closely** at the best 20 pages, in full resolution.\n\n**What do many vectors cost?** Two million pages with 1,000 vectors of 128 numbers each: 256 GB with one byte per number. *That's not a tragedy, but slow to search.* So in two steps: first a handful of combined vectors per page, then the fine ones only for the best few hundred. An investment company described this in 2026: 15 times quicker, less than one point worse, 2.4 million pages.\n\n**And why not simply read out the text?** For pure text pages, I would do exactly that. For charts, one would have to have them described, and the description decides what can be found. In the same report, this was about 20 times as expensive per page. *It's a mixture, not a matter of belief.*\n\n**Measuring with confusable pairs.** I take 300 pairs of reports that only differ in the period, the version or one digit, and ask for one of them. The usual collections don't contain such pairs. That's why the system shone in the test and annoyed the analysts.\n\n**What does the analyst see?** At the top of each answer: company, period, version, page, and the cut-out. *If it says \"Q2\" there, he notices the mistake in a second,* and not in the investment committee.",
+      "followUps": [
+        "The report is corrected afterwards. Which version is found?",
+        "A question compares March and June. What does your filter do?",
+        "The period is missing on 5% of the title pages. How do you deal with it?"
+      ],
+      "mistakes": [
+        "Trying out a larger model for vectors first.",
+        "Not using what is written on the title page.",
+        "Testing only with pages that are very different."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2605.14581",
+        "https://arxiv.org/abs/2608.28572",
+        "https://arxiv.org/abs/2610.21318",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/vision-language-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-red-tape",
+      "tier": "senior",
+      "question": "A model recognises rusty pipes in photos: 97% in the test. At a new customer's, it finds hardly anything. It turns out that in the training photos, inspectors had stuck red tape next to the rust. How would you have noticed it beforehand, and how do you repair it?",
+      "tests": "Shortcut; group split by site; counterfactual remove tape / add tape; worst group; error by presence; leakage of process; data collection: photo before marking; mask, augment, reweight; monitoring; VLM no immune; code numbers per group; process.",
+      "answer": "**The model did what it had been asked to do: it found what goes with rust. That was the tape. I would have noticed it with three things: test at places that don't occur in training, count separately with and without tape, and take the tape off once in a photo.**\n\n**Why 97%?** Training and test came from the same inspectors with the same tape. *A random split does not test whether something has been learned. It tests whether the same trick works twice.*\n\n```python\nimport random\nr = random.Random(6)\ndef photo(site_uses_tape):\n    rust = r.random() < .4; tape = rust and site_uses_tape and r.random() < .95 or (not rust and r.random() < .02); return rust, tape\ndef model(rust, tape): return tape if r.random() < .9 else (rust if r.random() < .7 else not rust)                          # 90% of the time it only looks at the tape\ndef rate(ps): return sum(model(*p) == p[0] for p in ps) / max(1, len(ps))\nold, new = [photo(True) for _ in range(5000)], [photo(False) for _ in range(5000)]\nprint(f\"split at random:     {rate(old):.0%}\"); print(f\"new site:            {rate(new):.0%}\")\nprint(f\"rust without tape:   {rate([p for p in old if p[0] and not p[1]]):.0%}   ({sum(p[0] and not p[1] for p in old)} of 5,000 test photos)\")\nrusty = [p for p in old if p[0]]; print(f\"tape taken off:      finds {sum(model(True, False) for _ in rusty) / len(rusty):.0%} of the rust, before {sum(model(*p) for p in rusty) / len(rusty):.0%}\")\n# split at random:     94%\n# new site:            60%\n# rust without tape:   3%   (94 of 5,000 test photos)\n# tape taken off:      finds 7% of the rust, before 93%\n```\n\nThe sign was already in the old test: *rust without tape, a small group, and very bad there.* Nobody had looked, because it hardly influences the average.\n\n**Noticing it beforehand**\n1. **Split by place,** inspector and camera. Never by photo.\n2. **Ask how the photos came about.** Who took them, when, what for? \"After the inspection\" is a warning sign. *One phone call replaces a week of analysis.*\n3. **A blind test:** give the model only the edge of the photo, or cover the pipe. If it is still right 80% of the time, there is something else in the picture.\n4. **Take the tape off, and stick it on.** Two edited photos per picture, plus a control.\n\n**Repairing it**\n- **Best: new photos,** taken *before* anybody marks something. Ten sites with 200 photos each are worth more than 20,000 of the same kind.\n- Paint over the tape in the old photos *and add tape to healthy pipes*. Then it says nothing any more.\n- Give the rare group (rust without tape) more weight. That helps if there are enough of them.\n- Cut out the pipe first, with a separate model. Then nothing next to it can help.\n\n**And next time?** The tape is known now. *The next shortcut is not.* Perhaps it is the season, or a brand of camera. So before each new customer: 100 photos of their site, judged by a person, before the model may say anything. And in operation: if a site suddenly reports hardly any rust, that is an alarm, not good news.\n\n**Would a large multimodal model have been immune?** No. It has seen more, so it falls for fewer such things. But if one adapts it with the same photos, it learns the same tape. In X-ray images, the same has been found with models of this kind: they recognised a collapsed lung worse when there was *no drain* in the picture. The drain is the treatment. *It is the red tape of medicine.*\n\n**To the customer,** I would tell it like this: \"The model learned the marking, not the rust. We've measured it, here are the numbers for your site, and until then, a person looks at all the photos.\" This costs less trust than a second surprise.",
+      "followUps": [
+        "You can't take new photos. What is the best you can do?",
+        "How do you look for shortcuts that you don't suspect?",
+        "The model is worse in the old test after the repair. Is that bad?"
+      ],
+      "mistakes": [
+        "Splitting by photo.",
+        "Only looking at the average.",
+        "Thinking that a large model can't fall for it."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.13006",
+        "https://arxiv.org/abs/2507.21291",
+        "https://arxiv.org/abs/2608.14051",
+        "https://aiconceptory.vercel.app/learn/frontier/multimodal-generative-voice/vision-language-models"
+      ],
+      "reported": []
+    }
+  ]
+}
