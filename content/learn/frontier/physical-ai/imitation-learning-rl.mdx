@@ -3,10 +3,194 @@ title: "Imitation learning and RL for robots"
 description: "Compare imitation learning and reinforcement learning for robots."
 id: "25-imitation-learning-rl"
 number: "25.2"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 30
 difficulty: advanced
 topics: ["Behaviour cloning","RL for control","Data collection","Strengths and weaknesses"]
 ---
+
+Samira has been a baker for thirty years. Every morning at four, she brushes 600 rolls with egg. Her shoulder has had enough of it.
+
+Now there is a robot arm in the bakery. Samira takes it by the hand, so to speak: she guides a small arm, and the large one copies her. Dip the brush, wipe it off, along the row, back. Forty times. A model watches and learns.
+
+On the test data, it is excellent. In 99 out of 100 moments, it does what Samira would have done.
+
+Then it works on its own. The first roll is perfect. So is the second. At the third, the brush is a little too far to the left. At the fifth, a little more. *At the eighth, it is neatly brushing the baking tray.* It does so with great care, and to the end of the row.
+
+"Did I show it that?" asks Samira.
+
+No. **And that is precisely the problem.**
+
+There are two ways of teaching a robot something. One can *show* it, or one can let it *practise* and tell it whether it was good. Both have their own way of going wrong. By the end of this lesson you will be able to:
+
+- explain why a copy that is 99% right goes off course, and what helps,
+- say how a robot learns by practising, and why the reward is the hard part,
+- plan which recordings are worth their money,
+- decide when to show, when to let it practise, and in which order.
+
+*What control loops and action spaces are is in [25.1](/learn/frontier/physical-ai/robotics-basics). The bakery is invented, the studies are as of December 2026.*
+
+## Behaviour cloning
+
+**Behaviour cloning** is the simplest idea in the world: record what the person sees and what they do. Then train a model to get from one to the other. Picture in, movement out. *That is ordinary supervised learning,* just like recognising cats.
+
+It has one hidden assumption: the pictures later on look like those in training. With cats, that's true. The cat doesn't change because the model was wrong. **Here, the next picture depends on what the model has just done.**
+
+<VideoEmbed id="6rqhPCyMdvI" title="99% right, and yet off the road" credit="Hidden State" start={121} end={182} />
+
+A small mistake leads to a place where Samira never was. There, the model has to guess. The guess is worse, and leads further away. Researchers call this **covariate shift**, and the effect **compounding error**.
+
+Try it out:
+
+<DriftOff />
+
+1. Four calm demonstrations: nobody stays on the rolls. Push the slider to 48. That's twelve times the work, *and only eleven of twenty get there*. The blue strip has hardly become any wider. Samira is simply too good. She never gets off course, so she never shows how to get back.
+2. Now "shaky", with 32. **A worse teacher makes a better pupil.** Her hand slips, and each time she shows how to put it right.
+3. Back to four calm ones, and press "Let it try, and correct it". The robot works, gets lost, and Samira says at every place what she would have done. *About 125 corrected moments achieve more than 1,200 perfect ones.*
+
+Step 3 is called **DAgger**: let the copy work, label the places that *it* gets to, train again. Today, the person usually doesn't label afterwards, but takes over at the moment when it goes wrong. In LeRobot, a widespread open library, this is a single command:
+
+```bash
+lerobot-rollout --strategy.type=dagger --policy.path=my_first_policy --teleop.type=so101_leader ...
+```
+
+*(As of December 2026. The person takes over, and only their corrections are recorded.)*
+
+### Two more traps
+
+**Left or right?** A tin of butter is standing in the way. Sometimes Samira goes past it on the left, sometimes on the right. Both are correct. What does a model learn that minimises the average error?
+
+```python
+left, right = -8, +8                                          # cm past the tin, which is 10 cm wide
+shown = [left] * 20 + [right] * 20
+best = min(range(-10, 11), key=lambda a: sum((a - s) ** 2 for s in shown))
+print(f"the smallest average error is at {best} cm: straight into the butter")
+# the smallest average error is at 0 cm: straight into the butter
+```
+
+The mean of two good answers is a bad one. So modern models don't output one number. They learn a *distribution* and draw one way from it, left **or** right. For this, the diffusion models from [24.2](/learn/frontier/multimodal-generative-voice/diffusion-models) are used, among others. That's called a diffusion policy.
+
+**The pause.** After dipping, Samira waits a moment until the brush has stopped dripping. In the picture, nothing changes. "Brush over the bowl" is followed 50 times by "stay", and once by "go". *So the robot stays.* For ever.
+
+<VideoEmbed id="Ir-b5v6lqxs" title="Why robots get stuck in a pause, and what a chunk is" credit="Hidden State" start={161} end={229} />
+
+**Action chunking** means: don't predict the next movement, but the next hundred at once. In the best-known experiment, this raised success from 1% to 44%. Almost every robot model does it today.
+
+Why does it help? For a long time, the answer was "fewer decisions, so fewer chances to get off course". In August 2026, two research groups tested this independently of each other. The effect exists, *but it doesn't explain everything.* People act with a plan in their heads that can't be seen in the current picture, and a chunk copies a piece of that plan. According to one of the groups, this counts for more. **If its model was given a longer memory, short chunks worked even better,** since it then looks more often.
+
+## RL for control
+
+Now the other way. Nobody shows anything. The robot tries things out and gets points: **reinforcement learning (RL)**.
+
+1. Try something, with a little chance in it.
+2. At the end: how many points?
+3. Make everything that led to many points a bit more likely, and the rest less so.
+4. Again. Very often.
+
+You know the principle from [9.2](/learn/llms/post-training-fine-tuning/rlhf-dpo): that's how language models learn from feedback. Here, a robot arm is on the other end, and three things become more difficult.
+
+**First: who gives the points?** "One point for every bit of egg on a roll." Sounds reasonable. The robot finds out that one can brush the *first* roll 500 times. "One point per finished tray"? It never gets there by chance, so it never gets a point, and learns nothing. *The reward is a contract with somebody who reads every word and understands none of it.*
+
+**Second: who tidies up?** After each attempt, somebody has to put down new rolls. 5,000 attempts are 5,000 trays.
+
+**Third: what does it break?** Trying things out at random with a metal arm next to an oven at 230 degrees isn't a good idea.
+
+So there are three ways out:
+
+- **In simulation.** There, 4,000 robots practise at the same time, and nothing breaks. Walking robots learn to walk this way. The catch: the simulation isn't the bakery. This is the topic of 25.4.
+- **On the real robot, but not from scratch.** It starts with a few demonstrations, and a person takes over when it gets dangerous.
+- **Only the last bit.** The copy does the work, and RL only learns a small correction on top.
+
+The second way works astonishingly well for short tasks:
+
+<VideoEmbed id="BYnIf5Y_5TE" title="Copying against practising: 10 against 100" credit="First Principles Robotics" start={101} end={131} />
+
+*(The numbers come from SERL, a study from Berkeley: plugging a component into a circuit board, 100 attempts each.)*
+
+Look closely at what made it possible. The arm itself could tell whether the part was in: height reached or not. Putting it back was simple. One attempt took a few seconds. **Where these three things are right, RL is hard to beat. Where one is missing, it's a research project.**
+
+## Data collection
+
+For language models, the internet had been written already. Nobody had written down for robots what brushing a roll feels like. Every second has to be recorded, by a person, with a robot, in real time.
+
+**How does one record?**
+
+| | Good | Bad |
+|---|---|---|
+| **Second arm** as a controller (leader and follower) | Exact, cheap, the robot can do everything that's shown | One feels nothing |
+| **VR glasses**, joystick | Works for large robots, from a distance | Practice needed, jerky |
+| **A gripper in the hand**, without a robot | Quick, can be used anywhere | The robot can't do everything that the hand can |
+| **Video of people** | Endless amounts | No forces, no joints, a different body |
+
+**What makes a recording valuable?**
+
+- **Different beats more.** In a study with 40,000 demonstrations, what counted was the number of *places and objects*. After a certain number per place, more brought hardly anything. Four people, one afternoon, many different tables: 90% success in rooms that the robot had never seen.
+- **Mistakes and rescues belong in it.** Samira wants to delete the attempt in which she dropped the brush. *Please don't.*
+- **Not all teachers are equal.** In a study from November 2026, one needed 1.55 times as many demonstrations from unpractised people. As these also take longer, they are only worth it for less than a third of the wage. And mixing both was worse than calculated.
+- **Always the same way.** If one person goes left and the other right, once quickly and once slowly, the model has to learn all of this as well. One page of instructions for everybody saves weeks.
+
+**And how does one know when it's enough?** Not by the loss. In a study from October 2026 with 281 models and 1,700 real attempts, the loss on the test data *had nothing reliable to do with success*. The training loss goes on falling, and the robot gets worse. **Only one thing helps: let it work, and count.** With 20 attempts, one can see a big difference. For a small one, hundreds are needed.
+
+## Strengths and weaknesses
+
+| | Showing (imitation) | Practising (RL) |
+|---|---|---|
+| Needs | A person who can do it | A reward that is right, and somebody who tidies up |
+| Beginning | Something works after an hour | Nothing works for a long time |
+| Limit | Hardly better than the teacher | Can become better and faster |
+| Typical mistake | Gets lost and doesn't come back | Finds a loophole |
+| Good for | Folding, sorting, anything one can show but not describe | Walking, plugging in, balancing, anything one can measure |
+
+The question "which one is better?" is a trap. *Nearly everybody uses both, in this order.* A study from August 2026 shows why. A walking robot was to fetch a bowl:
+
+| | Success (simulation) |
+|---|---|
+| 5,000 demonstrations | 40% |
+| 50,000 demonstrations | 67% |
+| 150,000 demonstrations | 67% |
+| 150,000, then RL | **83%** |
+| 5,000, then RL | 42% |
+
+Read it from top to bottom. More data helps, and then it suddenly doesn't any more. *The demonstrations contained something that the robot couldn't see,* so it couldn't learn it, no matter how many there were. RL found a way of its own.
+
+And now the last row. The same RL, on a weak basis, brings almost nothing. If hardly any attempt succeeds, there is nothing that one could make more likely. **Showing gets you to the point where practising is worth it.**
+
+It doesn't always work, however. In November 2026, another group moved chess pieces with a cheap arm, and tried four ways of learning from its own attempts. *None was measurably better than simply copying.* They published it all the same. That deserves respect, and it is a good reason not to promise anything to your boss.
+
+**A rule of thumb for the beginning**
+
+1. Can a rule do it? Then a rule.
+2. Can somebody show it? 50 demonstrations, train, count.
+3. Look at *where* it fails. Record corrections exactly there. Two or three rounds.
+4. Does it stay at 80%, and can success be measured automatically? Then RL on top.
+
+**And Samira?** She let the arm work and only grabbed it when it drifted. After one morning, it managed the whole tray. In the third week, it was faster than she was. "It leaves out the wiping," she says. She has watched closely. *It had learned by practising that it gets the point even so.* Egg is dripping onto the tray and burning on. She changes the contract: minus one point per drip. Then she sits down, with a coffee, for the first time in thirty years at half past four.
+
+## Notebook
+
+In the notebook, you teach a small arm to brush. It needs no robot, no key and no GPU, and takes about 2 minutes. You will:
+
+- train a small network on demonstrations, and watch it get lost,
+- correct it, and compare with the same amount of ordinary data,
+- let it get stuck in a pause, and free it with chunks,
+- let it practise, once on a good basis and once from scratch.
+
+<OpenInColab notebook="notebooks/physical-ai/imitation-learning-rl.ipynb" />
+
+### Common mistakes
+
+- **Believing the test accuracy.** It was measured on the teacher's path.
+- **Recording more of the same** instead of what goes wrong.
+- **Deleting failed attempts** and rescues.
+- **Averaging two good ways.**
+- **Rewarding what is easy to measure** instead of what one wants.
+- **Beginning with RL** when somebody could simply show it.
+- **RL on a robot that never succeeds.**
+- **Comparing with ten attempts each.**
+- **Forgetting the teacher's wage.** Data isn't free, not even from colleagues.
+
+## Interview questions
+
+<InterviewQA lesson="25-imitation-learning-rl" />

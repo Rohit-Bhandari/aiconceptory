@@ -3,10 +3,223 @@ title: "Robotics basics for ML engineers"
 description: "Learn the robotics terms and concepts an ML engineer needs."
 id: "25-robotics-basics"
 number: "25.1"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 30
 difficulty: advanced
 topics: ["Perception","Control","Action spaces","Typical robot stack"]
 ---
+
+Ines has built recommender systems for six years. Since Monday, she has been working on a robot. It stands in the kitchen of a hospital, next to the belt on which the dirty dishes come back, and is supposed to take cups off it.
+
+Her model finds the cups in the camera picture. She has tested it on 5,000 pictures, and it is right 98 times out of 100. On Tuesday, she connects it to the arm.
+
+The arm reaches out. The gripper closes. *Next to the cup.* The cup travels on, falls off the end of the belt and breaks.
+
+Ines checks everything. The picture was sharp, the cup was recognised, the position was right to the millimetre. "The model was right," she says.
+
+Ruud, who has been repairing robots for twenty years, sweeps up the pieces. "It was," he says. **"Two tenths of a second ago."**
+
+In six years, it had never mattered to Ines *when* an answer came, as long as it came soon. And no answer had ever changed what she saw next. With a robot, both are different. That is what this lesson is about.
+
+By the end of it you will be able to:
+
+- explain how a robot knows where something is, and why it is never quite sure,
+- say what a control loop does, and why an old picture makes it swing,
+- choose what a model should output: angles, positions or small steps,
+- draw a robot's stack, from the slow model to the fast motors.
+
+*You need no mechanics for this. The canteen is invented, the studies are as of December 2026. How a robot learns movements comes in [25.2](/learn/frontier/physical-ai/imitation-learning-rl).*
+
+## Perception
+
+A robot has two kinds of senses:
+
+| | Tells it | Examples | How fast |
+|---|---|---|---|
+| **Outwards** | What is around me? | Camera, depth camera, laser scanner (lidar) | 10 to 60 times per second |
+| **Inwards** | How am I standing? | Angle of each joint, force, tilt | 100 to 1,000 times per second |
+
+The inward sense is called **proprioception**. You have it too: close your eyes and touch your nose. *You know where your hand is, without looking.* Keep this in mind, we'll need it in a moment.
+
+### "Where" always means "seen from where?"
+
+The model says: the cup is 60 cm in front of the camera, a little to the left. The arm can't do anything with that. It counts from its own base, and that is screwed to the table a metre away.
+
+Each part of a robot has its own **frame**: a zero point and three directions. Camera, base, gripper, belt. Converting from one to the other means turning and shifting. That is nothing but a little matrix arithmetic, *and it is where the first weeks of most robot projects go.*
+
+For the conversion, one has to know exactly how the camera is mounted. Measuring this is called **calibration**. What happens if somebody bumps into the camera?
+
+```python
+import math
+def to_base(x, z, tilt):                                      # seen from the camera: x to the side, z forwards (cm); the camera hangs 100 cm beside the base
+    a = math.radians(tilt); return 100 + x * math.cos(a) - z * math.sin(a), x * math.sin(a) + z * math.cos(a)
+right = to_base(-5, 60, 0)
+for tilt in (0.5, 1, 2, 3): p = to_base(-5, 60, tilt); print(f"camera turned by {tilt} degrees: the hand goes {math.dist(p, right):.1f} cm past the cup")
+# camera turned by 0.5 degrees: the hand goes 0.5 cm past the cup
+# camera turned by 1 degrees: the hand goes 1.1 cm past the cup
+# camera turned by 2 degrees: the hand goes 2.1 cm past the cup
+# camera turned by 3 degrees: the hand goes 3.2 cm past the cup
+```
+
+The model has made no mistake at all here. *And no test on pictures will ever find this one.* If a robot suddenly keeps missing by the same amount, look at the camera's mount first, and then at the model.
+
+### Never certain, but knowing how uncertain
+
+Every measurement trembles. The joint sensor says 30.1 degrees, then 29.9. The camera sees the cup jump to and fro by half a centimetre. And now and then, a tray gets in the way, and it sees nothing at all.
+
+A robot doesn't believe a single measurement. It keeps an estimate and does two things, over and over:
+
+1. **Predict.** "The belt runs at 12 cm per second. So the cup must be a little further now." The longer it doesn't look, the less certain it gets.
+2. **Correct.** A new measurement comes. The estimate moves towards it. *By how much depends on who is more trustworthy at the moment.*
+
+This is the **Kalman filter**. It sits in almost every robot, every drone and every telephone. Step 1 has a second benefit: with it, one can also calculate where the cup *will* be. Ines's model doesn't do that. It only says where it was.
+
+## Control
+
+A motor doesn't understand "go to 40 cm". It understands current. In between, there is a loop that never stops:
+
+<Mermaid chart={`flowchart LR
+  A["target"] --> B["how far away am I?"]
+  B --> C["turn motor<br/>a bit"]
+  C --> D["arm moves"]
+  D --> E["sensor:<br/>where am I now?"]
+  E --> B`} />
+
+This is **feedback**: act, look, correct. The simplest rule is, "the further away, the stronger". It is called P, for proportional. For many things, it's enough. But not for everything:
+
+<VideoEmbed id="wkfEZmsQqiA" title="Why the drone never gets to the top" credit="MATLAB" start={292} end={391} />
+
+For this, two more parts are added:
+
+- **P** looks at the *present*: how far away am I?
+- **I** looks at the *past*: have I been a little too low for some time? Then a bit more.
+- **D** looks at the *future*: am I approaching too fast? Then brake.
+
+Together, that is a **PID controller**. It is about a hundred years old, takes ten lines of code, and runs in nearly every joint in the world. No learned model has made it superfluous. *It is what carries out the wishes of the learned model.*
+
+### What an old picture does
+
+Now back to the cup. Try it out. The gripper closes after one second:
+
+<BeltCup />
+
+1. Begin with "at once". Push the slider up. With a camera this quick, strong correction is enough.
+2. Now "0.2 s late", as with Ines. Move the slider slowly from 1 to 20. First the hand is too slow, and then it swings. **There is no good position.** It sees that it is too far to the left, and corrects. But the picture is old. *It corrected that long ago.*
+3. Tick the first box. The hand now feels where it is, and doesn't have to wait for the camera. The swinging is gone. It runs neatly behind the cup, *exactly the distance that the cup has travelled in the meantime.*
+4. Tick the second one as well. Now the robot can calculate where the cup is by now. It gets it. **The model hasn't become a millisecond faster.**
+
+These two boxes are half of robotics: a quick loop with its own senses below the slow model, and a forecast to bridge the delay.
+
+How much does it matter in reality? In a study from November 2026, an arm was to catch a rolling ball, and began 0.2 seconds late. For 35 of the attempts, a model that didn't take this into account was sure: 99% would work. **63% did.** Another model that had learned to take the delay into account predicted 56%. *It wasn't better at catching. It was better at knowing.*
+
+## Action spaces
+
+A classifier outputs a class. What does a robot model output? This decision is called the **action space**, and it is one of the few that one can hardly reverse later: all the recorded data depends on it.
+
+**First question: joints or hand?**
+
+Your arm has seven angles: three in the shoulder, one in the elbow, three at the wrist. These are its **degrees of freedom**. If one knows all the angles, one knows where the hand is. That is easy, and it is called **forward kinematics**. The other way round, it gets difficult:
+
+<VideoEmbed id="aQT68qUj2dU" title="One point, two postures, or none" credit="The Synthetic Mind" start={175} end={223} />
+
+This is **inverse kinematics**: which angles bring the hand there? Two answers, infinitely many, or none.
+
+| The model outputs | Good | Bad |
+|---|---|---|
+| **Joint angles** | Clear, nothing to convert | Only fits this one arm. "10 cm to the left" is a different set of angles everywhere |
+| **Hand position** | Easy to understand, transferable to other arms | Something has to work out the angles, and near awkward postures it fails |
+
+**Second question: destination or step?**
+
+"Go to 40 cm" (absolute) or "go 2 cm further" (relative)? With small steps, the model has to learn less: "a bit closer to the cup" is the same everywhere. But mistakes add up. There is a trick in between: all the steps of a plan count from the *same* starting point, and not from one another.
+
+```python
+import random
+r = random.Random(1); N, STEPS = 5000, 50                     # a plan consists of 50 steps; each number that the model outputs is off by about 1 mm
+def spread(f): d = [f() for _ in range(N)]; return (sum(x * x for x in d) / N) ** .5
+chain = spread(lambda: sum(r.gauss(0, 1) for _ in range(STEPS)))                    # each step counts from the previous one
+start = spread(lambda: r.gauss(0, 1))                                               # each step counts from the beginning of the plan
+print(f"after {STEPS} steps: step by step {chain:.1f} mm off, counted from the start {start:.1f} mm off")
+# after 50 steps: step by step 7.2 mm off, counted from the start 1.0 mm off
+```
+
+What do the large studies say? One from February 2026, with more than 13,000 attempts on real robots: relative beats absolute, *counted from the beginning of the plan*. Joints are steadier, hand positions transfer better. Another one from October 2026, with a five-fingered hand and a plug: here, **absolute** brought up to 70 percentage points more for one kind of model.
+
+So who is right? Both, for their robot. *The honest answer in an interview is: "I'd begin with relative, and test the other one before I record 1,000 demonstrations."*
+
+**Third question: how often?** In a well-known experiment, people controlled a robot arm by hand, once at 50 commands per second and once at 5. With 5, they needed 62% longer. Fine work needs a high rate. But a large model can't think 50 times a second. How does this go together? With the last section.
+
+## Typical robot stack
+
+The answer is division of labour. A robot isn't a model. It's a company with a slow boss and quick hands:
+
+<Mermaid chart={`flowchart TB
+  A["<b>task</b><br/>'clear the belt'<br/>every few seconds"] --> B["<b>policy</b><br/>pictures to movements<br/>1 to 50 per second"]
+  B --> C["<b>smooth</b><br/>fill the gaps<br/>100 to 500 per second"]
+  C --> D["<b>motor control</b><br/>PID and friends<br/>500 to 1,000 per second"]
+  D --> E["arm, gripper"]
+  F["<b>guard</b><br/>limits, distance, emergency stop"] --> D
+  E -- "camera" --> B
+  E -- "joints" --> D`} />
+
+- **Policy** is the word for anything that turns an observation into an action. *This is where your model sits.* It doesn't output a single movement, but a small plan for the next half second. While the arm carries it out, the next one is calculated.
+- **Smoothing** turns 20 points into 500 small steps.
+- **Motor control** holds the arm on its course, even if somebody leans on it. It feels the joints and doesn't wait for anybody.
+- **The guard** stands outside. It doesn't ask what the policy intended. Too fast, too strong, too close to a person: stop. **"We've trained the model to be careful" is not a safety concept.** A model may be wrong. The guard has to hold even then.
+
+Classical robots have two more stations between seeing and moving: **planning** ("which way around the pan?") and a map of the surroundings. In a factory where everything always stands in the same place, this still beats any learned model. *Learning is worth it where things look different every time.* A policy that goes directly from the picture to the movement is called **end-to-end**.
+
+### ROS 2, in five sentences
+
+Most robots run on **ROS 2**. It isn't an operating system, although it is called one. It is a kind of telephone exchange for programs. Each program is a **node**. They talk in three ways:
+
+| | What for | In the canteen |
+|---|---|---|
+| **Topic** | A constant stream, to whoever wants to listen | Camera pictures, joint angles |
+| **Service** | A short question, a quick answer | "Is the gripper calibrated?" |
+| **Action** | A longer job, with progress, can be cancelled | "Clear this tray" |
+
+The current long-term version (December 2026) is called Lyrical Luth. The fastest loop usually doesn't run in it, but on a small computer of its own right at the arm. *A neural network that is sometimes late must not be able to delay the one that keeps the arm upright.*
+
+### What a good result means here
+
+In a comparison from December 2026, robots had to do 289 everyday tasks at a table. The scoring was the same for everybody:
+
+| | Tasks completed |
+|---|---|
+| Person with a remote control | 95.6% |
+| Best autonomous system | 81.1% |
+| Best one with **several** steps in a row | 37% or less |
+
+Look at the first row. *Even a person doesn't manage 100% with this arm.* If your robot is at 90%, ask first how many a person manages with the same hardware. And at the last row: grasping one cup is nearly solved. Clearing the table isn't.
+
+**And Ines?** She hasn't retrained her model. She has attached the time to every picture, asks the belt for its speed, and has left the last ten centimetres to the fast loop. On Thursday, the arm gets 46 cups out of 50. The other four are glasses. *Her model has never seen those from below, with a teabag in them.* That is a problem she knows. She smiles for the first time this week.
+
+## Notebook
+
+In the notebook, you build the canteen in small. It needs no robot, no key and no GPU, and takes about 2 minutes. You will:
+
+- turn camera pictures into positions, and find a bent camera by its trace,
+- follow a cup that disappears behind a tray, with a Kalman filter,
+- tune a controller, and see how the delay sets the limit,
+- let a slow policy and a fast loop work together.
+
+<OpenInColab notebook="notebooks/physical-ai/robotics-basics.ipynb" />
+
+### Common mistakes
+
+- **Only testing the model on pictures,** and never the robot.
+- **Forgetting when the picture was taken.** Every observation needs a time.
+- **Mixing up frames.** Left of the camera isn't left of the arm.
+- **Correcting more strongly** when the real problem is the delay.
+- **Choosing the action space last.** The data depends on it.
+- **Running everything in one loop,** as slow as its slowest part.
+- **Building safety into the model.**
+- **Believing 98%** without asking how many steps a task has.
+- **Learning what a rule can do.** A belt that always runs at the same speed needs no network.
+
+## Interview questions
+
+<InterviewQA lesson="25-robotics-basics" />

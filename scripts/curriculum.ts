@@ -395,8 +395,8 @@ export const curriculum: Tab[] = [
         ['real-time-voice-agents', 'Real-time voice agents', 'a', 'Design a real-time voice agent with low latency.', ['Streaming pipelines', 'Turn-taking and interruptions', 'Latency budgets', 'LiveKit and Pipecat'], 30],
       ]),
       mod(25, 'physical-ai', 'Physical AI', false, 'advanced', [
-        ['robotics-basics', 'Robotics basics for ML engineers', '', 'Learn the robotics terms and concepts an ML engineer needs.', ['Perception', 'Control', 'Action spaces', 'Typical robot stack']],
-        ['imitation-learning-rl', 'Imitation learning and RL for robots', '', 'Compare imitation learning and reinforcement learning for robots.', ['Behaviour cloning', 'RL for control', 'Data collection', 'Strengths and weaknesses']],
+        ['robotics-basics', 'Robotics basics for ML engineers', '', 'Learn the robotics terms and concepts an ML engineer needs.', ['Perception', 'Control', 'Action spaces', 'Typical robot stack'], 30],
+        ['imitation-learning-rl', 'Imitation learning and RL for robots', '', 'Compare imitation learning and reinforcement learning for robots.', ['Behaviour cloning', 'RL for control', 'Data collection', 'Strengths and weaknesses'], 30],
         ['vla-models', 'Vision-Language-Action models', '', 'Explain VLA models like RT-2, OpenVLA and pi0.', ['What a VLA does', 'RT-2 and OpenVLA', 'pi0-style models', 'Open problems']],
         ['world-models-sim-to-real', 'World models and sim-to-real', '', 'Explain world models and how simulation transfers to reality.', ['World models', 'Simulation', 'Sim-to-real gap', 'Domain randomisation']],
         ['embodied-agents', 'Embodied agents', '', 'See where embodied AI is heading.', ['Embodied agents', 'Language as an interface', 'Current limits', 'What to watch']],
