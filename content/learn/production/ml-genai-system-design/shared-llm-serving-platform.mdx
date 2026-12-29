@@ -3,10 +3,249 @@ title: "Shared LLM serving platform"
 description: "Design a multi-tenant LLM serving platform."
 id: "23-shared-llm-serving-platform"
 number: "23.25"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 25
+minutes: 30
 difficulty: advanced
 topics: ["Tenancy and quotas","Scheduling and batching","Routing and adapters","Cost attribution"]
 ---
+
+"Last Friday, 22:40, gate B 17," says the interviewer. "A passenger in a wheelchair asks our assistant on the display how she gets to her connecting flight. The answer usually comes after one second. *This time, it took almost eight minutes.* The flight was gone." She works for an airport. "We've looked for the fault for three days. There was none. No crash, no alarm. The graphics cards were 100% busy. **Finance had started summarising last year's invoices.**"
+
+"We have 40 teams, 30 models and 64 cards that belong to all of them," she says. "**Design a platform on which this doesn't happen.**"
+
+Samir could now talk about fast engines, about batches and caches. All of this is important, and none of it would have helped the woman. Her request was not slow. *It was standing in a queue behind 150 others.*
+
+"An airport knows this problem better than any computer scientist," he says. "You have crew lanes, family lanes, and somebody who calls out 'last call for Oslo'. *Who may go before whom, and who decides it?*"
+
+A shared platform is first of all a set of rules for sharing, and only then a machine. **It has to answer three questions: what exactly are we sharing out? What happens to what somebody does not use? And who pays?** If they are not answered on purpose, the queue answers them. And the queue always decides for whoever shouts the loudest.
+
+By the end of this lesson you will be able to:
+
+- say what a fair share is, and in which unit it is measured,
+- choose between fixed shares, borrowing and priorities,
+- accommodate thirty models, of which twenty-seven are almost never asked,
+- write a bill that brings teams to do the right thing by themselves.
+
+*The basics have their own lessons: what happens inside one engine in [10.3](/learn/llms/inference-serving/batching-pagedattention), the entrance in front of it in [22.3](/learn/production/llmops/llm-gateways), operating a cluster with adapters in [22.9](/learn/production/llmops/operating-self-hosted), and saving costs in [22.7](/learn/production/llmops/cost-engineering). The airport and its numbers are invented, the studies are as of December 2026.*
+
+## Tenancy and quotas
+
+### Minute 0 to 12
+
+> **Samir:** "Of the 40 teams: who is waiting for the answer? *A person, a program, or nobody?*"
+
+They sort the teams into three groups. It takes two minutes and is worth more than any formula:
+
+| Who is waiting | Example | What it needs |
+|---|---|---|
+| A person, standing | Gate display, wheelchair service | First word in under 1 second, always |
+| A person, sitting | Staff chat, help with writing code | A few seconds |
+| Nobody | Invoices, translating manuals | Finished by tomorrow morning |
+
+"Ask the teams themselves, and all 40 are in the first row," says the interviewer.
+
+"I know. So I won't ask 'how urgent?'. I'll ask: *who do you call if it takes ten minutes?* Whoever has to think about it is in the third row."
+
+### What is being shared?
+
+Suppose everybody may send 100 requests a minute. Is this fair?
+
+```python
+speed_in, speed_out, places = 8000, 25, 40                                   # tokens a second when reading (whole card) and writing (one request); places on a card
+print("                        words in   out   counted as   share of a card's minute   memory x time")
+for name, tin, tout in (("Which gate for Oslo?", 60, 40), ("Summarise this contract", 30_000, 300), ("Write me a program", 400, 6_000)):
+    seconds = tin / speed_in + tout / speed_out / places; hold = (tin + tout / 2) * (tin / speed_in + tout / speed_out)
+    print(f"{name:24s} {tin:7,d} {tout:6,d}   1 request {seconds / 60:18.2%} {hold / 1e3:18,.1f}")
+#                         words in   out   counted as   share of a card's minute   memory x time
+# Which gate for Oslo?          60     40   1 request              0.08%                0.1
+# Summarise this contract   30,000    300   1 request              6.75%              474.9
+# Write me a program           400  6,000   1 request             10.08%              816.2
+```
+
+*Three times "one request", and between the smallest and the largest lies a factor of more than 100.* So requests are the wrong unit. Tokens are better. But the third column shows that it also depends on what is scarce at the moment: computing time, or the memory in which the context of all the running requests is lying. The contract blocks an enormous amount of memory for a short time, the program a little of it for a long time.
+
+Samir's suggestion: **count tokens, with output weighing more than input** (*measured on one's own cards, here about eight times*), and in addition limit how many requests one team may have running at the same time. Each team can calculate the first with, and the second protects the memory.
+
+### Fixed walls, or borrowing?
+
+"Then each team simply gets one fortieth," says the interviewer.
+
+That is the safest solution and the most expensive one. At night, the gate assistant is sleeping, and finance could need its cards. A fixed wall protects, *and leaves everything behind it standing empty.* What everybody actually wants:
+
+- **A guaranteed share.** It is there whenever the team needs it.
+- **What is left over may be borrowed,** by anybody.
+- **Whoever comes back gets their share back,** quickly.
+
+In this talk, two engineers tell how they do exactly this for whole teams of researchers. Pay attention to who may interrupt whom at the end:
+
+<VideoEmbed id="O-OEqmvCkYg" title="Borrow what others don't use, and give it back" credit="CNCF" start={532} end={611} />
+
+A limit per team at the entrance is still needed. But it has a different job: *it protects against a program that has got stuck in a loop and is sending ten thousand requests.* It does not make the queue fair. That is done by somebody else.
+
+## Scheduling and batching
+
+### Minute 12 to 24
+
+A place becomes free. Whose request is next? That is the whole question. How to get from "whoever came first" to something better is shown here in less than a minute:
+
+<VideoEmbed id="LSxD8Z4L37Q" title="Who joins the next batch?" credit="Hitesh C." start={38} end={90} />
+
+The idea behind it is old and comes from network technology. Each team has its own queue. For each team, one counts how much it has already had. *The team that has had the least so far is next.* Whoever hands in 10,000 requests at once is then only waiting behind themselves.
+
+One small thing decides whether it works: **whoever was away may not save up credit.** Otherwise, a team comes back after its holiday, has a counter of zero, and blocks everybody for hours until it has "caught up".
+
+### Play with it
+
+It is Friday night, 22:32. Four teams, eight places. Translation and finance are just handing in their work for the night. Choose the rule.
+
+<GreedyNeighbour />
+
+What did you find?
+
+- **"First come, first served" keeps the gate waiting for almost eight minutes.** And the cards are 100% busy. *That was the Friday.*
+- **With fixed walls, nobody waits at the gate.** But 39% of the cards stand idle, and finance takes 25 minutes instead of under ten.
+- **One turn each sounds fair and isn't.** Translation has a third of the work of finance and is finished after it.
+- **By computing time, nearly everything is right.** Only: if all eight places are just being used by 20-second jobs, the gate waits for six seconds.
+- **Cutting long jobs into pieces** solves this as well. It costs almost nothing, as *nobody is waiting for finance.*
+
+Is this only a toy? In a study from September 2026, seven well-behaved customers and a greedy one shared a real card. With an ordinary engine, the slowest 1% of the well-behaved waited **512 seconds** for the first word, instead of 0.8 seconds alone. A method that fairly counts tokens still left them waiting for 171 seconds. *Fair over the whole hour is not fair in this second.* Only when the scheduler also set a deadline for each word, and reserved part of the memory for each customer, was it 1.1 seconds.
+
+So Samir writes down four stages, similar to what the company Cohere described for its own platform in June 2026:
+
+1. **At the entrance:** limit per team. If the queue is already too long for the promise, say so *at once*, instead of accepting and disappointing.
+2. **Which group?** Standing before sitting before nobody. But the last group always gets at least 5%, *otherwise it never gets finished.*
+3. **Which team in the group?** The one that has had the least, in tokens, weighted by its guaranteed share.
+4. **Which request of the team?** That is decided by the team itself. By deadline, then by arrival.
+
+> **Interviewer:** "And what is already running?"
+>
+> **Samir:** "Can be interrupted, if nobody is waiting for it. Its memory is thrown away and calculated again later. A few percent of work lost, against a missed flight."
+
+### Not everything in one pot
+
+Fair queues share out *time*. But some things cannot be shared out like this. A request with 100,000 words of context squeezes everybody else out of the memory, even if it is "its turn". So it goes to cards of its own. And the gate gets two cards that nobody else may ever use fully. *Not because it is needed for the average, but because a mistake in the scheduler may not strand a passenger.*
+
+## Routing and adapters
+
+### Minute 24 to 32
+
+"Thirty models," says the interviewer. "Three of them do almost everything. *But each of the others has somebody who can't live without it.*"
+
+This is so everywhere. At Alibaba's cloud, 94% of the models got only 1.35% of the requests. **For these, 17.7% of all graphics cards stood ready.** Together, they had almost nothing to do.
+
+How many cards do 27 such models really need?
+
+```python
+from math import comb
+def at_once(models, busy, miss): return next(k for k in range(models + 1) if 1 - sum(comb(models, i) * busy ** i * (1 - busy) ** (models - i) for i in range(k + 1)) <= miss)
+print("27 models, each on its own card: 27 cards")
+for busy in (.01, .03, .10): print(f"each one busy {busy:3.0%} of the time: on average {27 * busy:.1f} at once, {at_once(27, busy, .001)} cards are enough in 99.9% of moments")
+# 27 models, each on its own card: 27 cards
+# each one busy  1% of the time: on average 0.3 at once, 3 cards are enough in 99.9% of moments
+# each one busy  3% of the time: on average 0.8 at once, 5 cards are enough in 99.9% of moments
+# each one busy 10% of the time: on average 2.7 at once, 8 cards are enough in 99.9% of moments
+```
+
+*This only counts if they are not all busy at the same time.* An airport has its rush at six in the morning, for everybody at once. So look at the real times first.
+
+For this to work, a model has to get onto a card quickly. Alibaba changes models in the middle of a running answer, with up to seven per card, and in this way got from 1,192 cards to 213 for these models. One does not have to build this oneself. Samir offers four shelves:
+
+| Shelf | For whom | First word |
+|---|---|---|
+| Always on, several copies | The three large ones | Under 1 s |
+| Shared, always in memory | Small ones that are asked daily | Under 1 s |
+| In main memory, loaded on demand | The rare ones | 5 to 20 s, *and it says so* |
+| Switched off | Not asked for 60 days | After a request, next day |
+
+And before all this, one question to each of the 27 teams: *does it have to be a model of its own?* Often, a small adapter on top of one of the large models is enough, or simply a better prompt. Hundreds of adapters fit on one card ([22.9](/learn/production/llmops/operating-self-hosted)). But they are not all the same size either. In a study from 2025, large and small ones in the same batch slowed each other down so much that sorting them saved up to half of the cards.
+
+### Who may see what the neighbour asked?
+
+If two requests begin with the same text, the engine calculates it only once and remembers it. Between teams, this is a peephole. *If an answer comes suspiciously quickly, somebody has asked this before.* In this way, one can feel one's way to somebody else's text, piece by piece.
+
+At the airport, HR and the works council use the same platform. So the memory is separated by team. Only what is public anyway is shared, such as the standard introduction written by the platform itself. It costs some speed, and nobody has to explain later why it was "practically impossible".
+
+### New versions
+
+Forty teams, and one of the three large models gets a successor. Whoever simply exchanges it breaks something for at least five of them. So there are two names: `large-2026-11`, which never changes, and `large`, which always points to the newest. The old one stays for 90 days. *And each team sees on its own page how its own test questions do with the new one, before it has to.*
+
+## Cost attribution
+
+### Minute 32 to 38
+
+"And who pays?" asks the interviewer. "Today, the IT department. That's why everybody takes the largest model."
+
+> **Samir:** "Then the bill is the best scheduler we have. It works before the request is even sent."
+
+But what does one put on it? The cards cost the same, whether they are working or not:
+
+```python
+month = 64 * 1500                                                            # euros: 64 cards
+teams = {"gate": (.04, .10), "staff chat": (.12, .15), "code help": (.14, .15), "finance (night)": (.22, .02), "30 others": (.10, .18)}       # really used, guaranteed (shares of everything)
+used = sum(u for u, _ in teams.values()); print(f"used {used:.0%}, guaranteed {sum(g for _, g in teams.values()):.0%}, so a card costs {month / 64 / used:,.0f} euros per month of real work")
+print("                 only by use   use + guarantee")
+for n, (u, g) in teams.items(): fair = month * .5 * u / used + month * .5 * g / sum(g for _, g in teams.values()); print(f"{n:16s} {month * u / used:11,.0f} {fair:14,.0f}")
+# used 62%, guaranteed 60%, so a card costs 2,419 euros per month of real work
+#                  only by use   use + guarantee
+# gate                   6,194         11,097
+# staff chat            18,581         21,290
+# code help             21,677         22,839
+# finance (night)       34,065         18,632
+# 30 others             15,484         22,142
+```
+
+If one only divides by use, *finance pays for the cards that are kept free for the gate.* It only takes what is left over, and gets the highest bill. Next month, it moves its work to a service outside, the cards stay empty at night, and for everybody else it becomes more expensive.
+
+So the bill has two parts, like with electricity: **a basic price for what is kept ready for you, and a price for what you use.** Borrowed at night is cheap. This immediately changes how people behave:
+
+- Whoever asks for a large guarantee "to be on the safe side" pays for it every month.
+- Whoever marks everything as urgent pays the urgent price.
+- Whoever takes the large model for a yes-or-no question sees it on the first of the month.
+
+There is one more trap. In a batch, dozens of requests are calculated together. Who caused which part? Dividing by tokens is simple and not quite right: a word after a long context costs more than the same word after a short one. In a study from August 2026, a method that takes this into account made mistakes that were up to four times smaller. *For the monthly bill, most of it evens out. For deciding in this second who gets less, it does not.*
+
+### Minute 38 to 45: the four follow-up questions
+
+Cover up the right-hand column first:
+
+| Question | Samir's answer in brief |
+|---|---|
+| "What do you show on the dashboard?" | "Waiting time *per team*, the slowest 5%. Not utilisation. On Friday, it was at 100%, and that was the problem." |
+| "All teams together need more than there is." | "Then it's no longer a question of technology. Each team has its guarantee. Above it, the order that the management has signed *in quiet times*. And the queue says honestly: two hours." |
+| "When does a team get cards of its own?" | "If it uses them for more than half of the day, or if the law demands it. Not if it shouts." |
+| "Why not simply buy from a provider?" | "For the 27 rare ones, perhaps. I'd calculate it for each model. The entrance stays the same, so no team notices." |
+
+The whole board at the end:
+
+> **First** who is waiting: standing, sitting, nobody? · **Unit** tokens, output weighs more; and how many at once · **Share** guaranteed, borrow the rest, give it back quickly · **Entrance** limit against loops; say no at once · **Queue** group, then the team that has had the least, then its own order · **No credit** for having been away · **Long jobs** in pieces, interruptible; very long contexts on their own cards · **Rare models** four shelves; ask first whether an adapter is enough · **Memory** separated by team · **Names** one that never changes, one that points to the newest · **Bill** basic price and use; night is cheap · **Dashboard** waiting time per team, not utilisation
+
+**And gate B 17?** The new rules have been running since March. In April, finance summarised its invoices again, this time those of two years. It took eleven minutes longer than before, and nobody in finance noticed. At the same time, a passenger was standing at gate B 17 and typed: "wheelchair oslo quick". The answer came after 0.7 seconds. *She never found out that there were 300 invoices standing in line behind her.* That is what a good queue looks like.
+
+## Notebook
+
+In the notebook, you share a computer between the departments of a small zoo. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- see how one department makes all the others wait, and why the average hides it,
+- build a fair queue yourself, and find the mistake with the saved-up credit,
+- compare fixed shares with borrowing over a whole day,
+- divide the bill in three ways, and see who changes their behaviour.
+
+<OpenInColab notebook="notebooks/system-design/shared-llm-serving-platform.ipynb" />
+
+### Common mistakes
+
+- **Beginning with the engine,** and not with who is waiting.
+- **Being proud of 100% utilisation.**
+- **Counting requests.** One can be a hundred times as large as another.
+- **Believing that a limit at the entrance makes the queue fair.**
+- **Fixed walls** everywhere, and buying more cards because of it.
+- **Credit for those who were away.**
+- **A card for each model,** however rarely it is asked.
+- **A shared memory** between teams that may not know anything about each other.
+- **A bill only by use.** Then those who fill the gaps pay for those who make them.
+
+## Interview questions
+
+<InterviewQA lesson="23-shared-llm-serving-platform" />

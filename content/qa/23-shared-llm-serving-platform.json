@@ -1,0 +1,311 @@
+{
+  "lesson": "23-shared-llm-serving-platform",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "ten-thousand-from-one-customer",
+      "tier": "must",
+      "question": "Several customers share one language model on the same cards. One of them suddenly sends 10,000 requests, another one five. What happens, and what do you build so that the five are not left waiting?",
+      "tests": "Noisy neighbour; admission limit ≠ fairness; per-tenant queue; DRR/VTC; unit tokens in+out; weights; no credit; memory/KV; deadline; long context isolation; metrics per tenant; code.",
+      "answer": "**With one common queue, the five stand behind the 10,000. A limit at the entrance makes the damage smaller, but does not remove it. The solution is one queue per customer, and whoever has had the least so far is next. Then the large customer is only waiting behind themselves.**\n\n**Three protections, for three different things**\n\n| Protection | Against | Does not help against |\n|---|---|---|\n| Limit per customer at the entrance | Loops, unpaid use | A customer who sends a lot *and is allowed to* |\n| One queue per customer | Pushing in | A single gigantic request |\n| Memory reserved per customer | Being squeezed out of the memory | Too few cards |\n\n**The queue, as small as possible:**\n\n```python\nfrom collections import deque\nclass Fair:\n    def __init__(s, weight): s.q, s.had, s.weight = {c: deque() for c in weight}, dict.fromkeys(weight, 0.0), weight\n    def add(s, c, cost):\n        busy = [s.had[k] for k, q in s.q.items() if q]\n        if not s.q[c] and busy: s.had[c] = max(s.had[c], min(busy))                                                   # whoever was away does not bring credit back\n        s.q[c].append(cost)\n    def next(s):\n        c = min((k for k, q in s.q.items() if q), key=lambda k: s.had[k]); cost = s.q[c].popleft(); s.had[c] += cost / s.weight[c]; return c, cost\nf = Fair({\"large\": 1, \"small\": 1, \"pays double\": 2})\nfor _ in range(10_000): f.add(\"large\", 800)\nfor _ in range(5): f.add(\"small\", 800)\nfor _ in range(9): f.add(\"pays double\", 800)\norder = [f.next()[0] for _ in range(18)]; print(\" \".join(o[0] for o in order)); print(\"the last of the five small ones is number\", max(i for i, o in enumerate(order) if o == \"small\") + 1, \"instead of number 10,005\")\n# l s p p l s p p l s p p l s p p l s\n# the last of the five small ones is number 18 instead of number 10,005\n```\n\n*p gets two turns for each one of the others, as it pays for this.*\n\n**What is a \"cost\"?** Not the number of requests. One of them can be a hundred times as large as another. I take tokens, and output counts several times as much as input. I do not know the output beforehand. So I first charge an estimate, and correct it at the end.\n\n**Two traps**\n- **Credit.** Without the marked line, a customer who was away for a week blocks everybody else for hours.\n- **Fair on average, unfair now.** In a study from September 2026, a greedy customer shared a card with seven well-behaved ones. With an ordinary engine, their slowest 1% waited 512 seconds instead of 0.8. Counting tokens fairly: still 171 seconds. With a deadline per word and memory reserved per customer: about one second. *So I do not only test the average share, but the slowest waiting time of the quietest customer.*\n\n**One request with 100,000 words of context** is not solved by any queue. It takes the memory away from everybody. It goes onto cards of its own, or is told beforehand what it costs.\n\n**What I watch:** waiting time per customer (*the slowest 5%*), share received against share promised, how often somebody was squeezed out of the memory. Utilisation comes last. It was at 100% as well when everything was going wrong.",
+      "followUps": [
+        "The large customer opens 50 accounts. What does your queue do now?",
+        "The output becomes ten times as long as estimated. Who pays for this?",
+        "When would you give a customer cards of their own?"
+      ],
+      "mistakes": [
+        "Only a limit at the entrance.",
+        "Counting requests.",
+        "Looking at utilisation."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2609.18112",
+        "https://cohere.com/blog/serving-fairness",
+        "https://arxiv.org/abs/2401.00588",
+        "https://sharpbyte-site.pages.dev/learn/interview-ready/design/section-10-multi-tenancy-platform",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/shared-llm-serving-platform"
+      ],
+      "reported": []
+    },
+    {
+      "id": "videos-on-every-card",
+      "tier": "must",
+      "question": "Users order videos that a model calculates. Each order needs a whole card for several minutes. Nobody is to be able to occupy everything. Design the system. The interviewer mainly wants to know what happens when something breaks.",
+      "tests": "API submit/status/cancel; durable queue DB; lease+heartbeat; fencing token; retry classes; poison; fair queue per user + concurrency cap; no preemption or checkpoints; output upload idempotent; scheduler failover; ETA; GPU health; safety check; cost of lost work; code lease/fencing.",
+      "answer": "**The order is safe in a database before the user sees \"accepted\". A card only ever borrows an order, for a short time, and has to keep saying \"I'm still alive\". If it goes quiet, somebody else gets the order. And the late result of the first one is not accepted any more.**\n\n**The path**\n1. Order arrives, check: allowed content, enough credit, not too many already waiting. Store, return a number.\n2. The distributor picks: *whose turn is it?* One queue per user, whoever has used the least card time is next. In addition, nobody has more than, say, three at the same time.\n3. A card takes the order with a loan until 12:03:30, and extends it every 20 seconds.\n4. Finished: put the video into storage, *then* write \"finished\" into the database, in a single step and only with a valid loan.\n5. The user is told, or asks.\n\n**The most interesting mistake: the card was not dead, only slow.**\n\n```python\nclass Orders:\n    def __init__(s): s.o = {}\n    def new(s, id): s.o[id] = dict(state=\"waiting\", loan=0, until=0, result=None, tries=0)\n    def take(s, now):\n        for id, o in s.o.items():\n            if o[\"state\"] == \"waiting\" or (o[\"state\"] == \"running\" and o[\"until\"] < now):\n                if o[\"tries\"] == 3: o[\"state\"] = \"failed\"; continue\n                o.update(state=\"running\", loan=o[\"loan\"] + 1, until=now + 60, tries=o[\"tries\"] + 1); return id, o[\"loan\"]\n    def alive(s, id, loan, now):\n        o = s.o[id]; ok = o[\"state\"] == \"running\" and o[\"loan\"] == loan\n        if ok: o[\"until\"] = now + 60\n        return ok\n    def done(s, id, loan, video):\n        o = s.o[id]\n        if o[\"state\"] != \"running\" or o[\"loan\"] != loan: return \"refused, somebody else has it\"\n        o.update(state=\"finished\", result=video); return \"accepted\"\ns = Orders(); s.new(\"cat on a surfboard\")\na = s.take(0); print(\"card A takes\", a); print(\"A is alive at 30:\", s.alive(*a, 30)); print(\"A's network fails. At 80:\", s.take(80)); b = s.take(95); print(\"At 95, card B takes\", b)\nprint(\"A comes back and is finished:\", s.done(*a, \"video from A\")); print(\"B:\", s.done(*b, \"video from B\")); print(s.o[\"cat on a surfboard\"][\"result\"])\n# card A takes ('cat on a surfboard', 1)\n# A is alive at 30: True\n# A's network fails. At 80: None\n# At 95, card B takes ('cat on a surfboard', 2)\n# A comes back and is finished: refused, somebody else has it\n# B: accepted\n# video from B\n```\n\n*The number of the loan rises each time.* So one always knows who is the current one. Without it, two videos arrive, and the user is charged twice.\n\n**What can break?**\n\n| What | What happens |\n|---|---|\n| Card dies | Loan expires, next one takes over. Minutes lost, not the order |\n| Card calculates rubbish | Its last ten results are checked. Take it out |\n| The order itself kills every card | After three attempts: \"failed\", and a person looks |\n| Distributor dies | A second one takes over. Everything is in the database, *nothing only in its memory* |\n| Storage does not answer | Keep the video on the card and try again, do not calculate anew |\n\n**Fair:** by card time, not by orders. Whoever wants 30-second videos is next less often than somebody with 5-second ones. Paying users have a larger weight, but free ones always get a small share. *Otherwise \"waiting\" becomes \"never\", and nobody has decided this.*\n\n**Interrupting?** Five minutes of work would be thrown away. So no, except if the model can store an intermediate state. A cancelled order, though, is stopped at once.\n\n**What the user sees:** place in the queue and an honest time. Calculated from the orders in front of them *in their turn*, not from the total number.\n\n**I watch:** waiting time per group of users, share of card time that was thrown away, orders with more than one attempt *per card*. The last number finds the broken card before anybody complains.",
+      "followUps": [
+        "A card needs two minutes to load the model. What does this change in the distribution?",
+        "The user presses \"cancel\" in the last second. What happens?",
+        "Twice as many orders as cards, for days. What do you do?"
+      ],
+      "mistakes": [
+        "The order only in the memory.",
+        "Trusting that a silent card is dead.",
+        "Trying again without end."
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=O-OEqmvCkYg",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/shared-llm-serving-platform"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-text-to-video-gpu-job-scheduler-with-one-gpu-per-task-and-fair-queueing"
+        }
+      ]
+    },
+    {
+      "id": "what-does-one-question-cost",
+      "tier": "must",
+      "question": "The platform has 64 graphics cards for 40 teams. The bill is one large sum. How do you divide it up so that it is fair, and so that the teams behave sensibly?",
+      "tests": "Showback→chargeback; reserved+used; idle allocation; input/output weights; cached; batch attribution; night price; stability; unit price; tags; overhead; gaming; code incentives; LLMVisor.",
+      "answer": "**A bill is not there to be fair to the last cent. It is there so that the teams do the right thing by themselves. So I first ask: what do we want them to do? Then I set prices, not the other way round.**\n\n**What do I want?** Small model if it is enough. Large jobs at night. Only reserve what is really needed. Short prompts. *And nobody is to leave because the bill punishes them for filling gaps.*\n\n**Three ways of dividing, one month:**\n\n```python\nmonth = 96_000; teams = {\"gate\": dict(used=4, night=0, kept=10), \"code help\": dict(used=14, night=0, kept=15), \"invoices\": dict(used=4, night=18, kept=2)}\ntot = lambda k: sum(t[k] for t in teams.values())\na = {n: month * (t[\"used\"] + t[\"night\"]) / (tot(\"used\") + tot(\"night\")) for n, t in teams.items()}\nb = {n: month * t[\"kept\"] / tot(\"kept\") for n, t in teams.items()}\npoints = {n: t[\"kept\"] * 1.0 + t[\"used\"] * 1.0 + t[\"night\"] * .3 for n, t in teams.items()}; c = {n: month * p / sum(points.values()) for n, p in points.items()}\nprint(\"            by use   by reservation   both, night cheap\")\nfor n in teams: print(f\"{n:10s} {a[n]:7,.0f} {b[n]:16,.0f} {c[n]:20,.0f}\")\nmoved = teams[\"invoices\"][\"night\"]; print(f\"if the invoices leave because of the first bill, the use of the cards falls from {tot('used') + tot('night')} to {tot('used')}, and the price for everybody else rises by {(tot('used') + tot('night')) / tot('used') - 1:.0%}\")\n#             by use   by reservation   both, night cheap\n# gate         9,600           35,556               24,706\n# code help   33,600           53,333               51,176\n# invoices    52,800            7,111               20,118\n# if the invoices leave because of the first bill, the use of the cards falls from 40 to 22, and the price for everybody else rises by 82%\n```\n\n*By use:* the night worker pays the most, although they only take what would otherwise stand empty. *By reservation:* whoever reserves little and uses a lot travels for free. *Both:* a basic price for \"kept ready for you\", a price for use, and night is cheap.\n\n**What is on each request?** Team, purpose, model, input, output, from the memory or not. Without the first two, a request is refused. *This rule must be there from the first day. Adding it later takes a year.*\n\n**Prices in tokens,** as teams can calculate with them. Output costs more than input, measured on our own cards. The price is fixed for three months. If it changed with utilisation, nobody could plan.\n\n**What do I do with the difference?** In the end, there is always something left over: cards for emergencies, broken ones, tests. That is the platform's own cost, and it stands on the bill *by name*. \"11% reserve\". If I hide it in the price, somebody compares it with a provider and thinks we are bad at our job.\n\n**Step by step**\n1. Two months of only showing: \"This is what it would have cost.\" The largest savings come here, *out of pure surprise*.\n2. Then real bills, with an allowance for small teams. Nobody is to avoid trying something out because of 40 euros.\n3. Warning at 80% of the budget, to a person with a name.\n\n**What will be tried?** \"Everything is a test\", \"that wasn't us\", ten small requests instead of a large one. For the first two, the purpose is linked to the key and not typed in by hand.\n\n**Is dividing by tokens exact?** Not quite, as a token after a long context costs more. For single requests, better methods make up to four times smaller mistakes. For a monthly bill, I leave it, *because a simple formula that everybody understands is worth more than an exact one that nobody believes.*",
+      "followUps": [
+        "A team halves its tokens and still pays the same. How do you explain this?",
+        "Finance wants the bill by customer, not by team. What do you need for this?",
+        "The price of the provider outside falls by half. What happens to your platform?"
+      ],
+      "mistakes": [
+        "Dividing only by use.",
+        "Prices that change every week.",
+        "Hiding the reserve."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2608.08382",
+        "https://ml-interview-roadmap.vercel.app/case-studies/multi-tenant-ai-platform",
+        "https://sharpbyte-site.pages.dev/learn/interview-ready/design/section-10-multi-tenancy-platform",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/shared-llm-serving-platform"
+      ],
+      "reported": []
+    },
+    {
+      "id": "three-models-do-everything",
+      "tier": "must",
+      "question": "You are to offer 30 models. Three of them get nearly all the requests, the others only a few per hour. A card for each one is too expensive. What do you do?",
+      "tests": "Long tail; Aegaeon stats; ask necessity: LoRA/prompt/merge; tiers hot/warm/cold; load time estimate; packing; correlation of demand; eviction; honest latency; retire; external API; code sim.",
+      "answer": "**First I ask whether there have to be 30. Then I sort the rest by how long one may wait for the first word. And only what is left over do I pack tightly onto a few cards.**\n\n**How common is this?** At Alibaba's cloud, 94% of the models received only 1.35% of the requests, and 17.7% of the cards stood ready for them. With shared cards, 1,192 became 213 for a group of these models.\n\n**Step 1: do we need it at all?**\n\n| Reason for the model | Usually enough |\n|---|---|\n| \"Ours knows our technical terms\" | A small adapter on the large model |\n| \"It answers in our format\" | A better prompt, fixed output format |\n| \"It was the best one last year\" | The current large one, *shown with their own test questions* |\n| \"Data must not leave the building\" | None of the others does either |\n| It is really something else (speech, pictures) | Keeps its place |\n\nExperience says that of 27, perhaps ten remain.\n\n**Step 2: how long does loading take?** Weights divided by speed. 16 GB from the main memory: 2 seconds. From the disk: 5 to 10. From the network: a minute. *So everything that is rare lies in the main memory, not on the card.* Main memory is cheap.\n\n**Step 3: how many places does it need?**\n\n```python\nimport random\ndef day(places, models=10, gap=900, work=20, load=3, seed=1):\n    r = random.Random(seed); ev = sorted((t, m) for m in range(models) for t in [sum(r.expovariate(1 / gap) for _ in range(k)) for k in range(1, 97)] if t < 86400); free, on, wait, loads = [0.0] * places, [None] * places, [], 0\n    for t, m in ev:\n        i = next((i for i in range(places) if on[i] == m and free[i] <= t), None)\n        if i is None: i = min(range(places), key=lambda i: free[i])\n        start = max(t, free[i]); fresh = on[i] != m; loads += fresh; wait.append(start - t + load * fresh); free[i] = start + load * fresh + work; on[i] = m\n    wait.sort(); return len(ev), loads / len(ev), sum(wait) / len(wait), wait[int(.95 * len(wait))]\nprint(\"places   requests   had to load   average wait   slowest 5%\")\nfor p in (1, 2, 3, 5, 10): n, l, a, s = day(p); print(f\"{p:6d} {n:10d} {l:13.0%} {a:12.1f} s {s:11.1f} s\")\n# places   requests   had to load   average wait   slowest 5%\n#      1        917           91%          6.6 s        24.0 s\n#      2        917           85%          2.8 s         3.0 s\n#      3        917           75%          2.3 s         3.0 s\n#      5        917           57%          1.7 s         3.0 s\n#     10        917            7%          0.2 s         3.0 s\n```\n\n*Three places instead of ten, and one waits for a few seconds.* For something that is asked four times an hour, this is acceptable, if the screen says \"I'm being woken up\" and does not just stay blank.\n\n**The assumption behind it:** the ten do not all want something at the same moment. So I look at the real times. Models that belong together (*monthly closing!*) go onto different cards.\n\n**Who has to leave the card?** Whoever has not been asked for the longest, *weighted by how long it takes to load again*. And nobody who has only just come, otherwise two models push each other out all day long.\n\n**Step 4: a rule for the end.** Not asked for 60 days: goes to the archive, the team gets an e-mail beforehand. A model without a team that is responsible for it is not accepted in the first place. *Otherwise there will be 60 next year.*\n\n**And for the really rare ones:** ask what a provider charges per token. Four requests an hour can cost a few euros a month there, against a share in a card. Same entrance, so nobody notices the difference.",
+      "followUps": [
+        "A rare model is suddenly mentioned in the news. What happens in the next ten minutes?",
+        "Two of the rare ones need four cards each. What does this change?",
+        "How do you persuade a team to give up \"its\" model?"
+      ],
+      "mistakes": [
+        "Packing before asking.",
+        "Reserving a card for each one.",
+        "Not telling the user that something is loading."
+      ],
+      "sources": [
+        "https://ennanzhai.github.io/pub/sosp25-aegaeon.pdf",
+        "https://arxiv.org/abs/2505.04021",
+        "https://arxiv.org/abs/2612.32713",
+        "https://arxiv.org/abs/2511.22880",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/shared-llm-serving-platform"
+      ],
+      "reported": []
+    },
+    {
+      "id": "never-below-zero",
+      "tier": "often",
+      "question": "Several services use up the quota of the same user. The balance must never fall below zero, not even if a hundred requests arrive in the same millisecond. Design the service. What do you do about one single, extremely active user?",
+      "tests": "Atomic conditional decrement; reserve/commit/release; idempotency; expiry of reservation; hot key: split into leases to services; trade latency; strong consistency; LLM unknown cost; fail closed/open; audit ledger; code concurrency+lease.",
+      "answer": "**Checking and deducting have to be one step. If a service first asks \"is there enough?\" and then deducts, somebody else gets in between. As nobody knows beforehand with language models what a request will cost, I first reserve the maximum, and give back the rest.**\n\n```python\nimport threading, time\nclass Quota:\n    def __init__(s, left): s.left, s.held, s.seen, s.lock = left, {}, {}, threading.Lock()\n    def hold(s, id, n):\n        with s.lock:                                                                                                    # in a database: UPDATE ... SET left = left - n WHERE left >= n\n            if id in s.seen: return s.seen[id]                                                                          # the same request again: the same answer\n            ok = s.left >= n; s.seen[id] = ok\n            if ok: s.left -= n; s.held[id] = n\n            return ok\n    def settle(s, id, used):\n        with s.lock:\n            if id in s.held: s.left += s.held.pop(id) - used\ndef careless(box, n):\n    if box[0] >= n: time.sleep(.0005); box[0] -= n\ndef all_at_once(f, k=100): t = [threading.Thread(target=f, args=(i,)) for i in range(k)]; [x.start() for x in t]; [x.join() for x in t]\nbox = [1000]; all_at_once(lambda i: careless(box, 50)); print(\"check, then deduct: below zero?\", box[0] < 0)\nq = Quota(1000); ok = []; all_at_once(lambda i: ok.append(q.hold(i, 50))); print(\"in one step:\", sum(ok), \"of 100 accepted, left:\", q.left)\n[q.settle(i, 20) for i in list(q.held)]; print(\"after settling (20 used, not 50):\", q.left, \"| the same request again:\", q.hold(0, 50) in (True, False) and q.left)\n# check, then deduct: below zero? True\n# in one step: 20 of 100 accepted, left: 0\n# after settling (20 used, not 50): 600 | the same request again: 600\n```\n\n**The path of a request:** hold the maximum (*input + largest permitted output*) → calculate → settle with what was really used. Three things belong to it:\n- Each step has a number, so that a repetition does not deduct twice.\n- A hold **expires** after ten minutes. Otherwise, a crashed service keeps the money forever.\n- Every change is a line in a book, never only a new number. The balance is the sum. Then every dispute can be explained.\n\n**One user with 20,000 requests a second** brings a single line in the database to its knees. Then I give out *packets*: each service gets 1,000 tokens in advance, deducts locally, and fetches the next packet. The sum of all the packets is never larger than the quota, so it never falls below zero.\n\n| | Each one individually | Packets |\n|---|---|---|\n| Never below zero | Yes | Yes |\n| Speed | One question each time | Hardly any questions |\n| Price | Hot line | At the end, tokens lie around in other services: *\"empty\", although there are 3,000 left* |\n\nSo the packets become smaller towards the end. With the last 5%, everything is asked for individually again.\n\n**What if the quota service fails?** That has to be decided by somebody *beforehand*. For a free tier: refuse. For the gate assistant: let through and write it down, up to a fixed limit. \"Strict\" and \"always available\" cannot both be had, and an honest candidate says so.\n\n**Consistency:** one user always lives on one database node, with a copy that takes over. Different users have nothing to do with each other. So the whole thing grows by simply dividing up users.",
+      "followUps": [
+        "Holding the maximum blocks a lot. Users see \"used up\", although half is still there. What do you do?",
+        "The quota is renewed at midnight. In which time zone, and what about running requests?",
+        "Somebody buys more in the middle of a request. What happens?"
+      ],
+      "mistakes": [
+        "Checking and deducting separately.",
+        "No expiry for holds.",
+        "Saying nothing about failure."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/shared-llm-serving-platform"
+      ],
+      "reported": [
+        {
+          "company": "Snowflake",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-shared-user-quota-service-that-never-overdraws"
+        }
+      ]
+    },
+    {
+      "id": "credit-that-expires",
+      "tier": "often",
+      "question": "Teams get credits for card time: each has an amount and is valid from one day to another. They overlap. Consumption and new credits do not arrive in the order in which they happened. Write a class: add, consume, query the balance for a time.",
+      "tests": "Apply on arrival; grants list; active filter; sort by end then id; all or nothing; duplicate id ignored; inclusive; code; complexity heap/sorted; ledger; semantic oddities: late grant doesn't revive failed; tests.",
+      "answer": "**I first clarify one single thing: does \"out of order\" mean that I have to recalculate the past? Here, no. Each call counts for the state in which it arrives. The time stamp only decides which credits are valid. That makes the task easy, and I say aloud what it means.**\n\n**Rules:** the credit that expires first is used first (*otherwise it goes to waste*). If two expire on the same day, the smaller number. If all of them together are not enough, *nothing* is taken.\n\n```python\nclass Credits:\n    def __init__(s): s.g = {}                                                                                        # id -> [start, end, left]\n    def add(s, id, start, end, amount):\n        if id not in s.g: s.g[id] = [start, end, amount]\n    def _valid(s, t): return sorted((e, i) for i, (b, e, left) in s.g.items() if b <= t <= e and left)\n    def balance(s, t): return sum(s.g[i][2] for _, i in s._valid(t))\n    def use(s, t, amount):\n        if s.balance(t) < amount: return False\n        for _, i in s._valid(t):\n            take = min(amount, s.g[i][2]); s.g[i][2] -= take; amount -= take\n            if not amount: break\n        return True\nc = Credits(); c.add(1, 0, 30, 100); c.add(2, 10, 20, 50)\nprint(\"day 15:\", c.balance(15)); print(\"use 70 on day 15:\", c.use(15, 70), \"-> left on day 15:\", c.balance(15), \", on day 25:\", c.balance(25))\nprint(\"use 90 on day 25:\", c.use(25, 90), \"(only\", c.balance(25), \"there, so nothing is taken)\"); c.add(3, 20, 40, 60); print(\"a credit arrives late, now:\", c.balance(25)); print(\"the same again:\", c.use(25, 90), c.balance(25))\nc.add(3, 0, 99, 999); print(\"id 3 a second time is ignored:\", c.balance(25)); print(\"the last day still counts:\", c.balance(40), \"| the day after:\", c.balance(41))\n# day 15: 150\n# use 70 on day 15: True -> left on day 15: 80 , on day 25: 80\n# use 90 on day 25: False (only 80 there, so nothing is taken)\n# a credit arrives late, now: 140\n# the same again: True 50\n# id 3 a second time is ignored: 50\n# the last day still counts: 50 | the day after: 0\n```\n\n**Going through it:** of the 70 on day 15, 50 come from credit 2 (*it expires first*) and 20 from credit 1.\n\n**What this meaning brings with it,** and what I would ask the interviewer about: the 90 were refused, although credit 3 had in fact been given *before* this. It was only delayed on the way. If this is to be corrected later, one needs something different: store all the events, and recalculate from the point at which something was inserted. That is more expensive, *and it changes answers that somebody has already received.* In accounting, one usually does not do this. One writes a correction.\n\n**Effort.** Each call goes through all the credits and sorts them. With a few dozen per team, this is right, and nothing faster is needed. If somebody has 100,000: a list sorted by end, with which one begins at the first one that is still valid, and throws away empty ones.\n\n**Where people lose points**\n- Deducting first, then noticing that it is not enough. *Then half is gone.* First check, then deduct.\n- \"Until\" includes the last day. One test for exactly this day.\n- An `add` with a known number is ignored, even if the amount is different. I would log this, as it is probably a mistake.\n- Amount 0, unknown time, negative amount: ask, then a line each.\n\n**Tests:** the example above, and one with random calls against a second, very simple version that stores each single credit unit separately. If both agree 10,000 times, I believe it.\n\n**In real life,** whole units instead of decimal numbers, one lock per team, and a book with every movement. *With money, the question is never \"how much is left?\", but \"why?\".*",
+      "followUps": [
+        "Credits can be given back. Into which grant do they go?",
+        "Two calls arrive at exactly the same time. What do you need?",
+        "The team wants a warning ten days before something expires. How do you calculate how much will expire?"
+      ],
+      "mistakes": [
+        "Deducting before checking.",
+        "Taking the oldest one instead of the one that expires first.",
+        "Recalculating the past without having been asked."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/shared-llm-serving-platform"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-gpu-credit-system-with-overlapping-expiring-grants-and-out-of-order-events"
+        }
+      ]
+    },
+    {
+      "id": "nobody-knows-how-long",
+      "tier": "often",
+      "question": "Different people hand in jobs to a small common group of computers. Some take a minute, others a day, and nobody knows this beforehand. How do you distribute them so that it is fair and nobody waits forever? It should stay simple.",
+      "tests": "Small scale → DB queue single scheduler; fairness per submitter by consumed time; concurrency cap; non-preemptive convoy effect; reserve short lane by timeout and requeue (multilevel feedback) ; at-least-once, lease; retries; starvation proof; code sim of policies; don't overbuild.",
+      "answer": "**One database, one small program that distributes, and a counter per person: how much computing time have you had so far? Whoever has had the least gets the next free computer. As nobody knows how long something takes, I do not guess. I count afterwards.**\n\n**First, what does fair mean here?** Fair between people, not between jobs. Otherwise, whoever cuts their work into 500 pieces wins. I would say this and have it confirmed.\n\n**What nobody mentions gladly:** if four day-long jobs are running on four computers, *even the fairest queue does not help*. Somebody with a one-minute job waits until tomorrow. For this, there are two simple means:\n\n```python\nimport random\ndef run(policy, seed=4, machines=4):\n    r = random.Random(seed); jobs = [(0, \"Ida\", 600) for _ in range(12)] + [(30 + 25 * i, \"Ben\", 2) for i in range(40)]; q = [[a, w, d] for a, w, d in jobs]; free = [0] * machines; used = {\"Ida\": 0, \"Ben\": 0}; wait = []; end = 0\n    running = {\"Ida\": []}; t = 0\n    while q:\n        for m in range(machines):\n            if free[m] > t: continue\n            can = [j for j in q if j[0] <= t]\n            if policy == \"one kept for short ones\" and m == 0: can = [j for j in can if len(j) == 3]                       # machine 0: whoever is not finished after 10 minutes goes to the back\n            if policy != \"first come\" : running[\"Ida\"] = [e for e in running[\"Ida\"] if e > t]\n            if policy == \"at most 3 at once\": can = [j for j in can if j[1] != \"Ida\" or len(running[\"Ida\"]) < 3]\n            if not can: continue\n            j = min(can, key=lambda j: j[0] if policy == \"first come\" else (used[j[1]], j[0])); q.remove(j); d = j[2]\n            if policy == \"one kept for short ones\" and m == 0 and d > 10: free[m] = t + 10; used[j[1]] += 10; q.append([j[0], j[1], j[2], \"long\"]); continue\n            free[m] = t + d; used[j[1]] += d; end = max(end, t + d)\n            if j[1] == \"Ida\": running[\"Ida\"].append(t + d)\n            else: wait.append(t - j[0])\n        t += 1\n    return sum(wait) / len(wait), max(wait), end\nprint(\"                          Ben waits on average   at most   everything finished after\")\nfor p in (\"first come\", \"least used first\", \"at most 3 at once\", \"one kept for short ones\"): a, b, e = run(p); print(f\"{p:25s} {a:16.0f} min {b:9.0f} {e:20.0f} min\")\n#                           Ben waits on average   at most   everything finished after\n# first come                            1292 min      1770                 1820 min\n# least used first                       332 min       582                 1820 min\n# at most 3 at once                        0 min         0                 2400 min\n# one kept for short ones                  0 min         7                 2400 min\n```\n\n*The second row is disappointing:* with fair counting alone, Ben still waits for five and a half hours, as the computers are all occupied when he comes. What helps is always keeping something free: at most three at once per person, or one computer that throws out everything after ten minutes and puts it at the back of the queue. *The second one needs no knowledge about the duration. It finds it out.* Both have a price, in the last column: Ida is finished ten hours later. I would say this aloud, and ask whether it is wanted.\n\n**Structure**\n1. Table `jobs`: person, state, attempts, started, last sign of life.\n2. A distributor, every few seconds. If it dies, another one starts and reads the table.\n3. Each computer reports every 30 seconds. Quiet for five minutes: the job goes back to the queue.\n\n**Nothing gets lost:** a job is in the table before the person gets an answer. In the end, each one is in exactly one of three states: finished, failed after three attempts, cancelled. A daily check lists everything that has been \"running\" for more than two days.\n\n**Nobody starves:** whoever waits does not collect any computing time. The others do. So at some point, the waiting person has had the least, *and is next*. This is the whole proof, and it only holds if new people do not come in with zero every minute. That is why newcomers begin with the smallest current counter.\n\n**What I leave out:** Kafka, five services, forecasts of the duration. With a few hundred jobs a day, one table is enough, and *two people can understand it completely*. I would say at which number this changes: at about a hundred jobs a second.",
+      "followUps": [
+        "A job can be continued after an interruption. What do you do differently?",
+        "One person hands in jobs for a whole department. Is this still fair?",
+        "Somebody has to have their result by 5 pm. Where does this fit in?"
+      ],
+      "mistakes": [
+        "Guessing the duration.",
+        "Fair per job.",
+        "A large architecture for a small problem."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/shared-llm-serving-platform"
+      ],
+      "reported": [
+        {
+          "company": "Bloomberg",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-fair-distributed-job-scheduler-with-unknown-runtimes"
+        }
+      ]
+    },
+    {
+      "id": "cut-read-think-write",
+      "tier": "often",
+      "question": "A job has several steps: first cut a video (processor), then have a model describe it (graphics card), then put everything together (processor). Design a system in which thousands of such jobs run and expensive cards never wait for cheap processors.",
+      "tests": "Stage as unit; DAG state in DB; queue per resource; outputs in object store; idempotent; leases; backpressure between; bottleneck GPU keep buffer; priority to nearly finished; retry only stage; poison; autoscale CPU; code pipeline sim; metrics.",
+      "answer": "**I don't distribute jobs, but steps. Each kind of computer has its own queue. When a step is finished, its result lies in the storage and the database puts the next one into the right queue. And as the cards are the most expensive thing, there is always a small stock waiting in front of them, but never a large one.**\n\n**Three parts**\n- **Database:** which job consists of which steps, which of them are finished? This is the truth.\n- **Queues:** one per kind of computer. They only contain numbers of steps. If they are lost, they are filled again from the database.\n- **Storage:** results lie there under a name made of job, step and version. *Not on the computer that produced them.* Otherwise, the next step has to run on the same one.\n\n**How many processors per card?**\n\n```python\ndef flow(cpus, gpus, cut=40, think=12, join=8, stock=30, minutes=600):                                               # seconds per step; stock: how many cut ones may lie in front of the cards at most\n    a = b = done = lying = 0; busy = 0; c = [0] * cpus; g = [0] * gpus; kind = [None] * cpus\n    for t in range(minutes * 60):\n        for i in range(gpus):\n            if g[i] > 0: g[i] -= 1; busy += 1; b += g[i] == 0\n            if g[i] == 0 and a: a -= 1; g[i] = think\n        for i in range(cpus):\n            if c[i] > 0:\n                c[i] -= 1\n                if c[i] == 0: a, done = (a + 1, done) if kind[i] == \"cut\" else (a, done + 1)\n            if c[i] == 0:\n                if b: b -= 1; c[i] = join; kind[i] = \"join\"                                                          # finish what has been begun first\n                elif a < stock: c[i] = cut; kind[i] = \"cut\"\n        lying = max(lying, a)\n    return done / minutes * 60, busy / (minutes * 60 * gpus), lying\nprint(\"processors for 4 cards   jobs an hour   cards busy   cut ones lying in front of the cards at most\")\nfor n in (4, 8, 12, 16, 20): d, u, l = flow(n, 4); print(f\"{n:22d} {d:14.0f} {u:12.0%} {l:10d}\")\n# processors for 4 cards   jobs an hour   cards busy   cut ones lying in front of the cards at most\n#                      4            300          25%          4\n#                      8            599          50%          8\n#                     12            899          75%         12\n#                     16           1198         100%         16\n#                     20           1198         100%         33\n```\n\n*With 16 processors, the four cards are fully busy. More do not bring anything.* One processor more costs a few cents an hour, and a card waiting for it a few euros. So I would rather have two too many than one too few.\n\n**Two rules that make it run well**\n1. **Begun before new.** Whoever puts together has priority over cutting. Otherwise, everything is half finished, and the storage fills up.\n2. **Limited stock.** If 30 lie in front of the cards, no more cutting is done. *Without this limit, one cuts for hours for cards that have failed.*\n\n**If something breaks,** only this step is repeated, and not the job. The model has already described it, 12 seconds of card time are paid for. The step first looks: is my result already lying there? Then done. A computer that stays silent loses its step after a while.\n\n**One job always breaks the same step** (*a broken video*): after three attempts, it is set aside with the reason, and the others go on.\n\n| I watch | Why |\n|---|---|\n| Are the cards waiting? | The most expensive number |\n| Age of the oldest step per queue | Shows where it is stuck |\n| Steps per job that were repeated | A broken computer or a bad step |\n\n**Not every job is equally urgent.** Two queues in front of the cards are enough for a start: \"somebody is waiting\" and \"at some point today\". From the second one, a tenth is always taken, so that it moves forward.",
+      "followUps": [
+        "Each job has a different number of pieces after the cutting. What changes?",
+        "The result of a step is 20 GB. Is your storage still a good idea?",
+        "A new version of the model arrives in the middle of 5,000 jobs. What do you do with those half finished?"
+      ],
+      "mistakes": [
+        "Distributing whole jobs.",
+        "Unlimited stock.",
+        "Storing results on the computer."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/shared-llm-serving-platform"
+      ],
+      "reported": [
+        {
+          "company": "Nuro",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-job-queue-for-multi-stage-jobs-on-gpu-and-cpu-clusters"
+        }
+      ]
+    },
+    {
+      "id": "everything-is-urgent",
+      "tier": "often",
+      "question": "You introduce three priority levels. After two months, 90% of the requests have the highest one. What went wrong, and how do you rebuild it?",
+      "tests": "Incentives; priority inflation; budgeted priority; define by who waits; price; starvation reserve; audit; default low; automatic from path; preempt; politics; code: effect of 90% high.",
+      "answer": "**Nothing went wrong. The teams have behaved sensibly: the highest level was free, and it was better. If everybody has priority, nobody has it. So a level must either cost something, or it must not be chosen by those who benefit from it.**\n\n**What does the 90% do?**\n\n```python\ndef waits(high, load=.9, service=1.0):                                                                                 # one queue with priority: average wait of the first and of the second class (random arrivals)\n    r = load * service; h = high * load; return r / (1 - h), r / ((1 - h) * (1 - load))\nprint(\"share marked as urgent   urgent ones wait   the others wait\")\nfor h in (.05, .2, .5, .9, 1.0): a, b = waits(h); print(f\"{h:22.0%} {a:15.1f} s \" + (f\"{b:14.1f} s\" if h < 1 else \"             -\"))\n# share marked as urgent   urgent ones wait   the others wait\n#                     5%             0.9 s            9.4 s\n#                    20%             1.1 s           11.0 s\n#                    50%             1.6 s           16.4 s\n#                    90%             4.7 s           47.4 s\n#                   100%             9.0 s              -\n```\n\n*With 5% urgent, they wait a second. With 90%, they wait almost five, and the last honest 10% for almost a minute.* Honesty is punished. So in the third month, they give up as well.\n\n**The rebuild**\n\n**1. The level follows from the facts, not from a field.** Is a person waiting in front of a screen? Then the request comes through the path for conversations, and has a short time limit. Whoever hands in 5,000 at once comes through the path for piles. *One can't simply claim this. One would have to rebuild one's program.*\n\n**2. Urgent has a budget.** Each team gets a fixed amount of urgent tokens per day. If they are used up, the rest simply runs as normal. Nothing breaks off. Now the team itself thinks about what is worth it, *and I don't have to argue with anybody.*\n\n**3. It costs more.** On the bill, urgent is three times as expensive, night is a third.\n\n**4. Normal is the default.** Whoever does not say anything gets normal. Before, the example in the instructions said `priority: high`, and everybody had copied it. *I would look at this first.*\n\n**5. The bottom level always gets something,** at least 5 to 10% of the time. Otherwise, its owners learn that only cheating helps.\n\n**How do I bring this to 40 teams?** First show: \"This is what you marked as urgent last week. Of these, 70% were created at 3 am by a timetable.\" Most of them laugh and change it themselves. Then four weeks with a warning, then it applies.\n\n**There will be real exceptions.** For these, there is a person who may raise a team for 24 hours, with a reason that everybody can read. If the same team needs it three times, it does not need an exception but a larger share.\n\n**What I watch from now on:** share of urgent requests per team, *and whether anybody at all would have noticed if they had come later*. For this, one can do a small, honest test: delay 1% of the \"urgent\" ones by 20 seconds, announced beforehand. If nobody calls, they were not.",
+      "followUps": [
+        "The head of a department demands the highest level for all their teams. What do you say?",
+        "How large do you set the budget at the beginning?",
+        "A team rebuilds its nightly job so that it looks like conversations. How do you notice?"
+      ],
+      "mistakes": [
+        "Appealing to people's honesty.",
+        "Even more levels.",
+        "Letting the lowest one starve."
+      ],
+      "sources": [
+        "https://cohere.com/blog/serving-fairness",
+        "https://www.youtube.com/watch?v=O-OEqmvCkYg",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/shared-llm-serving-platform"
+      ],
+      "reported": []
+    },
+    {
+      "id": "somebody-asked-this-before",
+      "tier": "senior",
+      "question": "Your platform remembers the beginnings of prompts that it has already calculated, for all customers together. An auditor asks: can one customer find out from this what another one has asked? What do you answer, and what do you change?",
+      "tests": "Prefix cache timing side channel; how attack works at high-level (defensive); noise reduces not removes; options: per tenant salt, shared public prefixes allowlist, selective, DP; cost numbers; other channels: metrics, errors, billing; test; code sim hit-rate per option; communicate.",
+      "answer": "**Yes, in principle. An answer that begins suspiciously quickly says: somebody has already had this beginning. This is not theory, there are several studies on it. I change it so that each customer only finds their own beginnings again. Only texts that are public anyway are shared.**\n\n**Where does the leak come from?** The first word comes faster if the beginning is already calculated. Whoever can measure the time and try out many beginnings feels their way forward. Studies from 2026 show two things: it works on real systems, *and it becomes clearly less reliable when many others are using them at the same time*. That is comforting, and not a protection. At night, it is quiet.\n\n**What are the options?**\n\n```python\nimport random\nr = random.Random(6); customers = 40; house = \"platform introduction\"; log = []\nfor _ in range(20_000):\n    c = r.randrange(customers); own = f\"c{c}-prompt{min(int(r.expovariate(.8)), 5)}\"; log.append((c, [(house, 600), (own, 1500), (f\"q{r.random()}\", 200)]))\ndef run(key):\n    seen, saved, total, foreign = set(), 0, 0, 0; first = {}\n    for c, parts in log:\n        path, hit = \"\", True\n        for text, n in parts:\n            path += \"/\" + text; total += n; k = key(c, text, path); hit = hit and k in seen\n            if hit: saved += n; foreign += first[k] != c and text != house\n            seen.add(k); first.setdefault(k, c)\n    return saved / total, foreign\nfor name, key in ((\"everybody together\", lambda c, t, p: p), (\"each customer alone\", lambda c, t, p: (c, p)), (\"alone, but the public beginning together\", lambda c, t, p: p if t == house else (c, p)), (\"nothing remembered\", lambda c, t, p: random.random())):\n    s, f = run(key); print(f\"{name:42s} {s:4.0%} of the reading saved\")\n# everybody together                          91% of the reading saved\n# each customer alone                         90% of the reading saved\n# alone, but the public beginning together    91% of the reading saved\n# nothing remembered                           0% of the reading saved\n```\n\n*Separating costs hardly anything here.* This is because the savings come almost entirely from repetitions by the same customer. That is typical for companies with their own long introduction. It would be different if thousands of small customers used the same text.\n\n**What I do**\n1. Each customer has a secret of their own that goes into the calculation of the fingerprint. The same text then gives a different fingerprint, and nobody finds anybody else's. Common engines such as vLLM have a setting for this.\n2. A short list of beginnings that *we ourselves* have published: these may be shared.\n3. The boundary is the customer, not the user. Whether HR and the works council in the same company need separating is decided by the company. *They usually do.*\n\n**There are subtler ways in between.** Some studies only separate if sharing looks suspicious. Another one adds chance in such a way that one can prove how little gets through, and keeps on average 78% of the hits. Interesting if sharing really brings a lot. Not my first choice, as I would have to explain it to the auditor.\n\n**Look for the same mistake elsewhere.** The auditor asked about the memory. The same thing can happen with:\n- stored *answers* to similar questions (*much worse: there, the text itself comes out*),\n- the display \"tokens from memory\" on the bill,\n- error messages, and waiting times in the queue,\n- adapters and fine-tuned models that have learned something from customers' data.\n\n**The proof:** a test with two test customers that runs with every release. A sends a text, B sends the same one 200 times. The times for B must not differ from those for a new text. *\"We have switched it on\" is not an answer for an auditor. \"Here are the last twelve results\" is.*\n\n**And what I write to the customers:** what the case was, since when it is different, and that we have found no signs of misuse, *if we have really looked*.",
+      "followUps": [
+        "The separation doubles the load for a customer with 500 sub-accounts. What do you suggest?",
+        "May the engine show how many tokens came from the memory?",
+        "How would you notice that somebody is trying it out?"
+      ],
+      "mistakes": [
+        "\"Too much noise, nobody can do that.\"",
+        "Switching everything off without calculating.",
+        "Only thinking of this one memory."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2603.10726",
+        "https://arxiv.org/abs/2612.23651",
+        "https://arxiv.org/abs/2609.06853",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/shared-llm-serving-platform"
+      ],
+      "reported": []
+    },
+    {
+      "id": "who-gets-the-new-cards",
+      "tier": "senior",
+      "question": "The cards are used at 58% on average, and yet teams complain about waiting. The management asks: buy 32 more, or not? What do you investigate, and how do you decide?",
+      "tests": "Avg vs peak; load shape; queue by class; shift batch to night; borrow; reserved unused; memory vs compute bound; efficiency levers first; percentile capacity; growth; lead time; rent burst; cost of waiting; scenario code; recommendation with threshold.",
+      "answer": "**58% and waiting do not contradict each other. The average says nothing about ten in the morning. I look at three things in this order: when does it get tight, who is standing in the queue then, and could they come at another time? Only what is left over after that is a reason to buy.**\n\n**A day, before and after:**\n\n```python\nperson = [4, 3, 3, 3, 5, 12, 24, 34, 42, 46, 44, 40, 36, 42, 45, 43, 38, 30, 24, 18, 14, 10, 7, 5]                       # cards that conversations need, by hour\npiles  = [8, 8, 8, 8, 8, 8, 10, 14, 24, 28, 28, 26, 22, 26, 26, 24, 20, 14, 10, 8, 8, 8, 8, 8]                          # what nobody is waiting for\ncards = 64; need = [a + b for a, b in zip(person, piles)]\nprint(f\"average use {sum(min(n, cards) for n in need) / 24 / cards:.0%}, too little in {sum(n > cards for n in need)} hours, worst: {max(need)} cards needed\")\nleft = sum(piles); plan = []\nfor p in person: plan.append(0)\nfor _ in range(left): i = min(range(24), key=lambda i: person[i] + plan[i]); plan[i] += 1\nafter = [a + b for a, b in zip(person, plan)]; print(f\"piles moved to quiet hours: the most cards needed at once: {max(after)}\")\ngrow = lambda g: max(max(int(p * g + .99) for p in person), -(-int(sum(person) * g + left * g) // 24)); print(\"needed if everything grows by:\", {f\"{g - 1:.0%}\": grow(g) for g in (1.0, 1.3, 1.6, 2.0)}, \"(plus reserve)\")\n# average use 58%, too little in 7 hours, worst: 74 cards needed\n# piles moved to quiet hours: the most cards needed at once: 46\n# needed if everything grows by: {'0%': 46, '30%': 60, '60%': 74, '100%': 92} (plus reserve)\n```\n\n*Without a single new card, the tightness is gone,* if nobody insists on having invoices summarised at ten in the morning.\n\n**What I check before we buy**\n\n| Question | If yes |\n|---|---|\n| Do teams hold on to shares that they don't use? | Borrow, basic price |\n| Are cards standing ready for rare models? | Share them |\n| Do long prompts come again and again? | Remember beginnings |\n| Is the *memory* full, and computing not? | Other settings, shorter contexts, smaller number format |\n| Does the large model answer simple questions? | A smaller one |\n\nEach of these typically brings 10 to 30%. *Together, that is quickly more than 32 cards,* and it costs weeks instead of months.\n\n**When do I buy after all?** If the need of the *conversations alone* at peak time, plus one failed computer, plus the growth until delivery, is above what is there. In the example: 46 + 8 for a failure = 54. If conversations grow by 30%, that is 68. *So yes, in the foreseeable future, but because of the conversations and not because of the complaints.*\n\n**Delivery time decides about when.** If cards take six months, today I have to know the need in six months. In between, one can rent for the peaks. That is expensive per hour, and cheap per year, if it is only for two hours a day.\n\n**What does waiting cost?** The other side also belongs on the table. If 300 developers wait for a minute 20 times a day, that is 100 hours a day. *Against this, 32 cards may be cheap.* Whoever only calculates the utilisation overlooks this.\n\n**What I give the management: one page**\n1. Now: move piles, introduce basic price. Free, done in four weeks. Then measure again.\n2. Rent for the morning peak, limited to six months.\n3. Order 16, not 32, *if* the conversations are above 50 cards at peak time in March. This number is agreed today.\n\n**A figure with a date** is worth more than an opinion. Then in March, nobody has to be convinced. One only has to look.",
+      "followUps": [
+        "The teams refuse to move their jobs. What do you have in your hand?",
+        "After the changes, the utilisation is at 91%. Is this good?",
+        "A new generation of cards is announced. Do you wait?"
+      ],
+      "mistakes": [
+        "Looking at the average.",
+        "Buying because somebody is complaining.",
+        "Forgetting the delivery time."
+      ],
+      "sources": [
+        "https://ennanzhai.github.io/pub/sosp25-aegaeon.pdf",
+        "https://www.youtube.com/watch?v=O-OEqmvCkYg",
+        "https://arxiv.org/abs/2607.02525",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/shared-llm-serving-platform"
+      ],
+      "reported": []
+    },
+    {
+      "id": "one-platform-for-forty-teams",
+      "tier": "senior",
+      "question": "40 teams each run their own models today. You are to build one common platform. Half of them do not want it. What do you offer them, in what order do you build it, and what do you leave to the teams?",
+      "tests": "Platform as product; contract/SLO; self service; paved road; migrate one enthusiastic team; no big bang; API compat; escape hatch; who on call; ownership boundary; version policy; metrics of adoption; kill duplicates; support; security must; failure stories; code: break-even maybe.",
+      "answer": "**Nobody moves because a diagram looks tidier. A team moves if it gets something that it does not want to do itself: being woken up at three in the morning, for example. So I don't begin with the architecture, but with the question of what the 40 hate doing.**\n\n**First two weeks: listen.** Typical answers: getting cards takes months. After each update, something breaks. Nobody knows what it costs. The one who knew about it has left. *That is my product.*\n\n**What do I promise? In writing, on one page:**\n\n| The platform | The team |\n|---|---|\n| Model answers, first word under 1 s in 99% of cases | Decides which model, which prompt |\n| On call day and night | Checks whether the answers are *good* |\n| Old versions stay for 90 days | Has test questions, and tries out new ones |\n| Shows costs every day | Pays them |\n| Separates data between teams | Says what kind of data it is |\n\nThe second row on the right is the most important one. *The platform is not responsible for whether an answer is right.* If this is not said at the beginning, it will be blamed for every bad prompt.\n\n**The order**\n1. **One team that wants to,** with a real, not too important application. In six weeks. I sit with them.\n2. **The same interface that everybody already uses.** Whoever changes an address and a key has moved. If moving takes longer than a day, *the mistake is mine*.\n3. **Three more, very different ones:** one with conversations, one with piles, one with a special model. Only now do I know what the platform has to be able to do.\n4. Then open it for everybody, by themselves, without a form.\n5. Only at the end: no new cards for solutions of one's own any more.\n\nWhat I would *not* do: plan for a year, then move all 40 on one weekend.\n\n**When does it pay off?**\n\n```python\ndef alone(teams): return teams * (1.6 * 1500 + .25 * 7000)                                                             # per team and month: 1.6 cards that are mostly idle, a quarter of a person who looks after it\ndef together(teams): return teams * .55 * 1500 + 8 * 1500 + 5 * 7000                                                   # shared cards, a reserve, five people\nfor n in (3, 10, 15, 20, 40): print(f\"{n:2d} teams: alone {alone(n):8,.0f} | together {together(n):8,.0f} euros a month | {'worth it' if together(n) < alone(n) else 'not yet'}\")\n#  3 teams: alone   12,450 | together   49,475 euros a month | not yet\n# 10 teams: alone   41,500 | together   55,250 euros a month | not yet\n# 15 teams: alone   62,250 | together   59,375 euros a month | worth it\n# 20 teams: alone   83,000 | together   63,500 euros a month | worth it\n# 40 teams: alone  166,000 | together   80,000 euros a month | worth it\n```\n\n*With three teams, this platform is a hobby. From about fifteen on, it earns its money.* I say this openly to the management: the first half-year costs more than it brings.\n\n**The way out stays open.** Whoever has a good reason may operate things themselves, for example a team with a very special model. They then also do the night duty and the security check themselves. *Surprisingly few want this, once it is written down like that.*\n\n**What is not negotiable:** access, separation of data, records of who used what, and the switch-off button. This applies to those outside the platform as well.\n\n**How do I notice whether it is good?** Not by the number of teams that *had* to move. By how long it takes from \"I have an idea\" to the first answer (*goal: one hour*), how many teams come by themselves, and how many go away again. I call each of these personally.\n\n**How such platforms die:** the best people build new functions, and nobody answers the questions in the chat. So from day one, one of the five is only there for this, a different one each week.",
+      "followUps": [
+        "The largest team is the one that refuses. What do you do?",
+        "The platform fails for an hour, and all 40 stand still. How do you justify this?",
+        "A team wants a function that only it needs. Do you build it?"
+      ],
+      "mistakes": [
+        "Forcing before convincing.",
+        "Everybody on one weekend.",
+        "Being responsible for the quality of the answers."
+      ],
+      "sources": [
+        "https://ml-interview-roadmap.vercel.app/case-studies/multi-tenant-ai-platform",
+        "https://sharpbyte-site.pages.dev/learn/interview-ready/design/section-10-multi-tenancy-platform",
+        "https://cohere.com/blog/serving-fairness",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/shared-llm-serving-platform"
+      ],
+      "reported": []
+    }
+  ]
+}

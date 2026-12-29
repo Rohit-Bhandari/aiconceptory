@@ -3,10 +3,232 @@ title: "LLM eval and observability platform"
 description: "Design an LLM evaluation and observability platform."
 id: "23-llm-eval-observability-platform"
 number: "23.26"
-status: planned
+status: published
 hot: false
 lab: false
 minutes: 30
 difficulty: advanced
 topics: ["Trace collection","Eval pipelines","Dashboards and alerts","Scale and privacy"]
 ---
+
+"On Tuesday three weeks ago, our travel assistant sold 300 hotel rooms at the price of the previous year," says the interviewer. "For eleven hours. Every light was green: fast, no errors, friendly answers. *We found out from the hotels.*"
+
+"And when you looked into the records?"
+
+He looks at the table. "We have 30 applications with language models and 12 million conversations a day. We keep one percent. **Of the 300, we had three.** And in those, the customer's data had been blacked out so thoroughly that nobody could see which price had been shown."
+
+"**Design a platform with which we'd have noticed it at breakfast.**"
+
+Oona could now draw boxes: collector, queue, database, judge, dashboard. It would be a correct drawing. *The company already has exactly these boxes.*
+
+She writes one sentence on the board instead: "**We can look at almost nothing. So which almost-nothing?**"
+
+A platform for observing language models has a strange task. Everything happens in it, and nobody can read it. 12 million conversations a day are as much text as 600,000 books. Whoever builds such a platform is not building a memory. **They are building attention, and there is only very little of it.** What is kept, what is judged, whom to wake up: all of these are the same question.
+
+By the end of this lesson you will be able to:
+
+- decide which conversations are kept, without the numbers becoming wrong,
+- build an evaluation that 30 teams use and whose results one can still understand next year,
+- raise alarms that somebody still reads in the fourth month,
+- protect customers' data, and still find mistakes.
+
+*The basics have their own lessons: what is recorded in one step in [19.4](/learn/agents/agent-reliability/agent-observability), metrics and OpenTelemetry in [22.6](/learn/production/llmops/llm-observability), tests before each release and samples from real use in [22.5](/learn/production/llmops/eval-driven-development), and language models as judges in [20.2](/learn/production/llm-evaluation-responsible-ai/llm-as-judge). The travel company and its numbers are invented, the studies are as of December 2026.*
+
+## Trace collection
+
+### Minute 0 to 11
+
+> **Oona:** "If one of the 30 teams wants to join: how long does it take today?"
+>
+> **Interviewer:** "Two weeks. That's why only 11 have."
+
+So there is a rule zero: *it must cost a team one hour.* As all of them already use the common entrance to the models ([23.25](/learn/production/ml-genai-system-design/shared-llm-serving-platform)), the platform sees each call by itself. Team, model, version, tokens, duration: for free, without a single line of code. Whoever adds five lines more also gets the steps in between.
+
+And a rule one: **the platform must never slow down or break an application.** What is recorded goes into a small memory and is sent in the background. If the memory is full, something is thrown away, *and counted how much*. A travel assistant that stops because the observation has failed would be a bad joke.
+
+### What lies where?
+
+A conversation has two very different halves:
+
+```python
+day, steps, text = 12e6, 6, 9_000                                            # conversations a day, steps in each, bytes of text per step
+facts = 250                                                                  # bytes per step: time, team, model, version, duration, tokens, result of checks
+t = day * steps * text / 1e12; f = day * steps * facts / 1e12
+print(f"text:  {t:5.2f} TB a day, {t * 365:6,.0f} TB a year"); print(f"facts: {f:5.2f} TB a day, {f * 365:6,.0f} TB a year, so {t / f:.0f} times smaller")
+for name, tb in (("everything for a year", t * 365 + f * 365), ("facts for a year, all texts for 7 days, 2% of the texts for a year", f * 365 + t * 7 + t * .02 * 365)): print(f"{name:68s} {tb * 1000 / 5 * .023 * 12:9,.0f} euros a year")     # five times smaller when packed, 2.3 cents per GB and month
+# text:   0.65 TB a day,    237 TB a year
+# facts:  0.02 TB a day,      7 TB a year, so 36 times smaller
+# everything for a year                                                   13,419 euros a year
+# facts for a year, all texts for 7 days, 2% of the texts for a year         874 euros a year
+```
+
+*Storage is not the problem.* For the price of a small car, one could keep everything. Three other things are expensive: judging, reading, and the responsibility for 240 terabytes of other people's conversations.
+
+So Oona stores the two halves separately. The facts go into a database that is good at counting, and the texts lie next to it as a large file, connected by a number. A company that offers such a platform tells how it had to do exactly this change: with rows several megabytes in size, its first database could not keep up any more.
+
+### Decide afterwards
+
+"You kept one percent," says Oona. "When was it decided which one?"
+
+"At the beginning of the conversation. By lot."
+
+"At the beginning, nobody knows yet that it will go wrong." So she decides *at the end*. All the texts stay for seven days. During this time, it turns out who was angry, what broke off, what became expensive, *and which price the hotel complains about*. Only then is it decided what may stay for a year.
+
+And how does one choose? This is a good answer in 25 seconds:
+
+<VideoEmbed id="G0iuo4Acujs" title="Half by lot, half on suspicion" credit="Majid Memari" start={72} end={98} />
+
+### Play with it
+
+Today there were 100,000 conversations, and you may keep 2,000 of them. How do you choose?
+
+<KeepWhich />
+
+What did you find?
+
+- **By lot alone, the share is right:** 2.5%. But of 2,500 failures, you have 50. *Not enough to understand them.*
+- **On suspicion alone, you have 800,** and your dashboard claims that 40% goes wrong. Somebody is going to have a very bad morning.
+- **Half and half, with weights,** you get both. A conversation that was drawn by lot stands for 100 others, and one from the suspicious pile perhaps for five. If one counts them like that, the share is right again.
+- **The wrong price is only found by lot.** It has no sign. No error, no complaint, not expensive. *Of 500, you have ten at best, whatever else you do.*
+
+Is that enough? For this, somebody would have to read all the boring ones around them as well. Or something else has to happen: *one gives the silent mistake a sign*. We will come to this.
+
+## Eval pipelines
+
+### Minute 11 to 22
+
+"Then a judge model reads all of them," says the interviewer.
+
+> **Oona:** "At half a cent each, that's 60,000 euros a day. And before we discuss that: *what should it look for?*"
+
+It is tempting to switch on ten ready-made scores: helpful, polite, correct, relevant. On every one of them, the Tuesday would have been good. The assistant *was* helpful and polite. This is how one finds what is really worth measuring:
+
+<VideoEmbed id="7eMZJGOxVnc" title="Count first, then decide what deserves a test" credit="Majid Memari" start={99} end={151} />
+
+Out of this, a staircase arises. Each step is more expensive than the one before, and sees less:
+
+| Step | What | How many | Price |
+|---|---|---|---|
+| 1. Rules | Does the price in the answer match the one in the booking system? | **All** | Nearly nothing |
+| 2. Small model | Is somebody annoyed? What is it about? | All | Little |
+| 3. Judge | Did it do what the customer wanted? | 20,000 a day | 100 euros |
+| 4. Person | What is going wrong that we don't know yet? | 200 a week | An hour a day |
+
+*The hotel price belongs on step 1.* That is a comparison of two numbers. No judge would have found it, as the judge does not know last year's price either. In a study from August 2026, simply recalculating whether the final result matches what the tools had returned found 60% of the mistakes, **without a single false alarm in 63 good runs**. The clever statistical guard next to it found 54%, with 17% false alarms.
+
+And this is what is meant by "giving the silent mistake a sign". Step 4 finds something new. *From it, a rule arises, and from tomorrow on, it looks at all 12 million.* That is the most important arrow on the whole board: from the bottom of the staircase to the top.
+
+### A result that one can still understand next year
+
+"84%," says the interviewer. "That's what is written in our presentation from January. *84% of what?*"
+
+Nobody knows any more. So the platform does not store any number without its origin: which questions (*in which version*), which prompt, which model, which judge with which instruction, how many attempts, when. If only one of them changes, it is a different number, and the platform refuses to draw a line between the two.
+
+**The most treacherous of these is the judge.** If the provider improves it quietly, all 30 curves move in the same night. A small set of 200 answers judged by people helps, which the judge has to assess again every day. If its opinion about *these* changes, then the judge has changed and not the products ([22.5](/learn/production/llmops/eval-driven-development)).
+
+One thing remains with the teams: **what is good is decided by the team, and how it is measured by the platform.** The travel assistant knows what a good answer is. The platform knows how to draw, count, repeat and store. *Whoever mixes this up builds 30 measuring devices, or one that fits nobody.*
+
+## Dashboards and alerts
+
+### Minute 22 to 31
+
+> **Interviewer:** "And then somebody gets a call at night."
+>
+> **Oona:** "Who? And how often may you call them for nothing before they mute you?"
+
+30 applications, each with five numbers, divided by country, language, model and version. That is quickly 3,000 curves. If one looks at each of them once an hour, chance alone will provide for work:
+
+```python
+curves = 3000
+for name, one in (("alarm above 2 standard deviations", .023), ("above 3", .00135), ("above 3, twice in a row", .00135 ** 2), ("above 4", .0000317)): print(f"{name:36s} {curves * 24 * one:8.1f} false alarms a day")
+# alarm above 2 standard deviations      1656.0 false alarms a day
+# above 3                                  97.2 false alarms a day
+# above 3, twice in a row                   0.1 false alarms a day
+# above 4                                   2.3 false alarms a day
+```
+
+*In reality it is worse,* as the curves go up and down with the time of day. So she divides it into three levels:
+
+| | What | When | Who |
+|---|---|---|---|
+| **Wake up** | A rule about money or safety is broken; application down | At once, day and night | One person with a name |
+| **Tomorrow** | Quality clearly lower than a week ago, twice in a row | At 9 am, *one* collected message | The team |
+| **Look** | Everything else | When somebody asks | – |
+
+Only a few things may wake somebody up, and each time it happened for nothing, the rule is changed. *"Judge score down by 3%" never wakes anybody.* A wrong price does.
+
+Such a message contains three things: what is different, *since which change*, and five conversations to click on. Not a curve. The platform knows every version, so it can say: "Since 22:10, only with prompt version 41, only for hotels, 27 cases." Then it is no longer a search. It is a decision.
+
+### The dashboard for all 30
+
+"The board would like one number for AI quality," says the interviewer.
+
+"It'll get a table with 30 rows," says Oona. "One number for a travel assistant and a spam filter would be like an average temperature in a hospital. *It's 37.2, and somebody is dying.*"
+
+Each row: what goes wrong most often, how much, compared with last month, *and who is dealing with it*. The last column is the only one that changes anything.
+
+A look at the state of the world, by the way: researchers looked through 94 reports and papers about monitoring in November 2026. Of 78 that presented a method or a tool, **only nine had been tested in real operation.** So it is quite sensible to check one's own alarm system once: a wrong price is smuggled in on purpose every month. *How long until somebody calls?*
+
+## Scale and privacy
+
+### Minute 31 to 38
+
+"Now the difficult part," says the interviewer. "Legal wants everything blacked out. My engineers say that then they can't find anything any more."
+
+Both are right, and somebody has measured it. In a study from December 2026, all names, numbers and addresses in the records were replaced by words like `<EMAIL>`. After that, judge models were to find out where the assistant had mistaken one customer for another. **With the full text, they recognised 35 of 79 cases. After blacking out, none.** *Of course: two different customers had both become `<EMAIL>`.*
+
+It gets better if the replacement preserves what matters: `<EMAIL_1>` and `<EMAIL_2>` are two different people. And if something is only mentioned in part ("the number ending in 49"), the replacement should say whose number this is. That brought 27 of 79. The same study also has a warning: the ready-made tool for recognising such data left a readable trace in 56% of the records. *Blacking out is a sieve, not a wall.*
+
+So Oona does not rely on one thing:
+
+1. **At the source:** passwords, card numbers and passports are never recorded in the first place.
+2. **Replace with a number,** the same one for the same person within one conversation, and a different one in the next.
+3. **Prices, dates and hotel names stay.** They are not personal data, *and without them, the Tuesday would have remained invisible once more.*
+4. **The full text for seven days,** locked away. Whoever opens it gives a reason, and the opening itself is recorded.
+5. **After that, only the replaced version** of what was chosen. Whoever wants to be deleted is deleted everywhere, *including the test sets that somebody has made from it.*
+
+Teams only see their own conversations. The travel assistant is not interested in what is asked in the HR assistant, and may not be either.
+
+### Minute 38 to 45: the four follow-up questions
+
+Cover up the right-hand column first:
+
+| Question | Oona's answer in brief |
+|---|---|
+| "Build or buy?" | "Buy the storage and the viewer, or take an open one. Build the rules, the test sets and the arrow back. *Nobody sells what a wrong hotel price is.*" |
+| "What if the platform itself fails?" | "The applications don't notice. The rules about money don't run in the platform, but in the application itself, *before* the answer goes out." |
+| "Can a model read the 12 million and tell us what is new?" | "It can sort them into groups, and that helps. But a person reads five from each new group. Models describe confidently what isn't there." |
+| "Where do we begin?" | "With the travel assistant and one hour of reading a day. In four weeks, you'll have ten rules. After that, the second team." |
+
+The whole board at the end:
+
+> **First** we can look at almost nothing, so which almost-nothing? · **Join** in one hour, through the common entrance · **Never** slow down or break an application · **Two halves** facts for counting, texts next to them · **Decide at the end,** after seven days · **Choose** half by lot, half on suspicion; count with weights · **Staircase** rules for all, small model, judge, person · **The arrow back** what a person finds becomes a rule for all · **No number** without its origin; watch the judge · **Teams** decide what is good, the platform how it is measured · **Wake up** only for money and safety; since which change, five examples · **Table** with 30 rows and names · **Data** replace so that differences remain; keep prices; delete everywhere · **Practise** smuggle in a mistake every month
+
+**And the Tuesday?** In October, there was another one. A supplier had delivered an old price list, the assistant was friendly, fast and wrong. At 6:52, the rule "price in the answer is not the one in the booking system" was violated for the third time. At 6:53, somebody's phone rang. By then, eleven rooms had been sold too cheaply. The company honoured the prices, for all eleven. *The interviewer says that it was the cheapest mistake of the year.*
+
+## Notebook
+
+In the notebook, you build the observation for a small library assistant. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- draw conversations by lot and on suspicion, and correct the share with weights,
+- see how many days it takes until a rare mistake is found by reading alone, and by a rule,
+- set an alarm for 60 curves, and count how often it rings for nothing,
+- black out names in two ways, and find out which mistakes can still be found.
+
+<OpenInColab notebook="notebooks/system-design/llm-eval-observability-platform.ipynb" />
+
+### Common mistakes
+
+- **Drawing boxes** before it is clear what is looked at.
+- **Choosing by lot at the beginning** of a conversation.
+- **Counting the suspicious ones** as if they were everybody.
+- **Ten ready-made scores,** and not a single rule about prices.
+- **A number without its origin.**
+- **A judge that nobody judges.**
+- **Waking somebody up** because of a curve.
+- **One number** for thirty products.
+- **Blacking out everything,** or nothing.
+
+## Interview questions
+
+<InterviewQA lesson="23-llm-eval-observability-platform" />
