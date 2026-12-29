@@ -1,6 +1,6 @@
 # AIConceptory: guide for agents and contributors
 
-AIConceptory is a free ML and AI engineering course site (27 modules, 199 lessons) built with Next.js and Fumadocs. Tagline: "From zero to AI engineer."
+AIConceptory is a free ML and AI engineering course site (27 modules, 202 lessons) built with Next.js and Fumadocs. Tagline: "From zero to AI engineer."
 
 ## How the curriculum works
 
