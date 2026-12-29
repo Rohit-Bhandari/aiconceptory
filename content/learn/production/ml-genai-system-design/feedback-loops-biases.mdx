@@ -3,10 +3,226 @@ title: "Feedback loops and biases"
 description: "Spot position bias, popularity bias, cold start and feedback loops."
 id: "23-feedback-loops-biases"
 number: "23.10"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 12
+minutes: 25
 difficulty: advanced
 topics: ["Position and popularity bias","Cold start","Exploration with bandits","Breaking feedback loops"]
 ---
+
+The app Gassi suggests walks for people with dogs. You open it, see five of them nearby, and off you go. It learns from what people choose. The more often a walk is taken, the higher up it is.
+
+In October, a forest ranger calls. The path around the lake is broken. Half a metre wide in spring, four metres now. Every Sunday, 400 dogs. The birds that used to breed in the reeds have gone.
+
+"But people love the lake," says Mats from the team, and shows the numbers. Half of all walks go there. More than ever before.
+
+Then somebody asks 500 people *afterwards* how they liked it. The lake comes fourth. "Too crowded," they write. "I just always take the first one."
+
+So why is it the first one? Because most people take it. And why do they take it? Because it is the first one. Nobody has ever decided that the lake is the best walk. **It was at the top on the day when the app started, since the list was in alphabetical order**, and "Around the lake" begins with A.
+
+By the end of this lesson you will be able to:
+
+- tell apart what people *want* and what they merely *got to see*,
+- measure how much the position alone brings, and take it out,
+- give something new a fair chance, without annoying everybody,
+- break a loop, and recognise whether you have really broken it.
+
+*What a feedback loop does to a model that is trained again and again is in [lesson 21.11](/learn/production/mlops/continuous-training). How a recommender works is in [lesson 4.4](/learn/classical-ml/unsupervised-recsys-timeseries/recommender-systems). Here you learn to answer it as a design question: what do you build so that it does not happen? Gassi is invented. The studies are as of December 2026.*
+
+## Position and popularity bias
+
+Look at the circle once more:
+
+> The app shows something → people choose from it → the app learns from this → it shows even more of the same
+
+At each arrow, something gets lost. Whatever was not shown, nobody could choose. Whatever was at the bottom, hardly anybody looked at. And the app only sees the choice, not the reason. This has names:
+
+| Name | What happens | At Gassi |
+|---|---|---|
+| **Position bias** | What is at the top gets chosen more often | Everybody sees place 1, a tenth sees place 5 |
+| **Popularity bias** | What is well known gets shown to everybody | The lake is suggested even to people who hate crowds |
+| **Exposure bias** | What is never shown never gets data | Three of eight walks do not exist, as far as the app is concerned |
+
+How strong is that? Take five walks that are **all equally good**. The most popular one goes to the top:
+
+```python
+import random
+SEEN = [1, .5, .3, .2, .1]                                             # how many people look at place 1 to 5
+def year(seed, people=20_000):
+    r = random.Random(seed); taken = [0] * 5                           # five walks, all EQUALLY good
+    for _ in range(people):
+        order = sorted(range(5), key=lambda i: -taken[i])              # the most popular at the top
+        for place, walk in enumerate(order):
+            if r.random() < SEEN[place] * .3: taken[walk] += 1; break
+    return [round(100 * t / sum(taken)) for t in taken]
+for seed in (1, 2, 3): print("share of each walk after a year:", year(seed))
+# share of each walk after a year: [59, 3, 6, 22, 10]
+# share of each walk after a year: [10, 20, 60, 7, 3]
+# share of each walk after a year: [59, 3, 11, 21, 6]
+```
+
+There is always a clear winner with about 60%. And each time it is a different one. Whoever looks at these numbers says: "People love walk 1!" In fact, the first few people decided it, by chance.
+
+<VideoEmbed id="RLACVqf7uTc" title="A cycle that proves itself right" credit="Jaime Sanborn" start={128} end={153} />
+
+### Taking the position out
+
+You want to know: how often would a walk be chosen if everybody had really looked at it? For this, you need one number per place: **how many people look there at all?** There are two ways to find out:
+
+- **Shuffle.** 1% of the people get the five walks in random order. Then every walk is at every place equally often. If place 1 is still chosen ten times as often as place 5, that is only the position.
+- **Swap two neighbours.** More gentle: swap place 2 and 3 now and then. People hardly notice, and you learn how much one place is worth.
+
+With this, you calculate back. A choice at place 5, where only a tenth looks, counts ten times as much as one at place 1. In books, this is called *inverse propensity weighting*. The sentence behind it is simple: **what succeeded although hardly anybody saw it deserves more credit.**
+
+One warning: with a place where only one in a thousand looks, a single click counts as a thousand. Then chance decides. So put a cap on it, at 20 for example.
+
+The other way: **tell the model the place while it is training.** It learns: "This was chosen because it was at the top." Live, you give it the same place for all. This is easier, and it is what most companies do. But it only works if good walks are *sometimes* at the bottom. If the lake was always at the top, no model can tell whether it is the lake or the place. That is why you need a little chance *in any case*.
+
+## Cold start
+
+In spring, the forestry office opens a new path through the larch wood. It is wonderful. The app knows nothing about it, so it does not show it. So nobody goes there. So the app knows nothing about it.
+
+There are three kinds of "cold", and each has its own remedy:
+
+| Who is new? | What do you know nevertheless? | What do you do? |
+|---|---|---|
+| **A walk** | Length, forest or field, photos, who suggested it | Look for similar ones, and start with their value |
+| **A person** | Place, time, small dog or large one | Good mixture. One question: "Do you like it quiet?" |
+| **Everything** (new city) | Other cities | Take the model from there, with a lot of chance |
+
+For a new walk, the second column gives a *first guess*: "Forest, 4 km, shade: something like this is usually liked by 38%." This is better than nothing, and much better than 0%.
+
+What does *not* work is a general bonus for everything that is new. In a report from November 2026, engineers at Taobao describe that this backfires again and again: for things without data, the model is often far too optimistic. So people get to see a lot of rubbish. Their solution was surprisingly simple. Every day, there are thousands of things which the model finds *very good*, but for which there was no room on the page. They collected those and showed them later. People discovered 3.5% more new categories, and did not watch any less. **So do not show just anything new, but whatever nearly made it.**
+
+And set a limit: every new walk gets 300 looks. Whoever then does well stays. Otherwise, it makes room. Without a limit, bad things stay "new" for ever.
+
+## Exploration with bandits
+
+How much should you try out? Too little, and you never find the larch wood. Too much, and people get walks that they do not like. This is an old question with a strange name: **the bandit problem**, after slot machines, which used to be called one-armed bandits.
+
+<VideoEmbed id="WoPLSB8S1MA" title="Never try again, and be stuck for ever" credit="Nikolas Achatz" start={60} end={99} />
+
+Three ways, from simple to clever:
+
+1. **Always the best so far.** You try nothing out. One unlucky start, and the best walk is written off for ever.
+2. **A fixed share by chance.** 5% of the people get anything at all. Simple and honest. But it also keeps on trying what has long been known to be bad.
+3. **Draw from the doubt.** Whatever is still uncertain gets a chance. Whatever is known to be bad does not. It is called *Thompson sampling*, and it sounds more difficult than it is:
+
+For each walk, you have a range in which its true value probably lies. After 5 people, it is wide. After 5,000, it is narrow. For each person, you draw *one* number from each range. The highest is shown. A new walk with a wide range sometimes draws a very high number, and gets its turn. The more you know, the more rarely this happens. **The trying out stops by itself.**
+
+<VideoEmbed id="bgv1KyqB59A" title="Rolling dice from the doubt" credit="DataMListic" start={107} end={180} />
+
+```python
+import random
+r = random.Random(4); GOOD = (.30, .26, .40, .22)                       # how often each walk is liked. The app does not know this
+def season(choose, days=2000):
+    yes, no, happy = [0] * 4, [0] * 4, 0
+    for _ in range(days):
+        i = choose(yes, no); like = r.random() < GOOD[i]
+        yes[i] += like; no[i] += not like; happy += like
+    return happy, (yes[2] + no[2]) / days
+best_so_far = lambda y, n: max(range(4), key=lambda i: (y[i] + 1) / (y[i] + n[i] + 2))
+always_5 = lambda y, n: r.randrange(4) if r.random() < .05 else best_so_far(y, n)
+draw = lambda y, n: max(range(4), key=lambda i: r.betavariate(y[i] + 1, n[i] + 1))      # the less we know, the more it wobbles
+for name, choose in (("best so far", best_so_far), ("5% by chance", always_5), ("draw from the doubt", draw)):
+    runs = [season(choose) for _ in range(200)]
+    print(f"{name:20s} {sum(h for h, _ in runs) / 200:4.0f} happy walks, the best walk was missed in {sum(s < .5 for _, s in runs) / 200:4.0%} of the runs")
+# best so far           711 happy walks, the best walk was missed in  36% of the runs
+# 5% by chance          754 happy walks, the best walk was missed in  14% of the runs
+# draw from the doubt   762 happy walks, the best walk was missed in   1% of the runs
+```
+
+Without trying anything out, the best walk is missed in a third of the runs. With the third way, practically never. And something that people do not expect: *trying things out brings more happy walks*, not fewer. It only looks like a cost if you look at a single day.
+
+**In real life, there are three catches:**
+
+- **The start.** Whoever begins with "no idea, so 50%" is far too optimistic if usually only 3% click. Then every new thing pushes itself to the front for days. Begin with what is *usual*.
+- **The delay.** If you only learn in the evening what happened, the same new walk is shown all day long.
+- **Afterwards, you cannot compare properly.** The good one was shown more often on sunny Sundays, the bad one only at the beginning. If you need a *proof*, take an A/B test ([lesson 23.9](/learn/production/ml-genai-system-design/online-experimentation)). If you want to *earn* while you are learning, take a bandit.
+
+## Breaking feedback loops
+
+Where do you start? A loop has four places, and it matters a lot which one you choose:
+
+| Where | What | How well it works |
+|---|---|---|
+| On the page | Mix, at most two of a kind, take turns at the top | At once. But the model learns it away again |
+| In the data | Correct for position, leave out what it only repeats | Slowly, and lasting |
+| In the model | Separate "popular" from "suitable" | Less of the same, but nothing new |
+| **In what you try out** | Let chance or doubt decide on a small share | The only one that brings something really new |
+
+This is not only theory. YouTube Music tested six remedies with real people in 2026. The result: whatever only rearranged the *page* was swallowed by the model. It saw the new data, and learned to work against it. Changes in the *model* made the hits less dominant, but did not lead to any discoveries. New songs only really got a chance through trying things out on purpose. And that had a price: a little less listening, or a little less variety.
+
+So say in the interview: *"I'd do something at the top and at the bottom. A rule on the page helps today. Trying things out helps the model of tomorrow."*
+
+### The small random share
+
+If you only take away one thing, take this: **a small share of the people gets a list that did not come from the model.** 1 to 5%. It serves three purposes at once:
+
+1. **As training data** that the model has not influenced.
+2. **As a ruler.** Is the new model better? Judge it by these data, not by those that the old one has produced.
+3. **As an alarm.** If people with a random list are *almost as happy* as the others, your model does not know much.
+
+And **write down with what chance** each thing was shown. Without this number, you cannot calculate anything back later. It costs four bytes, and it cannot be added afterwards.
+
+Where must you not do this? Where a mistake hurts. Nobody shuffles medicines. There, you only choose at random between things that a specialist considers *equally good*.
+
+### How do you know whether there is a loop at all?
+
+- **The share of the top ten.** Does it grow every month, although tastes do not change?
+- **How many things were never shown?** At Gassi, three out of eight.
+- **Ask people afterwards.** The lake was in first place with the choices, and fourth when asked.
+- **What would happen without us?** 1% get no suggestions at all, only a map. Where do they go?
+
+### Play with it
+
+The larch wood is new, and is the walk that people like best. What does the app have to do so that it is found? And without everybody running down the same path again?
+
+<DogWalks />
+
+What did you find?
+
+- **Counting never finds it,** however much you shuffle. Two years' head start cannot be caught up with.
+- **"Taken, per time shown" gets it wrong.** The larch wood remains stuck in second place, because the lake has always been *at the top*. It has not been corrected for the position.
+- **"Really looked at" is right, but not enough.** Without chance, the app never gets to see the larch wood at all. The best correction is no use for something that was never shown.
+- **5% is enough. 30% brings nothing more,** and costs happy walks.
+- **And the surprise: now everybody goes to the larch wood.** 53% on one path. The model is right, and the path is ruined all the same. For this, no learning helps, only a decision: the best three take turns.
+
+### How it sounds in the interview
+
+> "The app learns from what it has shown itself. So before I choose a model, I decide on two things.
+>
+> First: 2% of the people get a shuffled list. I write down with what chance each thing was shown. From this I know how much a position is worth, and I have a ruler that the model has not bent.
+>
+> Second: new things start with the value of similar ones, and get 300 looks. Which of them, I draw from the doubt.
+>
+> I'd watch the share of the top ten and how many things were never shown. If the first grows and the second as well, we have a loop, even if the clicks are rising. Especially then."
+
+**And at Gassi?** 3% now get a shuffled list, and the best three take turns at the top. On sunny Sundays, a walk disappears from the list as soon as it is full. The ranger decided how many that is, not a model. The larch wood was found within five weeks. The number of walks rose by a quarter, and so did the answers to "How did you like it?" The path around the lake is closed until May. In March, somebody saw the first grebe in the reeds again. The lake is still in the app. It is now in fifth place, and most people who go there have chosen it on purpose.
+
+## Notebook
+
+In the notebook, you build the loop, and then break it. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- let the same app start 200 times, and see how much is chance,
+- find out from shuffled lists how much a position is worth, and calculate back,
+- let three ways of trying things out compete, also with a delay,
+- put a rule on the page, and see what the model learns from it.
+
+<OpenInColab notebook="notebooks/system-design/feedback-loops-biases.ipynb" />
+
+### Common mistakes
+
+- **Taking choices for wishes.**
+- **Correcting for the position without any chance** in the data.
+- **Forgetting what was never shown.**
+- **A bonus for everything that is new.**
+- **Starting a bandit at 50%.**
+- **Only changing the page.** The model learns it away again.
+- **Not storing with what chance** something was shown.
+- **Believing that a good model spreads people out by itself.**
+
+## Interview questions
+
+<InterviewQA lesson="23-feedback-loops-biases" />

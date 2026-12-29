@@ -153,6 +153,8 @@ import { EightWeeks } from '@/components/lesson/EightWeeks';
 import { FunnelBuilder } from '@/components/lesson/FunnelBuilder';
 import { VectorBill } from '@/components/lesson/VectorBill';
 import { HowFresh } from '@/components/lesson/HowFresh';
+import { WhichTest } from '@/components/lesson/WhichTest';
+import { DogWalks } from '@/components/lesson/DogWalks';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -339,6 +341,8 @@ export function getMDXComponents(components?: MDXComponents) {
     FunnelBuilder,
     VectorBill,
     HowFresh,
+    WhichTest,
+    DogWalks,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,

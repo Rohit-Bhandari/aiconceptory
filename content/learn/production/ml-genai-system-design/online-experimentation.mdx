@@ -3,10 +3,247 @@ title: "Online experimentation"
 description: "Run A/B tests, interleaving and guardrail checks."
 id: "23-online-experimentation"
 number: "23.9"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 13
+minutes: 25
 difficulty: advanced
 topics: ["A/B tests","Interleaving","Guardrail metrics","Common pitfalls"]
 ---
+
+The pipe under the sink is dripping. On the website Zange, you type in your postcode, and see a list of plumbers. You ask one of them, and with a bit of luck they come on Thursday.
+
+The team has built a new model for the order of the list. It puts plumbers at the top who come on time and finish the job. In a proper test, one half of the customers sees the old order, the other half the new one. After two weeks: **6% more finished jobs.** The range is narrow, the p-value tiny. There is cake.
+
+Then everybody gets the new order. A month later, Ilse looks at the numbers. Finished jobs: up 2%.
+
+"Where are the other four?" she asks. Nobody has miscalculated. The test was large enough, nobody peeked, chance was fair. Still, the number was wrong, and it would have been wrong again if they had repeated it ten times.
+
+The good plumbers only have time for a limited number of jobs. The half with the new order found them first. **And took them away from the other half.** So one half got better because the other got worse. When everybody has the new order, there is nobody left to take them from.
+
+By the end of this lesson you will be able to:
+
+- say how a new model gets from the test on your laptop to all customers, step by step,
+- compare two rankings with a fraction of the people, using a mixed list,
+- set guardrails that really stop something,
+- recognise tests that are convincing and wrong, and choose a better way to split.
+
+*What a p-value is, how many people you need, and why you must not peek is in [lesson 1.5](/learn/foundations/math/statistics-ab-testing). Which number should decide is in [lesson 23.3](/learn/production/ml-genai-system-design/metrics). Here it is about what is special when a **model** is being tested. Zange is invented, the studies are as of December 2026.*
+
+## A/B tests
+
+An A/B test for a model is never the first step. It is expensive: weeks, and real people who get something worse. So there is a staircase, and most ideas fall down on the way:
+
+| Step | Question | How long | Of 20 ideas, left |
+|---|---|---|---|
+| Old data | Is it any better at all? | Hours | 8 |
+| Running along in secret | Is it quick, does it break anything? | 2 days | 7 |
+| Mixed list | Do people prefer it? | Days | 3 |
+| A/B test | How much does it bring? | 2 to 4 weeks | 1 or 2 |
+| Everybody, except for a few | Does it last? | Months | 1 |
+
+When you are asked "How would you test this?", *this staircase* is the answer. Not only its fourth step.
+
+### What you decide beforehand
+
+Write down five lines before the test begins:
+
+1. **What** do we expect, and why? "More jobs are finished, because reliable plumbers are at the top."
+2. **Who** is divided? Customers? Searches? Cities?
+3. **Which number** decides? One. And from what size is it worth it to us?
+4. **What must not get worse?** With limits.
+5. **How long?** At least two whole weeks, even if it looks clear after three days.
+
+### Who is divided?
+
+This is the question that Zange got wrong. The rule is simple: **the two groups must not have anything to do with each other.** So ask: *is there anything that both share?*
+
+| Both share | Example | Better |
+|---|---|---|
+| Nothing | Larger photos | Divide customers |
+| Something scarce | Plumbers, drivers, rooms | Whole cities, or by the hour |
+| Each other | Messages, a shared document | Whole groups of friends, companies |
+| An advertising budget | Ads | Divide the budget too |
+| **Training data** | Two models, both learn from everybody | See below |
+
+You can see how large the mistake can be in a small town:
+
+```python
+import random
+def town(share_new, days=300, seed=1):
+    r = random.Random(seed); done = {"old": [0, 0], "new": [0, 0]}
+    for _ in range(days):
+        free = {"good": 30, "other": 200}                               # good plumbers have room for 30 jobs a day
+        for _ in range(100):
+            who = "new" if r.random() < share_new else "old"
+            first = "good" if who == "new" or r.random() < .3 else "other"      # the new order puts the good ones at the top
+            kind = first if free[first] else "other"
+            free[kind] -= 1; done[who][0] += r.random() < (.9 if kind == "good" else .7); done[who][1] += 1
+    return {k: v[0] / v[1] for k, v in done.items() if v[1]}
+half = town(.5); print(f"test with two halves: old {half['old']:.1%}, new {half['new']:.1%}")
+print(f"everybody old {town(0)['old']:.1%}, everybody new {town(1)['new']:.1%}")
+# test with two halves: old 72.4%, new 79.3%
+# everybody old 75.4%, everybody new 76.1%
+```
+
+The test promises 7 points. In reality, it is not even one. The good plumbers were nearly fully booked before.
+
+**The remedy: switch the whole city back and forth.** From 12 to 2, everybody gets the old order, from 2 to 4 everybody the new one, drawn by lot. Then nobody takes anything from anybody at the same moment.
+
+<VideoEmbed id="pzXwmPZCTcA" title="Switching by the hour" credit="Nextmv" start={3} end={59} />
+
+This has a price. You no longer have 100,000 customers, but 168 blocks of two hours in two weeks. So everything wobbles more. And whatever *lasts* longer than a block runs into the next one: a plumber who was booked at 1 o'clock is still gone at 3. For such things you take whole cities against each other. That is even less precise, but honest.
+
+### When two models learn from the same data
+
+This trap is hardly in any book, and only models have it. Old and new model both train every night, on what *all* customers have done. So the new one learns from data that the old one has produced, and the other way round.
+
+- **The new one looks worse than it is.** 95% of the data come from the old one. The new one has hardly ever seen the results of its own ideas. Researchers who described this in 2025 with real experiments warn: this way, you throw away winners.
+- **Or the difference disappears.** The new one tries out new plumbers. The old one learns from it for free, and gets better as well.
+
+What helps: note for each line of data which model it came from. For the test, let each one learn mostly from its own. And increase the share in steps, 5%, 20%, 50%. If the lead *changes* while the share grows, this is a sign that the groups affect each other.
+
+## Interleaving
+
+For rankings, there is something better than two halves. It is called **interleaving**: everybody gets *one* list, mixed from both.
+
+It works like choosing teams at school. A coin decides who may begin. Model A takes its best plumber, then B takes its best one that is still free, and so on. The customer only sees a list. But we know for each one which team they are in. **Whoever is booked scores a point for their team.**
+
+<VideoEmbed id="mlU26_cObcA" title="Two models, one list" credit="Underfitted" start={202} end={271} />
+
+Why is this so much more sensitive? In an A/B test, you compare *different people*. One has a burst pipe, another is only looking. This difference is huge, and has nothing to do with the model. With a mixed list, the same person at the same moment chooses between A and B. All the differences between people disappear.
+
+```python
+import random
+r = random.Random(8); N = 12
+good = [r.uniform(.05, .35) for _ in range(N)]                        # how well each plumber really fits
+def order(wobble): return sorted(range(N), key=lambda i: -(good[i] + r.gauss(0, wobble)))
+def taken(page):                                                       # from top to bottom, until somebody is chosen
+    for i in page[:5]:
+        if r.random() < good[i]: return i
+def mixed(a, b):                                                       # like choosing teams at school
+    page, team = [], {}
+    while len(page) < 5:
+        for name in r.sample("AB", 2):
+            pick = next(i for i in (a if name == "A" else b) if i not in team); team[pick] = name; page.append(pick)
+    return page[:5], team
+def half(people):                                                      # A gets one half, B the other
+    return sum(taken(order(.12)) is not None for _ in range(people // 2)) - sum(taken(order(.08)) is not None for _ in range(people // 2))
+def both(people):
+    score = 0
+    for _ in range(people):
+        page, team = mixed(order(.12), order(.08)); t = taken(page)
+        if t is not None: score += 1 if team[t] == "A" else -1
+    return score
+for people in (200, 1000):
+    print(f"{people:5,} people: the better one wins {sum(half(people) < 0 for _ in range(100))} of 100 tests with two halves, {sum(both(people) < 0 for _ in range(100))} with a mixed list")
+#   200 people: the better one wins 59 of 100 tests with two halves, 74 with a mixed list
+# 1,000 people: the better one wins 74 of 100 tests with two halves, 93 with a mixed list
+```
+
+In real life, it is even clearer. Netflix, Airbnb and DoorDash report that they need 50 to 100 times fewer people, or even better. At Airbnb, the mixed list and the later A/B test agreed in 82% of cases.
+
+**82% also means: every fifth time, they do not.** So know its limits:
+
+- **It says who is better, not by how much.** For "Is it worth the extra cost?", you need the A/B test.
+- **Only for lists.** Not for prices, photos or a new page.
+- **Not if the list only works as a whole.** Whoever makes sure that five *different* plumbers appear cannot be mixed.
+- **Not for what comes later.** Whether somebody comes back in three months cannot be credited to a team.
+- **The slower one pulls the other down.** The list is only ready when both are.
+- **The top is trusted.** People choose whatever is at the top, even if it is worse. So the coin has to be fair, for every single place.
+
+This is why nobody replaces the A/B test with it. It *sorts out*. Of eight ideas, three go on to the expensive test, instead of all eight.
+
+## Guardrail metrics
+
+The number that decides can rise while something else breaks. So you put guardrails next to it. There are two kinds, and people usually only know the first:
+
+| Kind | Asks | At Zange |
+|---|---|---|
+| Is anything breaking? | Speed, complaints, cancellations | Answer within 300 ms, complaints at most +2% |
+| **Can I trust the test at all?** | Sizes of the groups, missing data | 50:50 really is 50:50 |
+
+You check the second kind *first*. The most important one of them is called **sample ratio mismatch**: you wanted 50:50, and got 50.8 to 49.2.
+
+<VideoEmbed id="ffm5gspThto" title="60 to 40 instead of half and half" credit="Convert" start={43} end={83} />
+
+With 100,000 people, this is not chance, but a mistake. Perhaps the new page is so slow that some leave before they are counted. Precisely those with old phones, who hardly ever book anything. Then the new group looks better, *because the bad cases are missing*. **You do not repair such a test. You throw it away and look for the mistake.** That hurts, because it nearly always looks like a win.
+
+### "Not significantly worse" is not "all right"
+
+Suppose complaints have risen by 1.5%, and the test says: "not significant". Green light?
+
+No. It only means that the test cannot tell. Perhaps the range goes from -2% to +5%. So turn the question round. Decide beforehand how much worse it may get, say +2%. Then ask: **is the upper end of the range below that?** Here it is 5%, so no. You have not shown that anything is wrong. But not that it is all right, either.
+
+### What happens when one breaks?
+
+Clarify it beforehand, or there will be a long discussion:
+
+- **Stop at once, automatically:** errors, very slow, money lost. Without a meeting.
+- **Somebody has to decide:** complaints +2% with 6% more jobs. Who? A name, not "the team".
+- **Only look:** everything else. With 30 numbers, one or two are always red by chance.
+
+## Common pitfalls
+
+Besides sharing something scarce, these are the ones that catch experienced people:
+
+**Too good to be true.** If a test shows +30%, do not celebrate, but look for the mistake. In mature products, most ideas bring nothing, and good ones 1 or 2%. A number that would be a sensation is usually a broken counter.
+
+**The winner is overestimated.** You run 20 small tests and take the best one. It showed +6%. When you repeat it, it is +2%. This is not bad luck, but arithmetic: among many wobbling numbers, the largest is the one that also had the most luck. So repeat what matters, and count on less.
+
+**New is exciting.** In the first week, everybody clicks on it because it is different. Draw the difference *day by day*. If it falls and falls, it was curiosity.
+
+**Everything adds up. Or does it?** 12 tests this year, each about +1%. So +12%? Keep 2% of the customers on the old version for the whole year. This is called a **holdout**. Usually it shows half of that sum. Now you know what your tests are worth.
+
+**Two tests at once.** Usually harmless, if both draw lots independently. Not if they change the same thing. "Search order" and "number of plumbers per page" belong one after the other.
+
+**After the test, somebody looks for a group.** "But with women over 50 in the south, it works!" With 40 groups, two always look like winners. This is an idea for the *next* test, not a result.
+
+### Play with it
+
+Three changes, four ways to test. Which test tells you the truth, and how quickly?
+
+<WhichTest />
+
+What did you find?
+
+- **Photos:** half of the customers, two weeks. Everything else is unnecessarily complicated.
+- **The order, with halves:** convincing after one week. And wrong, no matter how long you wait. *More people do not repair a wrong split.* They only make you more certain.
+- **The order, with a mixed list:** clear at once, but only the direction. After that, by the hour.
+- **The fee:** with halves, you see nothing at all, although it brings the most. The *same* plumbers serve both groups. If they answer more quickly, both benefit. This idea would have been thrown away.
+
+### How it sounds in the interview
+
+> "First on old data, then secretly alongside, for speed and errors. As it's a ranking, I'd then take a mixed list. It tells me within days whether people prefer the new one.
+>
+> For the size of the effect, I need a real test. I wouldn't divide customers here, because both halves would compete for the same plumbers. I'd switch the city every two hours, drawn by lot, and leave out the first half hour after each switch.
+>
+> What decides is finished jobs per search. Complaints may rise by 2% at most, and I look at the upper end of the range. Before I look at anything, I check whether the groups are the size they should be. Then 5%, 50%, everybody, and 2% stay on the old one for half a year."
+
+**And at Zange?** The new order stayed. 2% is good. But the team went through all the tests of the past two years. In five of them, something had been divided that belonged together. One of them was the fee for quick answers. Back then, the result had been "brings nothing". They tried it again, eight cities against eight others, for ten weeks. It is now the most profitable thing that Zange has ever changed. The plumbers knew this from the beginning. Nobody had asked them.
+
+## Notebook
+
+In the notebook, you build the city yourself. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- divide customers, hours and cities, and see which one tells the truth,
+- write a mixed list, and find out when it is unfair,
+- find a broken test by the size of its groups,
+- run 200 tests, and see how much the winners are overestimated.
+
+<OpenInColab notebook="notebooks/system-design/online-experimentation.ipynb" />
+
+### Common mistakes
+
+- **Dividing customers without asking what both groups share.**
+- **Waiting longer,** although the split is wrong.
+- **Naming the A/B test as the first step.**
+- **Taking the number from a mixed list** as the size of the effect.
+- **"Not significant" as proof** that a guardrail holds.
+- **Repairing a test with groups of the wrong size.**
+- **Adding up all the wins.**
+- **Looking for a group afterwards** in which it worked.
+
+## Interview questions
+
+<InterviewQA lesson="23-online-experimentation" />

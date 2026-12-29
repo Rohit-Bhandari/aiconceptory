@@ -1,0 +1,346 @@
+{
+  "lesson": "23-online-experimentation",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "a-new-order-on-the-product-page",
+      "tier": "must",
+      "question": "An online shop wants to test a new, personal order on its product pages. Plan the test: which number decides, which must not get worse, who is divided, and how many people do you need?",
+      "tests": "Primary per user; guardrails with limits; user unit, login/devices; exposure trigger; sample size sum; SRM; whole weeks; stop rules; CUPED; ramp.",
+      "answer": "**I divide customers, count money spent per customer, and calculate beforehand how many I need. Before I look at any result, I check whether the two groups are the size they should be.**\n\n**The number that decides:** revenue per customer in two weeks, minus returns. Not \"clicks\", because a new order can produce clicks by putting eye-catching things at the top. And not \"per visit\": whoever finds things more quickly comes less often, and that would look bad.\n\n**What must not get worse**\n\n| Number | Limit | Guards against |\n|---|---|---|\n| 95% of the pages are there within | +50 ms | The model is good, but slow |\n| Share of returns | +1% | Things look better than they are |\n| People who leave at once | +1% | The first page is confusing |\n| Sales of small sellers | -5% | Everything goes to the ten large ones |\n\n**Who?** Customers, not visits. Otherwise somebody sees a different order each time. Whoever is not logged in is divided by device. On two devices, that person may land in both groups. I look at how many that is, and leave them out of a second calculation.\n\n**Who counts?** Only those who *really saw* a product page. The others cannot differ, and only add noise.\n\n**How many?** Suppose a customer spends 3.20 per day on average, with a spread of 2.10, and I want to be able to see 1.5% more:\n\n```python\nfrom statistics import NormalDist\nz = NormalDist().inv_cdf\nmean, spread, better = 3.2, 2.1, .015\nn = 2 * (z(.975) + z(.90)) ** 2 * (spread / (mean * better)) ** 2\nprint(f\"{n:,.0f} per group if I want to notice it in 90% of cases\")\nprint(f\"{n / 4:,.0f} would be enough for 3%, {n * (1 - .5 ** 2):,.0f} if what they spent before explains a part of it (correlation 0.5)\")\n# 40,224 per group if I want to notice it in 90% of cases\n# 10,056 would be enough for 3%, 30,168 if what they spent before explains a part of it (correlation 0.5)\n```\n\nThe last number is the cheapest improvement: I subtract what somebody *usually* spends. This has nothing to do with the new order, and takes away noise.\n\n**How it runs**\n1. Two days with 1%, only for errors.\n2. Then 50:50, two full weeks. I look *once*, at the end. Only the limits for errors and speed stop the test by themselves.\n3. **First the sizes:** 50,000 to 49,900 is fine. 50,000 to 48,500 is not. Then I do not even look at the revenue.\n4. Then the number that decides, with its range. Then the four limits, and in each case the *bad end* of the range.\n\n**When do we take it?** If the range is above zero, no limit is broken, and it is worth the running costs. I write this sentence down before the test starts.",
+      "followUps": [
+        "After two weeks: +1.2%, range from -0.1 to +2.5%. What do you do?",
+        "Somebody has already looked on day 3 and is thrilled. What do you say?",
+        "Why revenue per customer and not per order?"
+      ],
+      "mistakes": [
+        "Dividing visits instead of customers.",
+        "Guardrails without limits.",
+        "Looking at the result before the size of the groups."
+      ],
+      "sources": [
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://arxiv.org/abs/2508.00751",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/online-experimentation"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-an-a-b-test-with-guardrails-and-srm-checks"
+        }
+      ]
+    },
+    {
+      "id": "one-list-from-two",
+      "tier": "must",
+      "question": "What is interleaving, and when do you take it instead of an A/B test for a ranking? Where does it lead you astray?",
+      "tests": "Team draft; within-person; 50-100x; direction only; use as filter; limits: set-level, latency, long-term, position fairness/trust; attribution; agreement 82%.",
+      "answer": "**Everybody sees one list, mixed from both rankings. We remember for each entry which one it came from, and count whose entries get chosen. This needs a small fraction of the people, because each person compares for themselves. But it only says which one is better, not by how much.**\n\n**How is it mixed?** Like teams at school. Toss a coin: A may take its best one first, then B its best one that is still free. Then toss again. This way, both have the same chance of the good places.\n\n**Why so sensitive?** In an A/B test, I compare different people. Some buy anyway, others never. This noise is much larger than the difference between two good rankings. In a mixed list, it cancels out. In addition, it only counts where the two *disagree*. If both have the same thing in first place, nobody gets a point.\n\nNetflix, Airbnb and DoorDash report 50 to 100 times fewer people, or even fewer.\n\n**When do I take which?**\n\n| Question | Take |\n|---|---|\n| Which of eight candidates is worth a real test? | Mixed list |\n| Is the new one worth the additional 200,000 a year? | A/B test |\n| New price, new page, new button | A/B test |\n| Do people come back more often? | A/B test, long |\n\nSo it does not replace the A/B test, but stands *before* it. Eight ideas, one week each, two go on.\n\n**Where does it lead me astray?**\n\n1. **If the list works as a whole.** Suppose B makes sure that there is something for every taste. In the mixture, that is destroyed, and B loses unfairly.\n2. **If one of them is slow.** The page waits for both. A slow but good one looks great, and in real life people leave.\n3. **If people trust the top.** Then whoever is at the top more often wins. So check: is each one in first place in half of the cases? And do they get first place in *equally difficult* searches?\n4. **If the success comes later.** Somebody looks today and books on Tuesday, after another search. Who gets the point? This has to be decided beforehand, for example: whoever showed it first.\n\n**How do I know whether I can trust it?** I take rankings that have already been in an A/B test, and mix them afterwards. At Airbnb, both said the same in 82% of cases. And I mix a ranking *with itself*. That must come out at 50:50. If not, there is a mistake in my mixing.",
+      "followUps": [
+        "B wins the mixed list, but loses the A/B test. What do you look for?",
+        "How do you mix three rankings at once?",
+        "Both rankings are 90% the same. Is that a problem?"
+      ],
+      "mistakes": [
+        "Reading the number as the size of the effect.",
+        "Presenting it as a replacement for the A/B test.",
+        "Always letting A begin."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/what-is-interleaving-and-when-is-it-useful-for-evaluating-ranking-changes-compared-to-a-standard-a-b-test",
+        "https://arxiv.org/abs/2508.00751",
+        "https://netflixtechblog.com/interleaving-in-online-experiments-at-netflix-a04ee392ec55",
+        "https://careersatdoordash.com/blog/doordash-experimentation-with-interleaving-designs/",
+        "https://arxiv.org/abs/2611.41307",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/online-experimentation"
+      ],
+      "reported": []
+    },
+    {
+      "id": "two-changes-for-couriers",
+      "tier": "must",
+      "question": "A delivery service has two new ideas. First: another method of giving orders to couriers. Second: another way of paying them. Would you switch the whole city by the hour for the test, or compare cities with each other?",
+      "tests": "Interference → why not users; A: switchback; B: geo as behaviour lasts; carryover/washout; few clusters, matching, pre-period, synthetic; precision; schedule random by time of day; what each learns.",
+      "answer": "**The first one by the hour, the second one with cities. What decides is a single question: how long does the change have an effect after it has been switched off? Who gets an order is over within an hour. How somebody is paid changes when they work, for weeks.**\n\n**Why not simply divide customers?** Because all of them share the same couriers. If half of them get the better method, the couriers go there, and the other half waits longer. The difference looks huge, and half of it is only taken away from the others.\n\n| | Giving out orders | Payment |\n|---|---|---|\n| Does anybody notice it? | No | Yes, and they talk about it |\n| Works for how long after switching off? | About 40 minutes | Weeks |\n| How | Whole city, switched every 2 hours | 10 cities against 10 |\n| How long | 2 to 3 weeks | 8 to 10 weeks |\n| How precise | Fairly | Not very |\n\n**By the hour, done properly**\n- What applies is decided by *lot* for each block. Not strictly in turn, or \"new\" always falls on lunchtime.\n- Draw the lots within \"Monday lunch, Tuesday lunch…\", so that each time of day is equally often old and new.\n- **Leave out the first 30 to 40 minutes after each switch.** There, couriers with orders from the old method are still on the road.\n- What counts is the block, not the order. 50,000 orders in 170 blocks are 170 values. Whoever calculates with 50,000 is certain of everything, and wrong.\n\n**With cities, done properly**\n- 20 cities are not many, and Berlin is not like Bonn. So form pairs that were similar in the *past months*, and draw lots within each pair.\n- Do not compare the numbers themselves, but how they *changed* compared to before.\n- Run the calculation once for a time when nothing was different. If a \"difference\" comes out, my comparison is no good.\n\n**And if the payment only works because couriers come over from the neighbouring town?** Then take whole regions, or leave out the edge.\n\n**If somebody wants both at once:** one after the other. The new payment changes who is on the road, and with that also how good the method of giving out orders is.\n\n*I would say honestly: for the payment, we shall not see 1%. If we need less than 3%, this test is not the right way, and we decide with other arguments.*",
+      "followUps": [
+        "How do you find out how long an effect lasts?",
+        "You only have one city. How do you test the payment?",
+        "In the evening, everything is different from at noon. How do you deal with that?"
+      ],
+      "mistakes": [
+        "Dividing customers.",
+        "Switching payment by the hour.",
+        "Calculating with single orders instead of blocks."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2605.25290",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/online-experimentation"
+      ],
+      "reported": [
+        {
+          "company": "DoorDash",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/switchback-vs-geo-randomization-for-experiments-in-a-delivery-marketplace"
+        }
+      ]
+    },
+    {
+      "id": "not-significant-and-now",
+      "tier": "must",
+      "question": "You planned to see an improvement of 0.6 (from 10.0, spread 5). After two weeks, the test shows +0.35, with a range from -0.05 to +0.75. \"So it brings nothing,\" says somebody. What do you say?",
+      "tests": "CI reading; not evidence of nothing; planned MDE bigger; no post-hoc power; decision by costs; extend plan honest; variance reduction; numbers for next; range excludes >0.75.",
+      "answer": "**It does not say \"brings nothing\". It says: \"somewhere between hardly worse and clearly better, most likely a bit better\". The test was built to see 0.6. It is not good at seeing 0.35. So the question is not whether it is significant, but what it costs us to be wrong.**\n\n**What do we know?**\n- Worse by more than 0.05: very unlikely.\n- Better by more than 0.75: just as unlikely. So the great leap has *not* come. This is also a result.\n- In between: anything is possible, 0.35 fits best.\n\n**Why did it not work?** Not because the test was badly done. For something small, it was simply too small:\n\n```python\nfrom statistics import NormalDist\nz = NormalDist().inv_cdf; need = (z(.975) + z(.80)) ** 2 * 2 * 5 ** 2\nprint(f\"to see 0.60: {need / .6 ** 2:,.0f} per group.  To see 0.35: {need / .35 ** 2:,.0f} per group\")\n# to see 0.60: 1,090 per group.  To see 0.35: 3,204 per group\n```\n\nThree times as many. That is because it goes with the square.\n\n**What I would not do:** calculate afterwards \"how likely it would have been to find it\". This number says nothing that is not already in the range. It only sounds clever.\n\n**What do we do? That depends on the costs:**\n\n| Situation | Decision |\n|---|---|\n| Costs nothing to run, can be switched off at any time | Take it. The risk is at most 0.05 |\n| Costs 100,000 a year | Not like this. First know more |\n| Can hardly be undone | Not like this |\n| A better idea is waiting | Drop it, and test the better one |\n\nIf the task says \"wrongly taking it is twice as bad as wrongly dropping it\", I lean towards *testing more*. Not towards yes.\n\n**\"Testing more\" must be done honestly.** Simply letting it run \"until it becomes significant\" is cheating, because at some point chance will do it. So either a *new* test, planned for 0.35. Or a method that was made for looking several times.\n\n**For the next one:**\n1. Less noise: subtract what somebody did before the test. This often saves half of the people.\n2. Only count those who saw the change at all.\n3. And ask beforehand: *what is the smallest improvement that would still be worth it to us?* If the answer had been 0.3, we would never have started a test for 0.6.",
+      "followUps": [
+        "The range had been from -0.6 to +1.3. Does this change your answer?",
+        "Your manager says: \"Then take 90% instead of 95%.\" All right?",
+        "How do you explain this to somebody who has never heard of ranges?"
+      ],
+      "mistakes": [
+        "\"Not significant, so no effect.\"",
+        "Letting it run until it fits.",
+        "Deciding without asking about the costs."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/why-are-underpowered-experiments-problematic-and-what-does-a-flat-or-inconclusive-result-from-one-tell-you",
+        "https://arxiv.org/abs/2612.13650",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/online-experimentation"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/diagnose-a-non-significant-experiment-outcome"
+        }
+      ]
+    },
+    {
+      "id": "two-tests-on-one-page",
+      "tier": "often",
+      "question": "Two teams are testing at the same time in the same app. One changes the order of products within a shelf, with 50% of the people. The other changes the order of the shelves themselves, with 9%. Can that go well?",
+      "tests": "Independent hashing → factorial; when interaction; check 2x2; what's lost; power of 9% arm; shared metric; mutual exclusion cost; SRM each; shelves position effect.",
+      "answer": "**Yes, as long as each team draws its own lots. Then in both groups of the first test, there are equally many people from the second. The influence cancels out. It only gets difficult if the two changes reinforce or spoil each other. This can be checked.**\n\n**Why does it cancel out?** Everybody gets two independent coins:\n\n| | Shelves old (91%) | Shelves new (9%) |\n|---|---|---|\n| Products old | 45.5% | 4.5% |\n| Products new | 45.5% | 4.5% |\n\nCompare \"products new\" with \"products old\": in both, there are 9% with new shelves. So that cannot be the reason for the difference.\n\n**What has to be true for this?** The two coins must not depend on each other. The classic mistake: both teams use the *same* coin. Then the 9% all come from the first team's \"new\" half, and nobody can tell what was the reason. So I check the four fields: are the sizes as in the table?\n\n**When does it get difficult?** When together they do something different from what each does alone. Here, this is conceivable: a better order in the shelf is only worth something if the shelf is *seen*. The new order of shelves pushes some down.\n\nSo I calculate: is \"products new\" worth as much with old shelves as with new ones? If yes, all is well. If not, I need the four fields one by one. But careful: 4.5% are few. I would only see a large difference there. Not to find any does not mean that there is none.\n\n**What does each team have to know?**\n- The first one, with 50%, can see small effects. The second one, with 9%, cannot. If I may wish for something: 20% for them as well, for longer.\n- Both want to raise \"purchases\". Whoever says afterwards \"We brought 2%, and they brought 3%, so 5%\" is wrong if both win the *same* purchase.\n- After the first test has ended and everybody has the new order, the second one runs in a different world. So do not end one in the middle of the other without noting it down.\n\n**When would I keep them apart?** If both change *the same thing*, or if together something would break (white text on a white background). Then everybody is only in one test. This costs people, so I would only do it if I had to. With 50 teams, nobody would get their turn any more.",
+      "followUps": [
+        "Together, the two are worse than each one alone. What do you launch?",
+        "How do you organise this for 50 teams?",
+        "The second team wants to end its test early. What does this mean for the first?"
+      ],
+      "mistakes": [
+        "Forbidding everything that overlaps.",
+        "Both use the same coin.",
+        "Not finding a joint effect in 4.5%, and calling this proof."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2604.08804",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/online-experimentation"
+      ],
+      "reported": [
+        {
+          "company": "Fetch Rewards",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/evaluate-overlapping-shelf-ranking-experiments"
+        }
+      ]
+    },
+    {
+      "id": "somebody-sees-both",
+      "tier": "often",
+      "question": "Since your service runs on three machines instead of one, some people see both versions of a test. And when the share is raised from 10% to 20%, some change from \"new\" to \"old\". How do you build the division so that this cannot happen?",
+      "tests": "Hash stateless; salt; two independent hashes: enrol and variant; ramp monotone; normalise id; not Python hash(); code w/ checks; offline recompute; version change; log exposure.",
+      "answer": "**Every machine must calculate the same result from the same input, without remembering anything. And the question \"Are you taking part?\" needs different lots from \"Old or new?\". Whoever uses one number for both moves people around when raising the share.**\n\n**The first mistake** is probably that each machine throws its own dice, or uses a method that comes out differently on every start. (In Python, for example, `hash(\"anna\")` is different after every start.) With *one* machine, nobody notices.\n\n**The second mistake** is this rule: \"Number below 5: new, 5 to 9: old\". At 20%, it becomes \"below 10: new, 10 to 19: old\". Whoever had 7 was old and is now new.\n\n```python\nimport hashlib\n\ndef lot(test, purpose, person):                          # always the same number from 0 to 9,999, on every machine\n    text = f\"{test}:{purpose}:{person.strip().lower()}\"\n    return int(hashlib.sha256(text.encode()).hexdigest(), 16) % 10_000\n\ndef version(test, person, share):                        # share of the people who take part\n    if lot(test, \"join\", person) >= share * 10_000: return None\n    return \"new\" if lot(test, \"side\", person) < 5_000 else \"old\"\n\npeople = [f\"person{i}@example\" for i in range(100_000)]\nbefore, after = [[version(\"order-7\", p, s) for p in people] for s in (.10, .20)]\nprint(\"taking part:\", sum(v is not None for v in before), \"then\", sum(v is not None for v in after))\nprint(\"new among them:\", sum(v == \"new\" for v in after))\nprint(\"changed sides when the share was raised:\", sum(a is not None and a != b for a, b in zip(before, after)))\nother = [version(\"photo-3\", p, .20) for p in people]\nboth = [o for a, o in zip(after, other) if a == \"new\" and o]; print(f\"in a second test, 'new' among those who are 'new' here: {both.count('new') / len(both):.1%}\")\nprint(version(\"order-7\", \" Person1@Example \", 1) == version(\"order-7\", \"person1@example\", 1))\n# taking part: 9965 then 20087\n# new among them: 10063\n# changed sides when the share was raised: 0\n# in a second test, 'new' among those who are 'new' here: 50.4%\n# True\n```\n\n**What is it in detail?**\n- **The name of the test is part of the text.** Otherwise the same people would be \"new\" in *every* test. The last but one line shows that two tests are independent.\n- **\"join\" and \"side\" are different lots.** So if the share grows, only people are *added*.\n- **The spelling is agreed on.** \"Anna@…\" and \"anna@…\" are the same person. It does not matter which rule, but everywhere the same one, also in the evaluation. That is why nobody uses rules that depend on the language of the machine: in Turkish, a small \"I\" is a different letter.\n\n**And if the calculation itself has to be changed?** Then this is a *new test* with a new name. Never change it in a running one.\n\n**What I would check automatically**\n1. The same 1,000 people on all machines, at every start: the same result?\n2. Calculate everybody again at night, and compare it with what they *really saw*. More than 0 differences: alarm.\n3. Is the ratio 50:50, within the bounds of chance?\n\n**What was measured in the meantime** with people who saw both? Throw it away. Whoever has seen both does not belong to either group.",
+      "followUps": [
+        "Somebody logs in after having looked around without an account. What do they see?",
+        "A test is meant to be 90:10 instead of 50:50. What do you change?",
+        "Why not simply store who is in which group?"
+      ],
+      "mistakes": [
+        "Storing it on one machine.",
+        "The same number for taking part and for the side.",
+        "Leaving out the name of the test."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/assign-experiment-buckets-with-a-single-hash-to-fix-sample-ratio-mismatch",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/online-experimentation"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/repair-deterministic-experiment-assignment-across-replicas-and-traffic-ramps"
+        }
+      ]
+    },
+    {
+      "id": "the-assistant-says-we-won",
+      "tier": "often",
+      "question": "An AI assistant has analysed your A/B test and writes: \"The new version wins, p below 0.05.\" The table has one line per visit, with person, group and whether they bought. What do you check, and how do you calculate it yourself without any additional packages?",
+      "tests": "Unit: visits vs users; duplicates/both arms; SRM; one-sided; dropped rows; write from scratch: per-user aggregate, z-test; simulation A/A shows FP inflation.",
+      "answer": "**My first question: was it calculated per visit or per person? People were divided, so people have to be counted. Whoever takes visits pretends to have more independent data than there are, and finds winners where there are none.**\n\n**What I look for in the code, in this order**\n1. One line per visit used as one person.\n2. People who appear in both groups. They have to go.\n3. Are the groups the size that was planned?\n4. Lines thrown away *after* looking, such as \"outliers\", or people without a purchase.\n5. Calculated in only one direction, or several numbers tried out and the best one reported.\n\n**My own version, with nothing but Python:**\n\n```python\nimport random\nfrom math import sqrt\nfrom statistics import NormalDist\n\ndef analyse(rows):                                          # rows: (person, group, bought)\n    side, bought = {}, {}\n    for person, group, b in rows:\n        side.setdefault(person, set()).add(group); bought[person] = bought.get(person, 0) or b\n    clean = {p: next(iter(g)) for p, g in side.items() if len(g) == 1}\n    n = {g: sum(s == g for s in clean.values()) for g in (\"old\", \"new\")}; k = {g: sum(bought[p] for p, s in clean.items() if s == g) for g in n}\n    a, b = k[\"old\"] / n[\"old\"], k[\"new\"] / n[\"new\"]; both = sum(k.values()) / sum(n.values())\n    p = lambda z: 2 * (1 - NormalDist().cdf(abs(z)))\n    return dict(old=a, new=b, seen_both=len(side) - len(clean), p=p((b - a) / sqrt(both * (1 - both) * (1 / n[\"old\"] + 1 / n[\"new\"]))),\n                size_p=p((n[\"new\"] - n[\"old\"]) / sqrt(sum(n.values()))))\n\ndef per_visit(rows):                                        # what the assistant did\n    v = {g: [b for _, h, b in rows if h == g] for g in (\"old\", \"new\")}; a, b = [sum(x) / len(x) for x in v.values()]; m = sum(map(sum, v.values())) / len(rows)\n    return 2 * (1 - NormalDist().cdf(abs(b - a) / sqrt(m * (1 - m) * sum(1 / len(x) for x in v.values()))))\n\nr = random.Random(3)\ndef nothing_new(people=800):                                # both groups get the same thing. Some people buy often, others never\n    rows = []\n    for i in range(people):\n        group, likes = r.choice((\"old\", \"new\")), r.betavariate(.3, 1.2)\n        rows += [(i, group, int(r.random() < likes)) for _ in range(r.choice((1, 1, 2, 12)))]\n    return rows\ntests = [nothing_new() for _ in range(400)]\nprint(f\"no difference at all, still 'significant': per visit {sum(per_visit(t) < .05 for t in tests) / 400:.0%}, per person {sum(analyse(t)['p'] < .05 for t in tests) / 400:.0%}\")\n# no difference at all, still 'significant': per visit 39%, per person 5%\n```\n\nIt should be 5%. Per visit, it is several times as much. So with the assistant's way of calculating, *nothing* would win very often.\n\n**Why?** If Anna comes twelve times and always buys, these are not twelve pieces of evidence that the page is good. It is one Anna.\n\n**What do I say to the assistant?** \"Calculate per person, leave out those with both groups, check the sizes first, and show me the range and not only p.\" It usually does that correctly. It just did not know what had been divided, because it is not in the table. *That is my part of the work.*",
+      "followUps": [
+        "Purchases per visit is the number that the management wants. How do you do it properly?",
+        "How do you check your own code?",
+        "Two people are in both groups. And if it had been 2,000?"
+      ],
+      "mistakes": [
+        "Trusting the p-value.",
+        "Only looking for programming errors.",
+        "Not testing the calculation with data in which there is nothing."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/compute-the-user-level-conversion-rate-per-a-b-test-variant-from-session-level-data-in-pandas",
+        "https://arxiv.org/abs/2612.13650",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/online-experimentation"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/find-the-bugs-in-an-ai-written-a-b-test-analysis-then-rewrite-it-in-plain-python"
+        }
+      ]
+    },
+    {
+      "id": "more-orders-fewer-restaurants",
+      "tier": "often",
+      "question": "You test a new order of restaurants in a delivery app. In the group with the new order, there are more orders. But they go to fewer restaurants: 90 instead of 100. Do you launch it?",
+      "tests": "Two-sided; is 90 vs 100 comparable; user split can't measure supply side; capacity at 100%; who is missing; concentration; long-run; experiment on supply; decision + condition.",
+      "answer": "**Not straight away. More orders are good. But this test cannot tell me what happens to the restaurants, because both groups order from the same ones. And with 100% of the people, something could tip over that you cannot see at 50%.**\n\n**First: is the 90 real?** The number of *different* restaurants depends on how many orders there are, and how it was counted. I look at the share of the top ten, and at how many restaurants got *no* order any more. If the top ten have risen from 40% to 55%, this is a real shift.\n\n**Second: which ten are missing?**\n\n| Which ones? | Then |\n|---|---|\n| Closed, badly rated, always late | Good. That was the aim |\n| New ones without reviews | Bad. They never get a chance |\n| Small ones, in the outskirts | Bad for the people there |\n\n**Third: what happens at 100%?** In the test, half of the people send *more* orders to the top 90. If everybody does so, the kitchens there are full. Then the waiting times rise, and the advantage disappears. The test shows too much. And after three months, some of the forgotten ones close down. Then there is less choice, *for everybody*. No two-week test shows that.\n\n**How do I find this out?**\n1. **Cities instead of people:** five cities get the new order completely, five do not. There I look at both sides: orders *and* restaurants, waiting times, how many close down or leave.\n2. In the meantime, a small change: two of the ten places at the top belong to restaurants that have had few orders. I measure how much of the gain this costs. Often hardly anything.\n\n**My decision:** I would launch it in five cities, with these two places. I write down beforehand when I would take it back: if the waiting time at the top ones rises by more than 3 minutes, or if more than 2% additional restaurants leave within 8 weeks.\n\n**What I say to the management:** \"The customers like it. For the restaurants, we don't know yet, and this test *cannot* tell us. We'll know in eight weeks, and until then we don't lose anything.\"\n\n*A platform has two kinds of customers. If one side gets better at the expense of the other, this is not a gain, but a loan.*",
+      "followUps": [
+        "The restaurants that lost are nearly all new. What do you change?",
+        "How would you divide restaurants instead of customers?",
+        "The management says: \"More orders is more orders.\" What do you say?"
+      ],
+      "mistakes": [
+        "Launching because the main number is rising.",
+        "Refusing because 90 is less than 100.",
+        "Believing that a test with customers says something about restaurants."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2605.25290",
+        "https://arxiv.org/abs/2602.16315",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/online-experimentation"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/doordash-launch-call-a-b-test-raises-orders-while-fewer-restaurants-receive-them"
+        }
+      ]
+    },
+    {
+      "id": "colleagues-influence-each-other",
+      "tier": "often",
+      "question": "An office program is to suggest files that somebody will probably need next. Colleagues share files with each other. How do you test this in real companies?",
+      "tests": "Cluster by org/team; ICC design effect; metric time-to-open; guardrail access rights; few big orgs; stratify; CUPED; stickiness; ramp; admin consent; interference check.",
+      "answer": "**I divide whole companies, not single people. If Anna gets better suggestions, she opens other files, shares them, and Ben sees them too, although he is in the other group. This has a price: 400 companies are not 20,000 people. I calculate beforehand whether that is enough.**\n\n**How much does it cost?** People in the same company resemble each other. So a second person from the same company brings less that is new:\n\n```python\npeople, per_company, alike = 20_000, 50, .05               # alike: how much of the difference lies between companies\nfactor = 1 + (per_company - 1) * alike\nprint(f\"{people:,} people in {people // per_company} companies count like {people / factor:,.0f} independent ones\")\nprint(f\"with teams of 8 instead of companies: like {people / (1 + 7 * alike):,.0f}\")\n# 20,000 people in 400 companies count like 5,797 independent ones\n# with teams of 8 instead of companies: like 14,815\n```\n\nSo a smaller unit would be more precise. Teams of 8 are tempting. But files travel between teams. I look at past data: how many of the shared files stay within the team? If it is 95%, I take teams. If it is 60%, companies.\n\n**What decides?** Not clicks on suggestions. With a new list, people always click more. Rather: *time from opening the program until the right file is open*. \"Right\" means: it stays open for longer than half a minute.\n\n**What must not break?**\n- **Suggestions of files that somebody is not allowed to see: zero.** Not \"at most 0.1%\". Even the *name* of a file can be a secret: \"Redundancies_March\". One case stops the test.\n- How quickly the start page is there.\n- Complaints from administrators.\n\n**Large companies:** if one with 5,000 people is in one group, it decides everything. So form groups of similar size and industry, and draw lots within them. I count per company, not per person, so that the giant is not 100 times as important.\n\n**How it runs**\n1. Our own company first, for two weeks.\n2. 20 companies that have agreed. Some have rules about it, so there is a switch for administrators.\n3. Then 200 against 200, for four weeks. The first one does not count: new things get clicked on.\n4. A company stays in its group, even if new people join.\n\n**Did it influence people across the border after all?** I look at people in the *old* group who work a lot with companies in the *new* one. If they are different from the rest of the old group, my border has holes.",
+      "followUps": [
+        "You only have 30 companies. What do you do?",
+        "The largest customer wants the new version at once. What does this do to the test?",
+        "How do you measure whether the suggestions really save time?"
+      ],
+      "mistakes": [
+        "Dividing people.",
+        "Forgetting that people in a company resemble each other.",
+        "Allowing a small share of forbidden suggestions."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2605.25290",
+        "https://prachub.com/interview-questions/what-is-the-design-effect-in-clustered-randomization-and-how-does-it-relate-to-variance-inflation-in-a-b-tests",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/online-experimentation"
+      ],
+      "reported": [
+        {
+          "company": "Dropbox",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/run-org-safe-online-experiment-for-recommender"
+        }
+      ]
+    },
+    {
+      "id": "no-test-possible",
+      "tier": "senior",
+      "question": "A new function has to go live for everybody on the same day, for legal reasons. A test with two groups is not possible. Afterwards, the management wants to know whether it helped. What do you do, and how certain can you be?",
+      "tests": "Prep before launch; natural variation: staggered, encouragement, geography; DiD, synthetic control, ITS; assumptions; placebo; not opt-in comparison; range; triangulate; honest language.",
+      "answer": "**I look for something to compare with that did not get it. And I do this before the launch, because afterwards the best possibilities are gone. In the end, I say how certain we are, and it will be less than with a real test.**\n\n**First: is it really impossible?** Often, only *one* kind is.\n- Must everybody *have* it, or also *be told about it*? If I only show half of them a hint, I can compare those two halves. This is a real test, only of the hint. Whoever uses the function because of the hint shows me what it brings.\n- Does it have to be the same day *everywhere*? Two weeks' difference between countries would be worth gold.\n\n**If there really is nothing:** who or what is similar, and does not have it?\n\n| Comparison | Works if | Danger |\n|---|---|---|\n| Another country, before and after | Both had moved in parallel until then | Something else happens there |\n| A mixture of several countries that looked like ours | Enough past data | Fits by chance |\n| Our own past, continued | Nothing else has changed | Christmas, advertising, a competitor |\n| People just below and just above a limit (17 and 18 years) | The limit is strict | Only says something about 17 and 18-year-olds |\n\nI would take the second one as the main way, and the first one to check.\n\n**The trap that everybody falls into:** compare those who *use* the function with those who do not. \"Users stay 40% longer!\" Of course. Whoever tries out new functions was more eager before. This says nothing about the function.\n\n**How do I check my comparison?** I do as if it had been launched three months *earlier*. Nothing should come out. If \"+3%\" does come out, then 3% is the size of the mistake that I make even without any function. And I also look at a number that the function *cannot* influence, such as visits to the imprint. If it moves too, something else was going on.\n\n**Before the launch, I do three things**\n1. Write down what I expect, how I shall calculate, and with which countries. So that nobody looks for the nicest calculation afterwards.\n2. Keep the data of the last year at hand.\n3. Build in the hint for only half of them.\n\n**What do I say in the end?** Not \"It brought 2.3%.\" But: *\"Probably between 0 and 4%. Two ways point in the same direction. In our dry run, we were wrong by up to 1.5%. So I'm fairly sure that it did no harm. I'm not sure that it was worth the effort.\"*\n\nThat is not a weak answer. Weak would be a number with a decimal place that nobody can rely on.",
+      "followUps": [
+        "Two of your ways contradict each other. What do you report?",
+        "How would you use the hint to calculate the effect of the function itself?",
+        "The management wants *one* number for the annual report. Do you give it?"
+      ],
+      "mistakes": [
+        "Comparing users with non-users.",
+        "Only thinking about it after the launch.",
+        "Giving a number without its uncertainty."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/when-should-you-avoid-running-an-a-b-test",
+        "https://arxiv.org/abs/2605.25290",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/online-experimentation"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-testing-without-a-b-experiments"
+        }
+      ]
+    },
+    {
+      "id": "how-long-is-a-block",
+      "tier": "senior",
+      "question": "You want to test new prices for trips from the airport, by switching the whole airport back and forth. A trip takes 22 minutes on average. Demand resembles itself for up to 75 minutes, and every four hours there is a rush. How long is a block, and how many do you need?",
+      "tests": "Carryover from trip+return ≈ 45-75 min; tradeoff; washout; block 2h w/ 45 drop vs others; not multiples aligning with 4h rush; randomise in strata; sum; diagnostics lag; unit = block; price fairness.",
+      "answer": "**About two hours, and I throw away the first 40 minutes of each block. The block has to be clearly longer than the after-effect, but as short as possible, because each block is only a single value.**\n\n**How long is the after-effect?** A driver who left at the old price is gone for 22 minutes, and needs about as long to get back. So 45 minutes. Demand itself resembles itself for up to 75 minutes, but this is not caused by my switching. It only means that neighbouring blocks are similar.\n\n**The sum:** I have 21 days of 18 hours, and leave out 40 minutes at each beginning.\n\n```python\nhours, drop, inside, between = 21 * 18, 40, 9.0, 3.0       # inside: wobbling within a block (per hour measured), between: from block to block\nprint(\"block    blocks   used    error of the difference, in %\")\nfor minutes in (60, 90, 120, 240, 480):\n    blocks = hours * 60 / minutes; used = (minutes - drop) / 60\n    error = (4 * (between ** 2 + inside ** 2 / used) / blocks) ** .5\n    print(f\"{minutes:3d} min {blocks:7.0f}   {used * 60 / minutes:4.0%}   {error:8.2f}\")\n# block    blocks   used    error of the difference, in %\n#  60 min     378    33%       1.63\n#  90 min     252    56%       1.30\n# 120 min     189    67%       1.21\n# 240 min      94    83%       1.19\n# 480 min      47    92%       1.30\n```\n\n(The two wobbles come from the past weeks. Here they are assumed.)\n\nFrom 90 minutes on, the error is surprisingly flat. Only 60 is clearly worse, because I throw away two thirds. So precision does not decide, but something else: with 240 minutes, there are only four or five blocks a day. Then I can hardly spread old and new evenly over morning, noon and evening. I take **120**. That leaves enough of each block, even if the after-effect is longer than I thought.\n\n**And the rush every four hours?** With strict turns of two hours, \"new\" would *always* fall on the rush. So lots, not turns. And lots within groups: all \"Mondays 8 to 10\" together, half of them old and half of them new. Then every time of day is balanced.\n\n**Do I see enough?** With an error of about 1.2%, I can see a difference of about 3.4% reliably (2.8 times the error). If the prices should bring 2%, three weeks are not enough, but about nine. *I say this before the test.* I can halve the error a little by subtracting what is usual at this hour.\n\n**How do I notice that the after-effect lasts longer after all?**\n- I compare blocks \"new after new\" with \"new after old\". They should be the same after 40 minutes. If not, it still lasts.\n- I calculate again with 60 minutes left out. If the result moves clearly, 40 was too little.\n\n**What this test cannot see:** if drivers *learn* over weeks that it is worth coming to the airport. This does not switch back and forth every two hours. For that, I need several airports, and months.\n\n**And one more thing that nobody asked about:** two people get off the same plane, and pay different prices because a block has just changed. Whoever booked keeps their price. And I would clarify beforehand how we explain this.",
+      "followUps": [
+        "The after-effect turns out to be two hours. What now?",
+        "Why may you not calculate with the individual trips?",
+        "How would you change the plan for only one week?"
+      ],
+      "mistakes": [
+        "Strict turns instead of lots.",
+        "Blocks as short as a trip.",
+        "Calculating with 20,000 trips as if they were independent."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2605.25290",
+        "https://prachub.com/interview-questions/describe-switchback-designs-how-do-they-work-and-in-what-scenarios-are-they-effective-for-variance-reduction",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/online-experimentation"
+      ],
+      "reported": [
+        {
+          "company": "Uber",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-switchback-and-choose-block-length"
+        }
+      ]
+    },
+    {
+      "id": "twelve-wins-and-hardly-anything",
+      "tier": "senior",
+      "question": "Your team won 12 A/B tests this year. Added together, they brought 14%. But the group that stayed on the old version for the whole year is only 4% behind. Who is right, and what do you change?",
+      "tests": "Winner's curse sim; overlap/cannibal; novelty; interference; holdout contamination; learnings: shrink, replicate, holdout; report; incentives; also holdout uncertainty.",
+      "answer": "**The group that stayed on the old version is right, if it was left alone properly. The 14% is an honest mistake that happens in nearly every company: we only add up the winners, and winners have nearly always been lucky too.**\n\n**The largest reason can be recreated:**\n\n```python\nimport random\nr = random.Random(9)\ndef year(ideas=60, error=.5):                                 # most ideas bring nothing or little\n    truth = [max(0, r.gauss(0, .5)) for _ in range(ideas)]; seen = [t + r.gauss(0, error) for t in truth]\n    won = [i for i in range(ideas) if seen[i] > 1.96 * error]\n    return len(won), sum(seen[i] for i in won), sum(truth[i] for i in won)\nruns = [year() for _ in range(2000)]; n, promised, real = [sum(x) / len(runs) for x in zip(*runs)]\nprint(f\"{n:.0f} winners a year. Promised: {promised:.1f}%, really there: {real:.1f}%\")\n# 6 winners a year. Promised: 7.2%, really there: 3.3%\n```\n\nNobody has cheated here. The tests are all correct. But whoever is above the bar got there by being good *and* lucky. When we launch it, the luck is gone.\n\n**Then there are the smaller reasons**\n- **The same purchase twice.** Test 3 and test 7 both win over people who are nearly ready to buy anyway. Together, they do not bring the sum.\n- **Curiosity.** In the first two weeks, new things were interesting.\n- **Taken away from others.** Where both groups share something scarce, the test showed too much.\n\n**But I also check the other side:** is the 4% true?\n- Has the old group really stayed old? Often, somebody has given them a few of the changes, \"because it was a bug fix\".\n- 2% of the people wobble. Perhaps the range is from 2 to 6%. Not 14, in any case.\n- Did anybody leave? If people in the old group left more often, only the loyal ones remain there.\n\n**What I change**\n\n| Change | What it brings |\n|---|---|\n| Report winners with a deduction. Learn from past years how large: here about half | Honest plans |\n| Repeat the three most important ones with new people | Finds the ones that were only luck |\n| Fewer, larger tests | Less luck needed |\n| Keep an old group, but renew it every six months | One number that nobody can argue with |\n\nAnd the most difficult one: **the team must not be paid for the sum of its wins.** Whoever is, will run many small tests and look for luck, without even noticing.\n\n*What I tell the management:* \"We brought 4%, not 14%. That's good! And we now know how to read our own numbers. Next year, I'd like to plan with half of what the tests show.\"",
+      "followUps": [
+        "The management already reported 14% to the shareholders. What do you advise?",
+        "Is it fair to give 2% of the people the old version for a whole year?",
+        "How would you calculate the deduction?"
+      ],
+      "mistakes": [
+        "Doubting the old group first.",
+        "Explaining it with one reason only.",
+        "Suggesting more tests."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/how-do-long-term-holdout-groups-let-you-measure-the-cumulative-impact-of-many-shipped-features-over-time",
+        "https://prachub.com/interview-questions/what-is-the-winners-curse-type-m-error-and-why-do-underpowered-experiments-overstate-wins",
+        "https://www.youtube.com/watch?v=IejgCwnaSgA",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/online-experimentation"
+      ],
+      "reported": []
+    }
+  ]
+}
