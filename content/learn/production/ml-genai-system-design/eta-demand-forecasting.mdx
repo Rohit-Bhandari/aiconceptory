@@ -3,10 +3,277 @@ title: "ETA and demand forecasting"
 description: "Design ETA prediction and demand forecasting."
 id: "23-eta-demand-forecasting"
 number: "23.17"
-status: planned
+status: published
 hot: false
 lab: false
 minutes: 30
 difficulty: advanced
 topics: ["Targets and features","Model choices","Real-time signals","Evaluation"]
 ---
+
+"It's ten at night," says the interviewer. "Your child is coughing, and you can't leave the flat. We bring you the syrup. Our company is called Hustensaft. Cough syrup, literally. We work with the pharmacies that are on night duty, and our couriers ride bicycles." He pushes the pen across the table. "We need two forecasts. **When will it be at the door? And how many couriers do we need tomorrow night? Please design both.**"
+
+Selma draws two boxes, "time" and "number of people". Then she draws an arrow from the first to the second. She hesitates, and draws another one back.
+
+This is the fifth case study, and it has a new twist. In the previous ones, we predicted something that existed anyway. The weather does not care about the weather forecast. **Here, the forecast changes what it predicts.** Whoever reads "70 minutes" does not order. And then there is one order fewer.
+
+By the end of this lesson you will be able to:
+
+- say exactly what "arrival" means, and which orders are missing from your data,
+- separate what is probable from what one promises,
+- recognise a forecast that is only right because it has done the damage itself,
+- choose a ruler for errors that does not recommend an empty shelf.
+
+*The building blocks have their own lessons: forecasts over time in [4.5](/learn/classical-ml/unsupervised-recsys-timeseries/time-series-forecasting), error measures in [2.7](/learn/classical-ml/ml-fundamentals/regression-ranking-metrics), fresh numbers in [23.8](/learn/production/ml-genai-system-design/batch-vs-realtime-features), tests in marketplaces in [23.9](/learn/production/ml-genai-system-design/online-experimentation). Hustensaft and its numbers are invented, the studies are as of December 2026.*
+
+## Targets and features
+
+### Minute 0 to 9
+
+> **Selma:** "When do we say the time? Before somebody orders, straight after, or while the courier is on the way?"
+>
+> **Interviewer:** "All three, actually."
+>
+> **Selma:** "Then those are three forecasts. Before the order, I don't know who will ride. Afterwards, I do. *And only the first one decides whether somebody orders at all.* I'd like to begin with that one."
+
+He nods. She writes on the board: *from the tap on "Order" until it is at the door*. And then she asks something that sounds petty:
+
+> **Selma:** "How do we know when it was at the door?"
+>
+> **Interviewer:** "The courier taps on 'Delivered'."
+>
+> **Selma:** "At the door, or down in the street so that they can take the next one?"
+
+He laughs. "Often in the street." **So the label is too early, by two or three minutes, and more for high buildings.** Her model would learn it exactly like that. She would compare the tap with the position of the phone, and ask a few customers: "Is it there?"
+
+### The way consists of stations
+
+The pharmacist has to check the prescription, and there may be three people standing at the counter. A courier has to be free. Somebody has to find the right door. A simple idea: take the typical time of each station, and add them up.
+
+```python
+import random
+from math import exp
+r = random.Random(17)                                                     # typical minutes of each station, and how much they wobble
+stations = {"pharmacist has time": (5, .9), "check and pack": (4, .5), "courier comes": (6, .7), "ride": (12, .3), "find the door": (2, .8)}
+trips = sorted(sum(m * exp(r.gauss(0, s)) for m, s in stations.values()) for _ in range(20_000))
+print("typical times, added up:", sum(m for m, _ in stations.values()), "minutes")
+print(f"in reality, half take more than {trips[10_000]:.0f}, one in ten more than {trips[18_000]:.0f}, one in a hundred more than {trips[19_800]:.0f}")
+# typical times, added up: 29 minutes
+# in reality, half take more than 33, one in ten more than 48, one in a hundred more than 72
+```
+
+The sum says 29 minutes. *Clearly more than half take longer.* Each station is only a little late, now and then. But being early has a limit, and being late has none. In the sum, this adds up. So the model learns the **whole way**, and gets the stations as inputs.
+
+### Which orders are missing?
+
+This is the question with which Selma wins the interview:
+
+> **Selma:** "What happens if it takes 90 minutes?"
+>
+> **Interviewer:** "Then many people cancel."
+>
+> **Selma:** "And cancelled orders have no arrival time. *So the worst evenings are missing from the data.* The model believes that such things don't happen."
+
+She keeps cancelled orders, with the note "at least 74 minutes". There are methods for exactly this (they come from medicine, where a study ends before all patients have been observed).
+
+With the second forecast, there is the same hole, only larger. How many couriers do we need? This depends on how many people *want* something. But what is in the database? How many *ordered*. Here is somebody who has been preaching this for years, with a coffee machine that is empty at noon:
+
+<VideoEmbed id="VU29aYnah8c" title="Sold is not wanted" credit="International Institute of Forecasters" start={725} end={795} />
+
+A study measured it, with hourly sales of fresh food in 898 shops. Whoever trains with sales underestimates demand by about 7%. If one first estimates what would have been sold in the hours when the shelf was empty, almost nothing remains of the error. *For this, one has to know when it was empty.* So Selma asks for one additional line in the database: **everybody who opened the app, with the time that was shown to them, even if they left.**
+
+### The inputs
+
+| About | For the arrival | For tomorrow night |
+|---|---|---|
+| Calendar | Hour, weekday | Weekday, holiday, *school holidays* |
+| Place | This pharmacy at this hour, stairs, bridge | Part of town |
+| **Now** | People waiting, free couriers nearby, rain | Not known yet |
+| Outside | Road works | Weather *forecast*, wave of flu |
+
+The last row contains a trap. In training, one has yesterday's *real* weather. In operation, only a forecast. *Whoever trains with the real one believes the model to be better than it is.* So the old forecasts have to be stored, too.
+
+## Model choices
+
+### Minute 9 to 18
+
+> **Interviewer:** "What do you begin with?"
+>
+> **Selma:** "With something that hurts. *What does the map service say, plus what this pharmacy usually needs at this hour?* If my model isn't clearly better than that, we don't need it."
+
+This is not only a baseline. It stays inside. The map knows roads and one-way streets, and one does not have to learn those again. What it does not know: that couriers ride through the park, and that the bell at number 12 is broken. **So the model only learns the difference.** Uber does it like that:
+
+<VideoEmbed id="CJTitzj0qBo" title="The map is not the terrain" credit="Stanford MLSys Seminars" start={185} end={278} />
+
+For the difference, small trees are enough at the beginning. DoorDash reported in 2026 that its neural network now has a third less error than the old trees. But this was the work of several versions, with hundreds of millions of deliveries. Hustensaft has 300 a night.
+
+For tomorrow night: *the same weekday last week*, then trees over all parts of town together, with lags, calendar and weather. And the large ready-made models for time series? A comparison from December 2026 let 17 methods compete on thousands of weekly sales series. Four came first, without a provable difference. *Their computing costs differed by a factor of more than a thousand,* and the cheapest of the four was a ready-made one. So: try one, it takes an afternoon. And do not expect a miracle.
+
+### What is probable, and what do we promise?
+
+> **Interviewer:** "Good. The model says 35 minutes. Do we write '35 minutes'?"
+>
+> **Selma:** "No. Then half of them are late."
+
+Now comes the most important cut of this lesson. The model only answers: *which times are how probable?* What we **promise** is a second decision, and it belongs to people. Someone at the door too early: a shrug. Too late: a coughing child and an angry parent. But if we say "90 minutes" to be safe, nobody orders.
+
+She calculates it. Every minute promised costs us 25 cents, because people leave. And being late? She tries two versions, and the first one goes wrong in an instructive way:
+
+```python
+import random
+from math import exp
+r = random.Random(17); N = 9999
+steady = [35 + r.gauss(0, 4) for _ in range(N)]; shaky = [35 * exp(r.gauss(0, .45)) for _ in range(N)]      # two pharmacies, both typically 35 minutes
+flat = lambda over: 9 * (over > 0)                                        # a voucher of 9 euros, whether 1 minute late or 60
+each = lambda over: 2.5 * max(0, over)                                    # 2.50 for every minute late
+def promise(times, fine): return min(range(20, 100), key=lambda p: .25 * p + sum(fine(t - p) for t in times) / N)
+for name, fine in (("flat fine", flat), ("per minute", each)):
+    for pharmacy, times in (("steady", steady), ("shaky", shaky)):
+        p = promise(times, fine); print(f"{name:10s} {pharmacy:6s} pharmacy: promise {p} minutes, {sum(t > p for t in times) / N:.0%} are late")
+# flat fine  steady pharmacy: promise 41 minutes, 6% are late
+# flat fine  shaky  pharmacy: promise 20 minutes, 89% are late
+# per minute steady pharmacy: promise 40 minutes, 10% are late
+# per minute shaky  pharmacy: promise 63 minutes, 10% are late
+```
+
+Look at the second line. At the unreliable pharmacy, the calculation recommends *lying*: promise 20 minutes, accept that nine out of ten are late, and hand out vouchers. **Mathematically, this is right. The target was wrong.** Nobody had said that 40 minutes too late is worse than one.
+
+With the second version, both pharmacies get one late order in ten. The steady one can promise 40 minutes for this, the shaky one has to say 63. *Same average, quite a different promise.* A single number such as "35" had hidden this. For people, she shows a window: "10:35 to 10:50", narrow where we are certain, wide where we are not.
+
+DoorDash has built exactly this cut: one model whose only goal is to be right, and above it a thin layer that makes a window out of it. If the company wants to be more careful, it changes the layer. *Nobody has to train anything.*
+
+For the couriers, it is the same thought. One too many costs 90 euros. One too few costs perhaps 270, in lost orders and bad evenings. So she does not plan for the typical night, but for so many that it is not enough *in one night out of four*. (90 of 360, this is one quarter.)
+
+## Real-time signals
+
+### Minute 18 to 27
+
+> **Interviewer:** "It starts raining at nine. What does your system do?"
+
+"The arrival notices it at once," says Selma, "if it gets the right numbers." Not "rain: yes", but *what the rain does*: how long did the last ten orders take, compared with what we had said? How many couriers are free within two kilometres? How many people are waiting at this pharmacy? These numbers come in rows, one value every five minutes for the last half hour. That way, the model sees whether it is getting better or worse.
+
+One thing she adds unasked: *what if one of these numbers is missing?* If the counter hangs, it says "0 people waiting". For the model, this is a quiet evening. So a missing value is never 0, but "unknown", and above ten minutes of age, the usual value for this hour counts.
+
+> **Interviewer:** "And after the order? Every minute, something new comes in."
+>
+> **Selma:** "I calculate it every minute. I don't *show* it every minute. If it says 35, 41, 33, 38, nobody believes us any more. I change the display if it's off by more than five minutes. And if it's getting later, I say it *early*. 'It will be 15 minutes later' is annoying at 10:20. At 10:50, it's a breach of trust."
+
+### The loop
+
+Now she points to the second arrow on the board, the one that leads back.
+
+> **Selma:** "The time that we show decides who orders. From the orders, we plan tomorrow's couriers. And they decide the time. *It goes round in a circle.*"
+
+### Play with it
+
+Every night, 300 people want something. Every night, tomorrow is planned from tonight's numbers. You decide what is promised, and which number is used for planning.
+
+<NightShift />
+
+What did you find?
+
+- **With "tonight's orders", the company shrinks.** Some people leave because the time is too long. Tomorrow, there are fewer couriers. So it takes longer, so more people leave.
+- **And the error of the forecast is 0%.** This is the nasty part. On the screen, everything is green. The forecast is not good. *It has made the world so small that it fits.*
+- **The careful promise makes it worse.** 7 couriers instead of 11. It is honest, but it deters more people, and they are missing from the count tomorrow.
+- **Three ill couriers on one single night,** and the company never gets back to where it was. With "everybody who looked", it is forgotten on the next day.
+- **The best combination has the ugliest error: 44%.** Careful promise, planned from everybody who looked. *It "misses" the orders every night, since it does not predict orders at all, but wishes.*
+
+This is not an invention. In shops, it is called the vicious circle: the shelf is empty, nothing is sold, the forecast says zero, nothing is ordered.
+
+<VideoEmbed id="VU29aYnah8c" title="100% accuracy, good game" credit="International Institute of Forecasters" start={846} end={906} />
+
+> **Interviewer:** "How do you get out if you're already in it?"
+>
+> **Selma:** "By finding out what people would do. For a few nights, in one part of town, we have more couriers than the forecast wants. *If orders rise with them, it was us.*"
+
+## Evaluation
+
+### Minute 27 to 38
+
+> **Interviewer:** "You have two models. Which one is better?"
+
+"For the arrival, I'd like to have four numbers next to each other," says Selma, "since each one can be cheated alone."
+
+| Number | Can be cheated by |
+|---|---|
+| How many arrive within the window? | A window of two hours |
+| How wide is the window? | A tiny window that is always wrong |
+| *Very* late (more than 15 minutes) | Always saying 90 minutes |
+| Average error | Hardly, but it hides the bad evenings |
+
+And each one *in pieces*: rain, high buildings, each pharmacy. An average of 5 minutes can mean that everybody waits 5 minutes longer. Or that one part of town waits for 40.
+
+### The ruler that recommends an empty shelf
+
+For tomorrow night, there is a trap into which even experienced people fall. There is a rare ointment. In 14 nights, 7 tubes were needed, spread over 4 nights. We are looking for the best forecast:
+
+```python
+sold = [0, 0, 1, 0, 0, 0, 3, 0, 1, 0, 0, 0, 2, 0]
+for guess in (0, .5, 1): print(f"we say {guess}: off by {sum(abs(s - guess) for s in sold) / 14:.2f} on average, squared {sum((s - guess) ** 2 for s in sold) / 14:.2f}")
+print(f"needed per night: {sum(sold) / 14:.2f}")
+# we say 0: off by 0.50 on average, squared 1.07
+# we say 0.5: off by 0.71 on average, squared 0.82
+# we say 1: off by 0.93 on average, squared 1.07
+# needed per night: 0.50
+```
+
+By the average error, the *best* forecast is: never. It is off least often. **And the shelf stays empty for ever.** Nothing has been miscalculated. The average error rewards the middle value, and on ten of the 14 nights, that is 0. The squared error rewards the mean, 0.5, and that is what one needs if one wants to add up over a month. So before each comparison, the question is: *what do we do with the number?*
+
+A second study from 2026 shows how much depends on this. A company compared 24 methods for forecasting its orders. Measured by the *total* of all customers, its simple old method came second of 19, and nothing was provably better. Measured *for each customer*, the same method came 23rd of 25. Same data, same months. In the total, the errors cancel each other out. *If you order couriers for each part of town, then measure for each part of town.*
+
+### In real life
+
+> **Interviewer:** "Your new model is better on old data. Do we switch it on?"
+>
+> **Selma:** "The old data were created under the old display. If the new one says 45 instead of 35, other people will order. So first silently next to it, for a week. Then a test. But not half of the customers with it and half without."
+>
+> **Interviewer:** "Why not?"
+>
+> **Selma:** "Because they share the couriers. If one group orders more, the other one waits longer. I'd switch the whole town back and forth, every few hours."
+
+And she separates two things that are often mixed up: *showing* a smaller number, and *being* quicker. The first one also brings more orders. For two weeks. What she looks at in the end is whether people order **again** within a month.
+
+### Minute 38 to 45: the four follow-up questions
+
+Cover up the right-hand column first:
+
+| Question | Selma's answer in brief |
+|---|---|
+| "New town, no data?" | "Map plus a generous supplement, wide windows. The model from the other towns, without the numbers that don't exist here. After two weeks, the pharmacies' own numbers begin to count." |
+| "The couriers read our forecast too." | "Then for them the honest middle, not the careful promise. *Otherwise they learn that there's always time.*" |
+| "A wave of flu. Never seen before." | "The model only knows what was. A person may add 40% by hand, with a date on which it ends. We note whether it helped." |
+| "One forecast for everything?" | "One about what's probable. Many people make different decisions from it: promise, couriers, stock." |
+
+The whole board at the end:
+
+> **First** what is "arrival", and which orders are missing? · **Arrival** map plus learned difference, whole way, as a distribution · **Promise** separate layer, per minute late, window · **Tomorrow** wishes, not orders; enough in three nights out of four · **Now** last ten orders, free couriers, queue; missing is not 0 · **Display** calculate often, change rarely, say it early · **Loop** store everybody who looked · **Measure** four numbers, in pieces, at the level of the decision · **Test** switch the town back and forth
+
+**And at Hustensaft?** Selma got the job. In the second week, she has the line added to the database: who looked, what was shown, did they leave. After a month, there is a map on the wall. In the south of the town, behind the railway, hardly anybody ever orders. "Nobody lives there," somebody had once said. 90 people a night open the app there, see "80 minutes", and close it again. She sends two couriers there for three weeks, against the forecast. On the first evening they are bored. On the ninth, they need a third one. The error of the forecast has never been as bad as in this month. Selma has printed the chart and hung it up. *"This was the good month,"* it says underneath.
+
+## Notebook
+
+In the notebook, you plan the nights of a small delivery service. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- compare the map alone with the map plus a learned difference,
+- turn a distribution into a promise, once for steady and once for shaky pharmacies,
+- estimate wishes from orders when some of the nights were sold out,
+- let two rulers choose between the same forecasts, and see them disagree.
+
+<OpenInColab notebook="notebooks/system-design/eta-demand-forecasting.ipynb" />
+
+### Common mistakes
+
+- **Not asking what "arrival" is,** and who taps on it when.
+- **Leaving out cancelled orders.** Those were the slow ones.
+- **Predicting sales** and calling it demand.
+- **Showing the typical time as a promise.** Half are late.
+- **A fine that does not care how late.** It makes lying worthwhile.
+- **The real weather in training,** a forecast in operation.
+- **A missing number as 0.** It looks like a quiet evening.
+- **Being proud of a small error** without asking whether one has caused it.
+- **The average error for rare things.** It says "never".
+- **Measuring the total** if decisions are made for each part of town.
+
+## Interview questions
+
+<InterviewQA lesson="23-eta-demand-forecasting" />

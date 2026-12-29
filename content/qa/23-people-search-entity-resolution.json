@@ -1,0 +1,319 @@
+{
+  "lesson": "23-people-search-entity-resolution",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "iphone-ten",
+      "tier": "must",
+      "question": "In a large online shop, the same product is listed several times: \"iPhone X\" by one seller, \"Apple iPhone 10\" by the next. How do you clean this up with hundreds of millions of offers?",
+      "tests": "Entity resolution on products; variant definition; IDs GTIN; normalise attributes; blocking; matcher cascade; near misses differ in one token; clustering; canonical; precision bar; images; incremental; eval; undo; impact.",
+      "answer": "**First we have to agree on what \"the same\" means: is the black one with 256 GB the same product as the white one? Then I go through three stages: find candidates cheaply, compare them carefully, let the unclear ones be decided by something more expensive. The difficult thing about products is not that the same looks different, but that different things look almost the same.**\n\n**The definition,** with the people who run the shop. Usually two levels: *model* (iPhone X) and *version* (black, 256 GB). Reviews belong to the model, the price to the version. Without this decision, two people will label the same pair differently.\n\n**The easy ones first.** Barcode the same: a very strong clue, but no proof (sellers copy them from somewhere). That often settles half.\n\n**Taking the name apart.** From \"Apple iPhone 10 256GB Black *TOP OFFER*\", I make fields: brand, model, storage, colour. A small language model can do this well, once for each offer. A list knows that \"X\" and \"10\" are the same with this brand, *and only there*.\n\n**Why \"similar\" is not enough**\n\n```python\ndef alike(a, b): a, b = set(a.lower().split()), set(b.lower().split()); return len(a & b) / len(a | b)\npairs = [(\"iPhone X\", \"Apple iPhone 10\", True), (\"iPhone 13 128GB black\", \"iPhone 13 256GB black\", False), (\"case for iPhone 13 black\", \"iPhone 13 black\", False), (\"Bosch drill GSR 12V\", \"Bosch GSR 12V cordless screwdriver\", True)]\nfor a, b, same in sorted(pairs, key=lambda p: -alike(*p[:2])): print(f\"{alike(a, b):.2f} {'same     ' if same else 'different'} {a} | {b}\")\n# 0.60 different iPhone 13 128GB black | iPhone 13 256GB black\n# 0.60 different case for iPhone 13 black | iPhone 13 black\n# 0.50 same      Bosch drill GSR 12V | Bosch GSR 12V cordless screwdriver\n# 0.25 same      iPhone X | Apple iPhone 10\n```\n\nThe order is exactly the wrong way round. *One* different number outweighs four equal words. So contradictions count: a different storage size, \"case for\", a tenth of the price.\n\n**The three stages**\n\n| Stage | What | How much |\n|---|---|---|\n| Find | Same brand and similar model number; similar meaning; similar picture | 30 candidates per offer |\n| Compare | Small model that reads both texts *together* | Clearly yes, clearly no |\n| Decide | Large model that sees pictures and may look things up | The unclear rest, perhaps 10% |\n\nA large marketplace reported in 2026 that it could join 68% of the offers with the cheap stage and 77% with the expensive one, with 98% certainty of being right. The point is: *most of the money goes to the few difficult ones.*\n\n**Joining.** Not every offer with every other, but each offer with a *product page*. With a wrong link, one offer is on the wrong page, and not two worlds merged. And everything can be undone, with the reason stored.\n\n**How strict?** A wrong joining means: somebody orders the 256 GB one and gets 128 GB. A missed one: two entries in the list. So strict. I would measure with 1,000 random *joined* pairs: how many are wrong? And to see what we miss: 500 random offers, and people look for the same product by hand.\n\n**In operation,** each new offer is compared within seconds. If a new product comes out, hundreds are unclear at once. Then it needs a new page, *and not the nearest old one*.",
+      "followUps": [
+        "A seller deliberately uses the wrong barcode. How do you notice?",
+        "What happens to the reviews when you separate two products again?",
+        "How do you do this for clothes that have no model number?"
+      ],
+      "mistakes": [
+        "Only comparing how similar the names are.",
+        "Not clarifying what the same product is.",
+        "Sending every pair to the largest model."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/duplicate-product-names",
+        "https://arxiv.org/abs/2608.25037",
+        "https://arxiv.org/abs/2610.34626",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/people-search-entity-resolution"
+      ],
+      "reported": []
+    },
+    {
+      "id": "no-common-number",
+      "tier": "must",
+      "question": "Customer data come from a shop, a newsletter and a telephone hotline. The same person appears several times, there is no common customer number. How do you find out who belongs together?",
+      "tests": "Purpose & cost asymmetry; clean; exact first; blocking union; weights via EM/FS; two thresholds + review; cluster; master; incremental; evaluation sampled; household; privacy/consent; undo.",
+      "answer": "**I ask first what it is needed for, since this decides how careful I have to be. With a newsletter, a mistake is embarrassing. With an invoice or health data, it is a disaster. Then: clean, find candidates in several ways, add up clues by how rare they are, and leave a middle area in which nobody decides automatically.**\n\n**1. Clean.** Phone numbers in one format, e-mails in lower case, \"Dr\" out of the name. And *remove false values*: \"test@test.com\", 1 January 1900, the phone number of the hotline itself. If I forget these, 40,000 strangers become one person.\n\n**2. Those that match exactly** in a strong feature (confirmed e-mail). That is often half, and costs nothing.\n\n**3. Candidates.** With 5 million rows, I cannot compare each with each. So several ways next to each other, and the union of them:\n\n```python\npeople = [(\"Eva Lindt\", \"eva@x\", \"0171\", \"50667\"), (\"E. Lindt\", \"\", \"0171\", \"50667\"), (\"Eva Lindt-Okoro\", \"eva@x\", \"\", \"10115\"), (\"Eva Lindt\", \"el@y\", \"0152\", \"50667\"), (\"Tom Okoro\", \"\", \"0171\", \"50667\")]\nreal = {(0, 1), (0, 2), (1, 2)}                                           # rows 0, 1, 2 are one person; 3 is another Eva; 4 lives with the first one\nkeys = {\"surname + postcode\": lambda p: (p[0].split()[-1], p[3]), \"e-mail\": lambda p: p[1] or None, \"phone\": lambda p: p[2] or None}\nfound = set()\nfor name, key in keys.items():\n    c = {(i, j) for i in range(5) for j in range(i + 1, 5) if key(people[i]) and key(people[i]) == key(people[j])}; found |= c\n    print(f\"{name:19s} {len(c)} pairs, {len(c & real)} of the 3 right ones\")\nprint(f\"together            {len(found)} of 10 pairs, {len(found & real)} of the 3 right ones\")\n# surname + postcode  3 pairs, 1 of the 3 right ones\n# e-mail              1 pairs, 1 of the 3 right ones\n# phone               3 pairs, 1 of the 3 right ones\n# together            6 of 10 pairs, 2 of the 3 right ones\n```\n\n*No key alone finds everything.* The third pair (row 1 with 2) is never compared directly. But it is connected via row 0.\n\n**4. Points.** A matching rare surname counts for a lot, \"Müller\" for little. Same phone: a lot, but whole families have it. Different date of birth: strongly against. How many points each clue is worth can be estimated from the data themselves, even without examples. A freely available tool can do that.\n\n**5. Two lines, not one.** Above: the same. Below: different. In between: *a person looks at it, or we ask the customer.* \"Do you also have an account with this address?\" is often the cheapest solution.\n\n**6. Groups.** Rows that are connected become one customer. I look at large groups by hand: usually one false value is in there somewhere.\n\n**Row 4** in the example has the same phone and the same postcode. Tom Okoro is Eva's husband. *This is not a mistake, but another relationship: same household.* For the catalogue in the post, that is exactly what one wants.\n\n**How good is it?** 300 random customers, checked by hand, *by groups*: long-standing, foreign names, people who have married. And both directions: joined wrongly, not joined.\n\n**May we do this at all?** People gave the newsletter their e-mail for the newsletter. Whether it may be joined with the hotline is not decided by me. I ask before I build it. And if somebody wants to be deleted, all their rows must go, including those that we only assigned.",
+      "followUps": [
+        "Two different people keep being joined. How do you prevent this for good?",
+        "How would you estimate the points without examples?",
+        "New rows arrive every second. What changes?"
+      ],
+      "mistakes": [
+        "Only one way of finding candidates.",
+        "A single threshold.",
+        "Not removing \"test@test.com\"."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/how-do-you-approach-deduplication-when-the-dataset-has-no-reliable-unique-identifier",
+        "https://www.youtube.com/watch?v=eQtFkI8f02U",
+        "https://www.sheshbabu.com/posts/system-design-for-entity-resolution/",
+        "https://arxiv.org/abs/2612.38044",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/people-search-entity-resolution"
+      ],
+      "reported": []
+    },
+    {
+      "id": "which-row-survives",
+      "tier": "must",
+      "question": "You have found out that three rows describe the same customer. Which one do you keep?",
+      "tests": "None deleted; golden record computed field by field; survivorship rules: source trust, recency, verified, completeness; conflicts kept; deterministic, idempotent; stable ID; lineage; undo; downstream references; code.",
+      "answer": "**None, or rather all of them. I keep the three rows as they are, and calculate a fourth one: the best value for each field, with a note of where it comes from. If I deleted two, I could never repair a mistake. And one row is rarely the best in everything: one has the newest address, another the confirmed e-mail.**\n\n**The rules, for each field on its own**\n\n| Field | Which value wins? |\n|---|---|\n| E-mail | Confirmed ones first, then the newest |\n| Address | The newest *from an order that arrived* |\n| Date of birth | From the ID check, otherwise the most frequent |\n| Name | What the person typed in themselves, before the hotline |\n| **Consent to advertising** | **The strictest one.** One \"no\" is enough |\n\nThe last row is the most important one in the table. Whoever takes \"the newest\" here sends advertising to people who had said no.\n\n```python\nrows = [dict(id=7, source=\"shop\", day=300, email=\"eva@x\", street=\"Weg 1\", ads=True, checked=True), dict(id=3, source=\"hotline\", day=410, email=\"\", street=\"Allee 5\", ads=False, checked=False), dict(id=9, source=\"newsletter\", day=420, email=\"EVA@x \", street=None, ads=True, checked=False)]\ndef best(rows):\n    clean = [{**r, \"email\": (r[\"email\"] or \"\").strip().lower() or None} for r in rows]\n    def pick(field, order): c = [r for r in clean if r[field] is not None]; r = max(c, key=lambda r: (*order(r), -r[\"id\"])); return r[field], f\"row {r['id']}\"           # ties: always the smallest number\n    return {\"customer\": min(r[\"id\"] for r in rows), \"email\": pick(\"email\", lambda r: (r[\"checked\"], r[\"day\"])), \"street\": pick(\"street\", lambda r: (r[\"day\"],)), \"ads\": all(r[\"ads\"] for r in rows)}\none = best(rows); print(one); print(\"same result in any order:\", one == best(rows[::-1]), \"| again on the same rows:\", best(rows) == one)\n# {'customer': 3, 'email': ('eva@x', 'row 7'), 'street': ('Allee 5', 'row 3'), 'ads': False}\n# same result in any order: True | again on the same rows: True\n```\n\n**Four properties that I would test**\n1. *Any order:* the same result. So there has to be a rule for ties.\n2. *Running it again* changes nothing.\n3. *A fourth row* is added: only what really became better changes.\n4. *A row is taken out again:* the result is the same as if it had never been there. This works because we calculate, and do not overwrite.\n\n**The number of the customer** is the trickiest thing. Orders, invoices and letters refer to it. If the groups change, I must not simply hand out new numbers. The oldest one stays, and for the others there is a table \"3 is now 7\". If they are separated again, the old numbers come back.\n\n**If two values contradict each other** and both look good (two dates of birth!), this is not a job for a rule. It is a hint that *perhaps they are two people after all*. I would send such groups back for checking.\n\n**A test with people:** I show 50 calculated records to the hotline. They know the customers. \"Would you call this address?\" Three wrong ones out of 50 tell me more about the rules than any statistic.",
+      "followUps": [
+        "The newest address comes from a typing error. How do you notice?",
+        "A department has corrected the record by hand. What happens at the next run?",
+        "How do you store this so that one can see the state of last March?"
+      ],
+      "mistakes": [
+        "Deleting the \"worse\" rows.",
+        "Keeping the newest row as a whole.",
+        "Taking the newest value for consent as well."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/when-identifying-duplicates-how-do-you-decide-which-record-to-keep-as-the-master-record",
+        "https://www.youtube.com/watch?v=VFE3kGdoXzA",
+        "https://www.sheshbabu.com/posts/system-design-for-entity-resolution/",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/people-search-entity-resolution"
+      ],
+      "reported": []
+    },
+    {
+      "id": "two-letters-typed",
+      "tier": "must",
+      "question": "On a social network, somebody types \"ap\", and suggestions appear: people, pages, groups. Design this and tell me how you measure whether it is good.",
+      "tests": "Latency 100ms; prefix index; candidate per type; rank: personal ties, global popularity, recency; blending types; typo & scripts; empty prefix; privacy/blocked; metrics: chars typed, MRR, success; abandonment good/bad; experiments; freshness; abuse.",
+      "answer": "**With two letters, I hardly know anything about the text, but a lot about the person typing. So connections come first, and fame second. The goal is that somebody gets there with as few letters as possible. And everything within 100 milliseconds, otherwise the suggestion comes after the next letter.**\n\n**Where do the suggestions come from?** Three sources next to each other:\n1. *What I have been looking for recently.* Very often the same thing again.\n2. *My surroundings:* friends, their friends, my groups. A small list per person, which can lie in memory completely.\n3. *Everything else,* ready calculated: for each beginning of up to four letters, the 50 best-known entries.\n\n**The order**\n\n```python\nfound = [(\"Apolline Roy (friend)\", \"ap\", .9, 40), (\"Apple (page)\", \"ap\", 0, 9_000_000), (\"April Meier (friend of friends)\", \"ap\", .4, 300), (\"Climbing group Aprica (I'm in it)\", \"ap\", .8, 900), (\"Apu Nair (unknown)\", \"ap\", 0, 12_000)]\nfrom math import log10\ndef order(weight): return [n for n, *_ in sorted(found, key=lambda f: -(weight * f[2] + (1 - weight) * log10(f[3]) / 7))]\nprint(\"known by many:   \", order(0)[:3]); print(\"known by me:     \", order(.7)[:3])\n# known by many:    ['Apple (page)', 'Apu Nair (unknown)', \"Climbing group Aprica (I'm in it)\"]\n# known by me:      ['Apolline Roy (friend)', \"Climbing group Aprica (I'm in it)\", 'April Meier (friend of friends)']\n```\n\n*With each letter, the text becomes more important and the person less so.* Whoever has typed \"apple comp\" does not mean Apolline.\n\n**Mixing the types.** Fixed places (\"always two people, one page\") are simple and often wrong. Better: how probable is it that *this* person will tap on it? If somebody nearly always looks for groups, more groups. But at least two different types, as long as it is unclear.\n\n**What belongs to it as well**\n- Typing errors only from the fourth letter on. With two, everything is similar to everything.\n- Other alphabets: \"аня\" and \"Anya\" have to find the same person.\n- *Whoever has blocked me does not appear,* and I must not notice that they were left out. This is checked last, and always freshly.\n- Somebody new today must be findable within minutes. So a small, fresh index next to the large one.\n\n**How do I measure it?**\n\n| Number | Why |\n|---|---|\n| Letters until the tap | What it is all about |\n| Place of the entry tapped | First or fifth? |\n| Finished without a suggestion | It was not in there |\n| **Tapped and back within 5 seconds** | The wrong one |\n| 99 out of 100 within 100 ms | Slow means: nobody looks at it |\n\nOnly counting taps is dangerous: a list with ten famous people gets taps out of curiosity.\n\n**Before the launch,** I play through a million old searches: after how many letters would the entry that was finally opened have been in the first three places? This is cheap and tells me a lot. After that, test by person, two weeks. What must not get worse: searches per person. *If they fall, this can be good (found more quickly) or bad (given up).* So I always look at it together with \"found\".\n\n**By group:** how many letters do people with short names need, names in other scripts, very common names? For \"Kim Lee\", two letters more are normal. For everybody with an Arabic name three more would be a mistake in our system.",
+      "followUps": [
+        "What do you show before the first letter?",
+        "A celebrity's name is typed in millions of times today. What changes?",
+        "How do you prevent somebody from finding out who has blocked them?"
+      ],
+      "mistakes": [
+        "Sorting by fame.",
+        "Counting taps as a success.",
+        "Correcting typing errors from the first letter on."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-and-evaluate-autocomplete-for-people-pages-and-groups",
+        "https://arxiv.org/abs/2605.27441",
+        "https://www.infoq.com/presentations/people-search-ai-linkedin/",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/people-search-entity-resolution"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-hotel-that-is-there-twice",
+      "tier": "often",
+      "question": "Hotels come from several suppliers. Two entries are the same hotel if they are at most 100 metres apart and at least half of the words in their names agree. If A fits B and B fits C, all three are the same. Write this, and do it so that it also works with two million hotels.",
+      "tests": "Haversine; Jaccard tokens; union-find; grid blocking with neighbouring cells; longitude shrink; edge poles/dateline; order; complexity dense city; critique transitive chain; tests.",
+      "answer": "**The comparison itself is simple. The interesting part is not to compare everybody with everybody. I put a grid over the earth with squares of a little more than 100 metres, and only compare within a square and with its eight neighbours. Then I join the groups with union-find.**\n\n```python\nimport re\nfrom collections import defaultdict\nfrom math import asin, cos, radians, sin, sqrt\ndef find_duplicates(listings, near=100, alike=.5):\n    words = {i: set(re.findall(r\"[^\\W_]+\", name.lower())) for i, name, _, _ in listings}\n    def metres(a, b, c, d): a, b, c, d = map(radians, (a, b, c, d)); return 2 * 6_371_000 * asin(sqrt(sin((c - a) / 2) ** 2 + cos(a) * cos(c) * sin((d - b) / 2) ** 2))\n    step = near / 111_000                                                  # degrees of latitude; one degree is about 111 km\n    def cell(lat, lon): row = int(lat // step); return row, int(lon // (step / max(.01, cos(radians((abs(row) + 2) * step)))))          # towards the poles, degrees of longitude become narrower\n    grid, parent = defaultdict(list), {i: i for i, *_ in listings}\n    def root(x):\n        while parent[x] != x: parent[x] = parent[parent[x]]; x = parent[x]\n        return x\n    for i, _, lat, lon in listings:\n        row, _ = cell(lat, lon)\n        for r in (row - 1, row, row + 1):\n            col = cell((r + .5) * step, lon)[1]                            # each row has its own width of columns\n            for c in (col - 1, col, col + 1):\n                for j, la, lo in grid[r, c]:\n                    both = words[i] | words[j]\n                    if both and len(words[i] & words[j]) / len(both) >= alike and metres(lat, lon, la, lo) <= near: parent[max(root(i), root(j))] = min(root(i), root(j))\n        grid[cell(lat, lon)].append((i, lat, lon))\n    out = defaultdict(list)\n    for i in parent: out[root(i)].append(i)\n    return sorted(sorted(g) for g in out.values() if len(g) > 1)\nprint(find_duplicates([(1, \"Hotel Sakura Shinjuku\", 35.6938, 139.7034), (2, \"Sakura Hotel\", 35.6941, 139.7038), (3, \"Sakura Hotel & Spa\", 35.6946, 139.7044), (4, \"Park Hyatt Tokyo\", 35.6856, 139.6909), (5, \"Sakura Hotel\", 35.7101, 139.8107), (6, \"Tokyu Stay Shinjuku\", 35.6939, 139.7036)]))\n# [[1, 2, 3]]\n```\n\n**Going through it:** 1 and 3 are about 127 metres apart, so by themselves they do not fit. They only come together via 2. The second \"Sakura Hotel\" (5) is ten kilometres away and stays alone. Number 6 is next door, but shares only one of five words.\n\n**How quick?** Each entry is only compared with those nearby. In the countryside, these are two, in the middle of Tokyo perhaps fifty. With two million hotels, that is a few minutes instead of 2,000 billion comparisons. If one place is extremely dense, I first compare the words there, because that is cheaper than the distance.\n\n**What I test**\n- Exactly 100 metres, exactly half: both still count.\n- Names without any letters (\"- - -\"): no crash, and not equal to everything.\n- Far north, where a degree of longitude is short.\n- Both sides of the date line: this version *misses* pairs at 180 degrees. I would say so, or let the columns wrap round.\n- The same list in another order: the same result. I compare it with the simple version on 500 random hotels.\n\n**What I would discuss about the rule itself**\n- *\"Hotel\" is a word like any other.* \"Hotel Adler\" and \"Hotel Krone\" on the same square have 1 of 3 in common. With \"Grand Hotel Adler\" and \"Grand Hotel Krone\", it is 2 of 4: **the same hotel, according to the rule.** So I would weight words by how rare they are.\n- *Chains:* along a beach with 30 \"Beach Resort\" entries, every 80 metres, one single hotel three kilometres long is created. I would limit how large a group may become.\n- Address, telephone number and pictures are better clues than the name, if we have them.",
+      "followUps": [
+        "A new hotel arrives every second. How do you keep the groups up to date?",
+        "How do you find a good value instead of \"half of the words\"?",
+        "Two groups were joined wrongly. How do you separate them for good?"
+      ],
+      "mistakes": [
+        "Two loops over everything.",
+        "A grid without its neighbours.",
+        "Forgetting that A and C can belong together without fitting."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/group-overlapping-hotel-duplicate-matches",
+        "https://arxiv.org/abs/2612.41038",
+        "https://www.sheshbabu.com/posts/system-design-for-entity-resolution/",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/people-search-entity-resolution"
+      ],
+      "reported": []
+    },
+    {
+      "id": "counting-letters",
+      "tier": "often",
+      "question": "How does counting changed letters (edit distance) help when comparing names, and where does it fail? What do you take in addition?",
+      "tests": "Levenshtein definition; DP; normalise by length; fails: short names, nicknames, order, transliteration, numbers; alternatives: Jaro-Winkler, token, phonetic, embeddings; term frequency; cost; use as feature with graded levels; blocking.",
+      "answer": "**It counts how many letters one has to insert, delete or replace to turn one word into the other. For typing errors, this is just right. It knows nothing about people: not that Bob is a Robert, not that Li and Lu are two families, not that some put the surname first. So I use it as one clue among several, and never as the decision.**\n\n```python\ndef edits(a, b):\n    row = list(range(len(b) + 1))                                          # one row is enough\n    for i, x in enumerate(a, 1):\n        new = [i]\n        for j, y in enumerate(b, 1): new.append(min(row[j] + 1, new[j - 1] + 1, row[j - 1] + (x != y)))\n        row = new\n    return row[-1]\ndef words(a, b): a, b = sorted(a.replace(\",\", \"\").split()), sorted(b.replace(\",\", \"\").split()); return sum(edits(x, y) for x, y in zip(a, b)) if len(a) == len(b) else None\nprint(\"same person?   edits  word by word\")\nfor a, b, same in ((\"Katharina Meyer\", \"Katarina Meier\", \"yes\"), (\"Li Wei\", \"Lu Wei\", \"no\"), (\"Bob Stone\", \"Robert Stone\", \"yes\"), (\"Silva Ana\", \"Ana Silva\", \"yes\"), (\"Kreuzstr 11\", \"Kreuzstr 17\", \"no\")): print(f\"{same:14s} {edits(a, b):4d} {str(words(a, b)):>9s}      {a} | {b}\")\n# same person?   edits  word by word\n# yes               2         2      Katharina Meyer | Katarina Meier\n# no                1         1      Li Wei | Lu Wei\n# yes               4         4      Bob Stone | Robert Stone\n# yes               8         0      Silva Ana | Ana Silva\n# no                1         1      Kreuzstr 11 | Kreuzstr 17\n```\n\n*The \"no\" lines have the smallest numbers.* That is the whole problem in one table.\n\n**What do I take in addition?**\n\n| Problem | Means |\n|---|---|\n| Order of the words | Compare word by word |\n| Short names | Divide by the length, and be strict up to 4 letters |\n| Bob, Robert | A list of short forms, one for each language |\n| Meyer, Maier, Mayr | A code for the sound. *Different for each language* |\n| Мухаммед, Muhammad | First into one alphabet, then compare |\n| House numbers, years | Never \"similar\". The same, or not |\n\n**How does it become a decision?** Not \"up to 2 is the same\". I make steps: the same, one letter different, sounds the same, different. For each step, I look at how often it occurs with the same person and how often by chance. *And that depends on the name:* one letter different with \"Lindqvist\" is strong. With \"Lee\", it is nothing.\n\n**Costs.** One comparison takes as long as the lengths multiplied, for names about 100 steps. That is quick. But a million rows are 500 billion pairs. So first find candidates: same sound, same first letters, same three-letter pieces. Only there, letters are counted. If I only want to know \"at most 2?\", I can stop early.\n\n**What about vectors from a language model?** They know Bob and Robert, and can deal with scripts. But they also find \"Ana Silva\" and \"Ana Souza\" similar, because both are Portuguese names. In a test with voters, such vectors missed fewer people from minorities, but made several times as many wrong links. *So: an additional clue, not a replacement.*\n\n**Where I would use counting letters without hesitation:** e-mail addresses that were typed in (\"gmial.com\"), titles, product names, for one single field in which typing errors are the main problem.",
+      "followUps": [
+        "Two swapped letters (\"Maira\", \"Maria\") cost 2. Do you want that?",
+        "How do you find all names with at most one mistake in a list of ten million quickly?",
+        "How would you find the short forms for a new language?"
+      ],
+      "mistakes": [
+        "One fixed limit for all names.",
+        "Treating house numbers as similar.",
+        "Comparing everything with everything."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/how-is-edit-distance-e-g-levenshtein-used-conceptually-in-fuzzy-matching-and-what-are-its-limitations",
+        "https://arxiv.org/abs/2601.07693",
+        "https://www.youtube.com/watch?v=eQtFkI8f02U",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/people-search-entity-resolution"
+      ],
+      "reported": []
+    },
+    {
+      "id": "springfield",
+      "tier": "often",
+      "question": "In a table of votes, people typed in their city by hand: \"NYC\", \"New York\", \"new york city\", \"Springfield\". The votes are to be added up by city. How do you do this, and what do you do with those that are ambiguous?",
+      "tests": "Entity linking vs clustering: reference list exists; normalise; alias; fuzzy to gazetteer; context state/zip; ambiguity keep as unknown; NIL; frequency tail; threshold by labelled; error impact on totals; maintain; do not guess in votes; versioning.",
+      "answer": "**For cities, there is an official list. So I do not form groups out of the spellings, but assign each spelling to an entry in the list. That is much easier and more certain. \"Springfield\" exists dozens of times in the USA. There I look at the rest of the row, and if that does not help, it stays \"unknown\". With votes, one does not guess.**\n\n**First look at how it is distributed.** Usually, 200 spellings make up 98% of the rows. An hour of work by hand, and most of it is settled. The computer is needed for the long tail.\n\n**The steps**\n1. *Normal form:* lower case, no full stops, \"st.\" to \"saint\", spaces.\n2. *Exact* in the list or in a table of other names (NYC, Big Apple).\n3. *Similar:* few changed letters, but only among cities *of the same state*, if it is stated.\n4. *Language model* for the rest, with a choice of candidates and the possibility \"none of these\".\n5. Everything else to a person, the most frequent first.\n\n```python\ncities = {(\"new york\", \"NY\"): 8_300_000, (\"springfield\", \"IL\"): 114_000, (\"springfield\", \"MA\"): 156_000, (\"newark\", \"NJ\"): 305_000, (\"york\", \"PA\"): 45_000}; other = {\"nyc\": \"new york\", \"new york city\": \"new york\"}\ndef assign(text, state=None):\n    name = \" \".join(text.lower().replace(\".\", \"\").split()); name = other.get(name, name)\n    fits = [c for c in cities if c[0] == name and state in (None, c[1])]\n    return fits[0] if len(fits) == 1 else \"ambiguous\" if fits else \"unknown\"\nvotes = [(\"NYC\", None, 40), (\"New York\", \"NY\", 90), (\"new york  city\", None, 12), (\"Springfield\", \"IL\", 7), (\"Springfield\", None, 9), (\"Nwe York\", None, 1)]; total = {}\nfor text, state, n in votes: a = assign(text, state); total[a] = total.get(a, 0) + n\nfor k, n in total.items(): print(n, k)\n# 142 ('new york', 'NY')\n# 7 ('springfield', 'IL')\n# 9 ambiguous\n# 1 unknown\n```\n\n**What do I do with the 9 votes for \"Springfield\"?** Three possibilities, in this order:\n- *Other columns:* postcode, state, polling station, the neighbouring rows of the same file.\n- *Ask back* where the file comes from.\n- Show it as its own row, \"Springfield, state unknown: 9\".\n\nWhat I would not do: give them to the largest one. That would be right most of the time, *and would systematically take votes from the smaller ones*. In a recommendation, I would do it. With votes, never.\n\n**How strict should \"similar\" be?** I take 500 random spellings that did not match exactly, and assign them by hand. Then I choose the limit at which at most 1 in 200 is wrong. More important than the share of spellings is the share of *votes*: a mistake in a spelling with 5,000 votes is worse than 50 in single ones.\n\n**The question that is asked last in reality and should come first:** *does it change the result?* I calculate twice: all ambiguous ones for one side, all for the other. If the order of the cities stays the same, the rest does not matter. If it changes, one has to look at these rows by hand.\n\n**Keeping it going.** The assignment is a table, with date, person and reason. New spellings are added, old ones are never changed secretly. Places merge and are renamed, so each entry applies \"from ... to ...\". Anybody who opens last year's report must get last year's numbers.",
+      "followUps": [
+        "There is no official list. How do you proceed?",
+        "Somebody types \"Paris\" in a table with only American cities. What do you do?",
+        "How do you explain to somebody why their row was assigned to this city?"
+      ],
+      "mistakes": [
+        "Grouping spellings although there is a list.",
+        "Giving ambiguous ones to the largest city.",
+        "Not checking whether it changes the result."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.19048",
+        "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC13293780/",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/people-search-entity-resolution"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/cluster-city-name-variants-into-canonical-entities"
+        }
+      ]
+    },
+    {
+      "id": "the-right-person-for-the-job",
+      "tier": "often",
+      "question": "You get a job description and are to find the 20 most suitable people in 5 million profiles. Design this. And how do you make sure that it is fair?",
+      "tests": "Structured requirement extraction; must vs nice; filters; hybrid retrieval; cross/LLM rerank rubric; reason; labels: replies, interviews vs hires bias; availability; fairness exposure among qualified; legal; feedback loop; eval criteria; proxies; latency.",
+      "answer": "**I first turn the text into a short list: what is really required, what would be nice? A person confirms this list before the search begins. Then: hard conditions filter, words and meaning find a few hundred, and a careful model checks each requirement one by one, with a passage from the profile as evidence. I do not learn from \"who was hired in the past\", as I would only be repeating past habits.**\n\n**Step 1 is the most important one.** Job descriptions contain wishes. \"10 years of experience with a tool that has existed for 6 years.\" If every sentence were a condition, nobody would be left:\n\n```python\nimport random\nr = random.Random(5); chance = {\"language\": .5, \"within 50 km or remote\": .3, \"Python\": .25, \"databases\": .4, \"worked in hospitals\": .02, \"degree\": .6, \"10 years\": .2, \"certificate\": .05}\nleft = 5_000_000\nfor k, p in chance.items(): left *= p; print(f\"+ {k:23s} {left:12,.1f}\")\n# + language                 2,500,000.0\n# + within 50 km or remote     750,000.0\n# + Python                     187,500.0\n# + databases                   75,000.0\n# + worked in hospitals          1,500.0\n# + degree                         900.0\n# + 10 years                       180.0\n# + certificate                      9.0\n```\n\nWith three or four real conditions, 1,000 to 100,000 people are left. *The rest becomes points.* I show the person searching how many each condition costs. \"Without 'certificate', you would have 20 times as many.\" That often changes the job description.\n\n**The way**\n\n| Step | From | To | Time |\n|---|---|---|---|\n| Conditions (place, permit) | 5 million | 100,000 | 10 ms |\n| Words and meaning | 100,000 | 500 | 30 ms |\n| Small model, all points together | 500 | 100 | 100 ms |\n| Large model, point by point: fulfilled? *Where does it say so?* | 100 | 20 | A few seconds |\n\nThe last step may take longer. Nobody hires in 200 milliseconds.\n\n**What do I learn from?** \"Was hired\" is rare, late, and contains the prejudices of the past. \"Was contacted\" contains those of the people searching. So first a written scale from 0 to 4 for \"fits\", by which people judge 2,000 pairs. A large model learns this, and labels more. Clicks and replies only decide among *similarly suitable* people.\n\n**Fairness, concretely**\n- Name, age, photo, gender, and as far as possible hints to them (year of the degree, \"women's football team\") do not go into the model.\n- This is not enough, as other things betray it. So I *measure*: of all those who fulfil the requirements, how large is the share of women, and how large is it in the first 20? If it is 40% and 20%, I look for the reason.\n- Gaps in a CV are no minus point. They are mostly children or illness.\n- In many countries, there are laws for exactly this kind of system: people have to be informed, a person decides. *I'd clarify this with the legal department before building it.*\n\n**People who do not fill in much** disappear. A good carpenter writes two lines, somebody in marketing two pages. So the length must not count. And with \"two lines\", the system says \"unclear\" and not \"no\".\n\n**Measuring:** for 100 job descriptions, how many of the 20 fulfil all the conditions, checked by hand? Later: how many reply, how many are invited? *And do people who were not in anybody's network appear at all?*",
+      "followUps": [
+        "The best 20 are all from the same three companies. Is this a problem?",
+        "Somebody copies the job description into their profile. What happens?",
+        "How do you explain to somebody why they were not suggested?"
+      ],
+      "mistakes": [
+        "Treating every wish as a condition.",
+        "Learning from past hirings.",
+        "Leaving out the gender and calling it fair."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2602.07309",
+        "https://arxiv.org/abs/2603.27476",
+        "https://arxiv.org/abs/2610.36383",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/people-search-entity-resolution"
+      ],
+      "reported": [
+        {
+          "company": "Mercor",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-candidate-search-and-llm-evaluation-tasks"
+        }
+      ]
+    },
+    {
+      "id": "what-can-somebody-do",
+      "tier": "often",
+      "question": "A professional network wants to know what its members can do: recognise skills from profiles, suggest them, and use them for search and jobs. Design this. How do you deal with invented and outdated skills?",
+      "tests": "Taxonomy/ontology linking; sources with evidence; inferred vs claimed vs verified; LLM extraction constrained to taxonomy; confidence, recency; member confirm; labels; serving batch + event; eval precision by member acceptance trap; spam; downstream; hallucination; privacy.",
+      "answer": "**I strictly separate three things: what somebody states, what we infer, and what is proven. For each inferred skill, I store the passage it comes from. And it only becomes visible once the person has said yes. We may use it silently for search, but never write something on somebody's profile that they did not say themselves.**\n\n**A common list first.** \"Excel\", \"MS Excel\", \"spreadsheets\": without an order, this cannot be searched. A list with perhaps 40,000 skills, with other names and relationships (\"PyTorch\" belongs to \"deep learning\"). New ones come in every week. A language model suggests them, people decide.\n\n**Where do I get hints from?**\n\n| Source | Strength | Trap |\n|---|---|---|\n| Stated by oneself | Medium | Costs nothing to claim |\n| Description of the job | Good | Sometimes copied |\n| Job title and company | Weak | \"Engineer\" can mean anything |\n| Test passed, certificate | Strong | Few have one |\n| Confirmed by colleagues | Medium | Favours among friends |\n\n**Recognising.** Two steps, so that nothing can be invented. A quick search finds 30 entries *from the list* that could fit the profile. Then the language model answers for each one: yes or no, *and which sentence proves it?* No sentence, no skill. LinkedIn reported in 2026 that it is better to ask about each candidate separately than to have the whole list written at once: then the order hardly matters, and one gets a probability each time.\n\n**Getting outdated.** A skill fades if nobody uses it, but at different speeds:\n\n```python\nhalf = {\"a JavaScript framework\": 3, \"bookkeeping\": 12, \"a language\": 25}                       # years until only half of it is left (an estimate, to be checked with tests)\ndef now(start, years_ago, kind): return start * .5 ** (years_ago / half[kind])\nfor kind in half: print(f\"{kind:23s} last used 6 years ago: {now(.9, 6, kind):.2f}\")\n# a JavaScript framework  last used 6 years ago: 0.23\n# bookkeeping             last used 6 years ago: 0.64\n# a language              last used 6 years ago: 0.76\n```\n\nThis number is only for the order in the search. Nobody gets to see \"your Spanish is at 0.76\".\n\n**Suggesting.** \"You write that you built reports with SQL. Would you like to add SQL?\" At most three at a time, those first that are looked for in jobs in this field.\n\n*Caution when measuring:* \"82% accept our suggestions\" does not mean that 82% are right. People like to say yes to flattering things. So I check 500 profiles by hand, and look at whether people with an accepted suggestion pass the test as often as others.\n\n**Against cheating:** somebody states 90 skills, or the one that everybody is looking for at the moment. If it does not fit anything else in the profile, it counts less in the search. *Do not delete it, do not accuse anybody.*\n\n**Operation.** Calculate once for everybody, then only if a profile changes, within minutes. Every entry knows version, source and date. If the list or the model changes, I can see for whom something changes.\n\n**What is it good for in the end?** Not \"more skills per profile\". But: do people get more suitable job offers, do they reply more often? And by group: women state fewer skills on average for the same work. If we only count what is stated, we make this worse. *This is the best argument for inferring at all.*",
+      "followUps": [
+        "A new skill appears that is in no list. How do you notice?",
+        "Somebody demands to see everything that you have inferred about them. What do you show?",
+        "How do you test whether your half-lives are right?"
+      ],
+      "mistakes": [
+        "Letting the language model write freely.",
+        "Writing inferred things on the profile.",
+        "Taking the acceptance rate as proof of being right."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.36383",
+        "https://arxiv.org/abs/2602.07309",
+        "https://arxiv.org/abs/2605.27441",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/people-search-entity-resolution"
+      ],
+      "reported": [
+        {
+          "company": "LinkedIn",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-system-for-linkedin-skills"
+        }
+      ]
+    },
+    {
+      "id": "who-is-behind-these-logs",
+      "tier": "senior",
+      "question": "For advertising, you receive logs from many partners. Each row has some identifiers: hashed e-mail, telephone, device, cookie, IP address. Design a system that recognises which rows belong to the same person, gives each person a stable ID, and answers other services within milliseconds.",
+      "tests": "Identifier graph; deterministic strong vs weak; weak never merge; hub caps; streaming union; ID stability on merge/split, alias; evidence store; undo; TTL; serving KV; consent/purpose/legal, deletion; household/shared devices; eval holdout logins; overlap; salts.",
+      "answer": "**I build a net of identifiers, not of people. Strong ones (hashed e-mail, telephone) may connect, weak ones (IP address) never, they are only a hint. The difficult parts are: what happens to the ID when two people turn out to be one, and what if that was a mistake? And before all that, the question of whether we may do this for these people at all.**\n\n**That question first.** For each row: did the person agree, to what, and does it cover joining with other sources? Rows without this do not get in. A hashed e-mail address is *not* anonymous: anybody can hash \"eva@x.com\" and look for it. I would not collect a \"fingerprint\" made of IP address and browser, since people cannot refuse it.\n\n**Which identifier is allowed to do what?**\n\n| Identifier | May connect? | Trap |\n|---|---|---|\n| Hashed e-mail, logged in | Yes | Written differently: normalise *before* hashing |\n| Telephone | Yes | Given to somebody new after a year |\n| Device | Yes, limited | The tablet in the kitchen |\n| Cookie | Only to one other | Disappears after weeks |\n| IP address | **Never** | An office with 3,000 people |\n\nAnd for all of them: whatever is connected with more than, say, 10 e-mails connects nothing any more. That is an internet café.\n\n**The stable ID.** If a new row connects two groups, the *older* ID stays. The other one points to it:\n\n```python\nclass People:\n    def __init__(s): s.node, s.to, s.links, s.next = {}, {}, [], 1\n    def current(s, p):\n        while p in s.to: p = s.to[p]\n        return p\n    def row(s, *ids):\n        known = sorted({s.current(s.node[i]) for i in ids if i in s.node}); p = known[0] if known else s.next\n        if not known: s.next += 1\n        for other in known[1:]: s.to[other] = p\n        for i in ids: s.node[i] = p\n        s.links.append(ids); return p\n    def without(s, *bad):                                                  # calculate the group anew from the stored rows, without the wrong one\n        new = People(); [new.row(*l) for l in s.links if l != bad]; return new\ng = People(); print(\"rows give person:\", g.row(\"mail a\", \"phone 1\"), g.row(\"mail b\", \"tablet 9\"), g.row(\"mail a\", \"tablet 9\"), g.row(\"mail b\", \"cookie 5\"))\nprint(\"somebody stored person 2, now:\", g.current(2)); h = g.without(\"mail a\", \"tablet 9\"); print(\"after taking the link back:\", h.current(h.node[\"mail a\"]), h.current(h.node[\"mail b\"]))\n# rows give person: 1 2 1 1\n# somebody stored person 2, now: 1\n# after taking the link back: 1 2\n```\n\nRow three connects 1 and 2 (the couple shares a tablet). Whoever had stored \"person 2\" still gets an answer. *And since all rows were kept, the wrong link can be taken out.* In reality, I only recalculate this one group.\n\n**Other services** have to know this: \"An ID can start pointing to another one. Here is a stream with the changes.\" If somebody cannot live with that, they get the state of last night, unchanged for a day.\n\n**The way of the data.** Rows from partners → common format → check consent → update the net (divided by identifier, each group is only changed in one place at a time) → table \"identifier → person\" in a quick store. Reading: one look-up plus at most one redirection, under 5 ms. Late or double rows do no harm: the same row twice changes nothing.\n\n**Forgetting.** Each link has an expiry date: cookie 30 days, telephone 12 months, unless it is seen again. *If somebody wants to be deleted, all identifiers go, and a mark stays behind* so that tomorrow's delivery does not bring them back.\n\n**How good is it?** I have a truth: people who log in on several devices. I hide 5% of these logins and look at whether the net finds the connection anyway (missed), and whether it connects two different logins (wrong). Also every day: size of the largest group. *If it suddenly has 4,000 members, something has gone wrong,* and nothing is passed on until somebody has looked.",
+      "followUps": [
+        "A partner starts sending the same e-mail hash for everybody. What happens?",
+        "A couple shares everything. One person or two?",
+        "How would you do this without ever seeing the identifiers of the partners?"
+      ],
+      "mistakes": [
+        "Letting the IP address connect.",
+        "Giving out new IDs with every calculation.",
+        "Considering a hash to be anonymous."
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=VFE3kGdoXzA",
+        "https://arxiv.org/abs/2612.41038",
+        "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC13293780/",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/people-search-entity-resolution"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-identity-resolution-across-third-party-event-logs"
+        }
+      ]
+    },
+    {
+      "id": "who-belongs-to-whom",
+      "tier": "senior",
+      "question": "A bank wants to know how much it has lent to a whole group of companies. It has 2 million customers with name and address, but no information about who belongs to whom. How do you find out?",
+      "tests": "Not matching: relation retrieval; names don't reveal; blocking misses; external registries, ownership graph, >50% indirect; evidence docs; LLM w/ search and citation; time-valid; entity first, then hierarchy; confidence, human for big exposure; prioritise by money; eval strata; circular ownership; aggregated risk.",
+      "answer": "**This is not a search for similar names. A daughter company is a different company on purpose, and is often called something entirely different. The answer is not in our table, but in registers, annual reports and contracts. So I do not build a better comparison, but a way to get at evidence. And I begin with where the most money is.**\n\n**Two tasks that are often mixed up**\n1. *Is it the same company?* \"Nordlicht GmbH\" and \"Nordlicht G.m.b.H., Hafen 3\". Similarity helps here.\n2. *Does it belong to the same group?* \"Nordlicht GmbH\" and \"Kaltwasser Logistik AG\". Here, it does not help at all.\n\nA study from 2026 checked this with 10,000 groups of companies. If the names were the same, the best method found everything. If they had nothing in common, 4%. **And 93% of these pairs were never even compared.** So the place to begin is finding, and not deciding.\n\n**Where is the evidence?**\n\n| Source | Good for | Weakness |\n|---|---|---|\n| Commercial register, register of owners | Certain, with a date | Different in each country |\n| Annual report, list of holdings | Large groups | Once a year |\n| Our own loan contracts | Guarantees! Often the best | Scanned paper |\n| Same managers, same address | Hint | One address with 900 letterbox companies |\n| Bought data | Quick | Errors that nobody explains |\n\nA language model with search helps with reading: \"Who owns Kaltwasser Logistik? *Quote the passage.*\" Without a passage, it does not count.\n\n**Calculating who controls whom.** The shares are arrows. Whoever has more than half decides, also through others:\n\n```python\nowns = {(\"Holding\", \"Nordlicht\"): .8, (\"Nordlicht\", \"Kaltwasser\"): .3, (\"Holding\", \"Hafen\"): .6, (\"Hafen\", \"Kaltwasser\"): .25, (\"Bergmann\", \"Kaltwasser\"): .45, (\"Holding\", \"Solar\"): .4}\ndef controls(top):\n    group = {top}\n    while True:                                                            # everything that the group owns together counts\n        new = {b for _, b in owns if b not in group and sum(s for (a, c), s in owns.items() if c == b and a in group) > .5}\n        if not new: return group\n        group |= new\nloans = {\"Nordlicht\": 12, \"Kaltwasser\": 30, \"Hafen\": 5, \"Solar\": 9, \"Bergmann\": 2}\ng = controls(\"Holding\"); print(sorted(g)); print(\"lent to the group:\", sum(loans.get(c, 0) for c in g), \"million. Only by similar names:\", loans[\"Nordlicht\"])\n# ['Hafen', 'Holding', 'Kaltwasser', 'Nordlicht']\n# lent to the group: 47 million. Only by similar names: 12\n```\n\n*Kaltwasser belongs to it, although nobody holds more than half directly:* 30% and 25% come together at the top. Bergmann with 45% is the largest single owner and has no say. The procedure also copes with companies that own each other.\n\n**In what order?** Not all 2 million. I sort by amount lent. The largest 5,000 customers probably make up 80% of the money. These are looked at by people, with the evidence the machine has collected. For the small ones, the register is enough.\n\n**Three states, not two:** *proven* (document, date), *probable* (hint), *unknown*. For the risk report, I give two numbers: \"certainly 47 million, possibly 56\". A bank can work with this. With one number that looks exact, it cannot.\n\n**Everything has a time.** Companies are sold. \"Belonged to it from March 2024 until June 2026, source: register.\" Otherwise, last year's report can no longer be explained to the supervisory authority.\n\n**Measuring, separately by how visible it is:** same name, one word in common, nothing in common. One average would be dominated by the easy ones. I get the truth from groups that publish complete lists of their daughters. I hide these and look at how many we find.\n\n**An alarm that is worth gold:** a new customer whose manager also runs a company with bad debts with us. *A hint for a person, not a decision.*",
+      "followUps": [
+        "Two sources contradict each other. Which one wins?",
+        "A group splits into two. What happens in your system?",
+        "How do you find somebody who does not want to be found?"
+      ],
+      "mistakes": [
+        "Comparing names more cleverly.",
+        "Only looking at direct majority owners.",
+        "One total without stating the uncertainty."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2609.04269",
+        "https://arxiv.org/abs/2603.11051",
+        "https://arxiv.org/abs/2610.05573",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/people-search-entity-resolution"
+      ],
+      "reported": []
+    },
+    {
+      "id": "her-page-his-prison-sentence",
+      "tier": "senior",
+      "question": "Your people search has merged two people with the same name. For three weeks, a doctor's page contained somebody else's criminal conviction. What do you do today, and what do you change so that it does not happen again?",
+      "tests": "Incident: contain, notify, caches/search engines, downstream; cause analysis: rare vs common, chain, growing cluster; do-not-merge pair; asymmetric thresholds by content sensitivity; sensitive attributes need stronger evidence; blast radius search for similar; monitoring; right to correction; human; post-mortem; metric.",
+      "answer": "**Today: take the page offline, separate the two, and call her. Not in this order of importance, but at the same time. Then I look for others to whom the same thing has happened, as it is hardly ever only one. And permanently, I change one principle: the more harm a piece of information can do, the more evidence it needs before it is allowed on a page.**\n\n**In the first hour**\n1. The page no longer shows anything from court files. Not only hers: *for all pages whose link is below the strict line.*\n2. Separate, and note: these two are never joined again, whatever the points say.\n3. Where has it been copied to? Our cache, search engines, customers who fetched the data. Each one gets a correction. *Three weeks are a long time.*\n4. A person calls her. \"This was our mistake. It's gone since 10:20. These places had it. This is what we are doing.\" Not a form letter. She may need something in writing for her employer.\n5. Legal department and data protection: in many countries, there are deadlines for reporting.\n\n**Why did it happen?** I look at the stored reasons for this link. (If there are none, that is the first thing to change.) Typical:\n- *Frequent name,* and the points did not know that it is frequent.\n- *One link in a chain:* she → a wrong address → him.\n- *A large page attracts more.* It has been measured with language models: with 16 entries on the page, they accept strangers several times as often as with one.\n\n**How many others are there?** I estimate it, instead of hoping:\n\n```python\nimport random\nr = random.Random(9); pages = [dict(points=p, wrong=r.random() < (.12 if p < 12 else .02 if p < 16 else .002)) for p in (r.triangular(10, 30, 20) for _ in range(40_000))]            # pages with a court file; \"wrong\" is unknown to us\nfor low, high in ((10, 12), (12, 16), (16, 31)):\n    part = [p for p in pages if low <= p[\"points\"] < high]; look = r.sample(part, 150); k = sum(p[\"wrong\"] for p in look)\n    print(f\"{low}-{high - 1} points: {len(part):6,d} pages, {k:2d} of 150 wrong, so about {k / 150 * len(part):4.0f} (in truth {sum(p['wrong'] for p in part)})\")\n# 10-11 points:    834 pages, 23 of 150 wrong, so about  128 (in truth 92)\n# 12-15 points:  6,477 pages,  3 of 150 wrong, so about  130 (in truth 123)\n# 16-30 points: 32,689 pages,  0 of 150 wrong, so about    0 (in truth 71)\n```\n\n450 pages looked at by hand, and I know where to look: *all* of the lowest group are checked by people, straight away. For the top group, the sample says \"none found\". This does not mean zero, but at most about 2 in 100 (3 divided by 150). So I would look at more there.\n\n**What I change**\n\n| Kind of information | Needs |\n|---|---|\n| Job, city | Usual line |\n| Prize, publication | Higher line |\n| **Court, illness, debts** | Date of birth *and* a second strong clue, seen by a person. Otherwise it stays off |\n\nIt is the same idea as with every line: it depends on the costs. *But so far, there had been one line for all.*\n\n- Common names automatically need more. For \"Maria Garcia\", name plus city is nothing.\n- Before two large groups are joined, or a sensitive entry is added: a person.\n- **Whoever appears finds out about it.** \"Something new is on your page.\" She would have noticed on the first day, not after three weeks.\n- A button \"That's not me\" that takes effect *at once*, and is checked afterwards. Not the other way round.\n\n**Which number goes on the wall?** Not \"matches per day\". But: *wrong sensitive entries per 10,000 pages*, from a sample every month, and *hours from the report until it is gone*.\n\n**And one question that I would put to the management:** do court files have to be on these pages at all? If a mistake destroys a life and the benefit is small, leaving them out is the best model.",
+      "followUps": [
+        "The other person also finds out. What do you tell him?",
+        "The legal department advises against calling her. What do you do?",
+        "How do you test the new lines without putting anybody at risk?"
+      ],
+      "mistakes": [
+        "Correcting only this one page.",
+        "Really merging, so that it can't be separated.",
+        "One line for harmless and dangerous information."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.22485",
+        "https://arxiv.org/abs/2612.41038",
+        "https://arxiv.org/abs/2601.07693",
+        "https://www.youtube.com/watch?v=VFE3kGdoXzA",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/people-search-entity-resolution"
+      ],
+      "reported": []
+    }
+  ]
+}

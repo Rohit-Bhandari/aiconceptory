@@ -1,0 +1,340 @@
+{
+  "lesson": "23-eta-demand-forecasting",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "fresh-every-morning",
+      "tier": "must",
+      "question": "A chain with 200 canteens decides every evening how much fresh food goes to each one in the morning. What is left over is thrown away, what is missing is annoying. Design this.",
+      "tests": "Decision first; demand vs sales censoring by sell-out time; probabilistic; newsvendor per product; order units; shelf life; substitution; time split; evaluate in money; field test by canteen; monitoring; baseline.",
+      "answer": "**It is about a decision, not about a forecast: how many portions? For this, I need three things. What people would have wanted, and not what was sold. A distribution instead of one number. And two prices: what does one portion too many cost, and what one too few?**\n\n**The two prices decide how careful we are.** A salad that is left over costs 2 euros. A missing one costs 4 euros of margin, plus an annoyed person, let us say 6. So it should be enough on 6 / (6 + 2) = 75% of the days. Not on all of them:\n\n```python\nimport random\nr = random.Random(8); days = [max(0, round(r.gauss(40, 9))) for _ in range(4000)]                       # portions wanted\ndef day(prepared, wanted, over=2, under=6): return over * max(0, prepared - wanted) + under * max(0, wanted - prepared)\nfor name, n in ((\"the average\", 40), (\"enough on 75% of days\", sorted(days)[3000]), (\"enough on 99% of days\", sorted(days)[3960])):\n    print(f\"{name:22s} {n} portions, costs {sum(day(n, d) for d in days) / 4000:5.2f} a day, thrown away {sum(max(0, n - d) for d in days) / 4000:4.1f}\")\n# the average            40 portions, costs 28.73 a day, thrown away  3.6\n# enough on 75% of days  46 portions, costs 22.67 a day, thrown away  7.3\n# enough on 99% of days  61 portions, costs 42.25 a day, thrown away 21.0\n```\n\nThis is calculated for each product. Soup can be frozen: be generous. Fish cannot: be careful.\n\n**The most important piece of data is a time:** *when was it sold out?* If the salad was gone at 12:10, \"38 sold\" does not mean that 38 were wanted. I look at how much is usually still sold after 12:10 on such days, and add it. Without this, tomorrow's order becomes smaller each time, and the forecast more and more \"accurate\".\n\n**The model.** First as a comparison: the same weekday, average of the last four weeks. Then one model for all canteens and products together (trees that predict several quantiles): weekday, holidays nearby, weather *forecast*, menu, what else is on offer, how many people are in the building. The last one helps the most, if one can get it.\n\n**From the forecast to the order**\n- Crates of 12: round, and towards what is cheaper.\n- Two days of shelf life: subtract what is still there.\n- No salad: some people take soup. So the products are not independent. I would begin without this, and note it.\n\n**Testing.** Only with later weeks, never mixed. And *in euros*: play through the last 8 weeks with my order quantities, and add up waste and shortage. A model with a smaller error can be more expensive, if it is wrong on the expensive side.\n\n**Introducing it.** 20 canteens with it, 20 similar ones without, six weeks. The people in the kitchen may change the number. *I store both, and the reason.* If they are right more often on Fridays, they know something that I do not.\n\n**Alarm:** share of days with \"sold out before 1 pm\" per product, and waste. If only the waste falls, we are simply making too little.",
+      "followUps": [
+        "A canteen has been open for three days. What do you order?",
+        "The kitchen always orders 10% more than you suggest. What do you do?",
+        "How do you take into account that people switch to another dish?"
+      ],
+      "mistakes": [
+        "Forecasting sales.",
+        "Ordering the average.",
+        "Reporting an error in percent instead of money."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/design-perishable-grocery-replenishment-ranges",
+        "https://arxiv.org/abs/2505.16319",
+        "https://arxiv.org/abs/2601.18919",
+        "https://www.youtube.com/watch?v=VU29aYnah8c",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/eta-demand-forecasting"
+      ],
+      "reported": [
+        {
+          "company": "C3 AI",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/forecast-food-stocking-needs-under-waste-and-stockout-costs"
+        }
+      ]
+    },
+    {
+      "id": "which-one-is-better",
+      "tier": "must",
+      "question": "You have built a new model for delivery times. How do you find out whether it is better than the old one? You may use the same past orders for both.",
+      "tests": "Same orders paired; time split; no leakage; bias, spread, tails; slices; paired bootstrap by day; asymmetric cost; selection: orders exist due to old ETA, cancelled missing; shadow; switchback; guardrails.",
+      "answer": "**Same orders, both models, only with what was known at that moment. Then I look at three things and not at one: on average, on the bad evenings, and in which direction they are wrong. And I say straight away what this comparison cannot show: the orders only exist because people had seen the old time.**\n\n**The comparison itself**\n1. Orders from weeks *after* the training of both. If the old one was trained later than the new one, it has an advantage.\n2. For each order, the difference of the two errors. This is much more exact than two averages, because rain and distance affect both.\n3. Uncertainty by **days**, not by orders. On a snowy evening, 400 orders are late together. That is one piece of evidence, not 400.\n\n```python\nimport random\nr = random.Random(4); days = []\nfor d in range(28):\n    old, new = r.gauss(0, 5), r.gauss(0, 4.4); days.append([(abs(r.gauss(0, 6) + old), abs(r.gauss(0, 5.6) + new)) for _ in range(300)])         # error in minutes; each day has its own peculiarity\ndiff = [[o - n for o, n in d] for d in days]; every = [x for d in diff for x in d]; mean = sum(every) / len(every)\ndef spread(f, times=800): x = sorted(f() for _ in range(times)); return x[times // 40], x[-times // 40]\nby_order = spread(lambda: sum(r.choices(every, k=len(every))) / len(every)); by_day = spread(lambda: sum(sum(d) / 300 for d in r.choices(diff, k=28)) / 28)\nprint(f\"the new one is better by {mean:.2f} minutes\"); print(f\"counted by orders: {by_order[0]:.2f} to {by_order[1]:.2f}\"); print(f\"counted by days:   {by_day[0]:.2f} to {by_day[1]:.2f}\")\n# the new one is better by 0.29 minutes\n# counted by orders: 0.17 to 0.42\n# counted by days:   -0.35 to 0.89\n```\n\nCounted by orders, it looks proven. *Counted by days, it might just as well be chance.* So: more weeks, not more orders.\n\n**The numbers next to each other**\n\n| Question | Number |\n|---|---|\n| How far off, usually? | Median of the error |\n| On bad evenings? | The worst 5% |\n| **In which direction?** | Average with its sign, share of late ones |\n| If it states a range | How many are inside? How wide is it? |\n\nToo late is worse than too early. If the new one is closer on average, but more often late, it is perhaps the worse one. So I also calculate with prices.\n\n**In pieces:** city, rain, distance, small restaurants, new ones. I look for *one* place where the new one is clearly worse. There is nearly always one.\n\n**What the old orders do not know**\n- *Who did not order.* If the old model said \"70 minutes\", many left. The new one says 45. How well it does with those people is not in the data.\n- *Who cancelled.* Those were mostly the slow ones. Without them, both look too good.\n- *Whether the time changes the kitchen.* Some restaurants work towards the time shown.\n\n**That is why the next step is:** let it run silently for a week, with real data in real time (this finds missing inputs). Then switch whole cities back and forth, and look at the share of late orders, cancellations, and whether people order again.",
+      "followUps": [
+        "The new one is better on average, but worse in the rain. Do you launch it?",
+        "How large would the difference have to be so that you care?",
+        "The old model had 5% late, the new one 5%, but the window is narrower. Is this better?"
+      ],
+      "mistakes": [
+        "Comparing only the average error.",
+        "Counting 400 late orders on a snowy evening as 400 proofs.",
+        "Forgetting that cancelled orders are missing."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/compare-two-delivery-eta-models-on-the-same-orders",
+        "https://prachub.com/interview-questions/build-eta-prediction-and-simulate-impact",
+        "https://arxiv.org/abs/2612.13759",
+        "https://www.youtube.com/watch?v=l-2m6YXlEjM",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/eta-demand-forecasting"
+      ],
+      "reported": []
+    },
+    {
+      "id": "how-does-the-map-know",
+      "tier": "must",
+      "question": "Somebody asks a map app for the way, and it says \"arrival at 6:42 pm\". Explain to me how it gets this, and how the time stays right on the way.",
+      "tests": "Segments; historical speed by time; live probes aggregated; forward-looking: speed when you reach it; turn/lights; ML residual/graph; sparse roads; incidents; refresh; route choice coupled; feedback; evaluation; privacy.",
+      "answer": "**The road network consists of small pieces. For each one, the app knows how fast people usually drive there on a Tuesday at six, and how fast they are driving at the moment. It chooses a way, adds up the pieces, and corrects the sum with what it has learned from many finished trips. On the way, it does the same thing again and again with the rest.**\n\n**1. Where do the speeds come from?** From phones that are driving along there. One phone is unreliable (it is in a bus, or waiting for somebody). Twenty together are a good number. Only the sum is stored, not who it was.\n\n**2. The point that most people forget:** I reach the bridge in 25 minutes. *So I need its speed in 25 minutes, and not now.*\n\n```python\npieces = [(\"town\", 10, lambda t: 24), (\"motorway\", 25, lambda t: 100), (\"bridge\", 12, lambda t: 60 if t < 25 else 25)]      # km, speed after t minutes\nnow = sum(km / speed(0) * 60 for _, km, speed in pieces); t = 0\nfor name, km, speed in pieces: t += km / speed(t) * 60; print(f\"after {name:9s} {t:5.1f} minutes\")\nprint(f\"with the speeds of now: {now:.0f}, with the speeds when I get there: {t:.0f}\")\n# after town       25.0 minutes\n# after motorway   40.0 minutes\n# after bridge     68.8 minutes\n# with the speeds of now: 52, with the speeds when I get there: 69\n```\n\nNear in the future, what is happening now counts more. In an hour, the usual counts more, as many traffic jams will have dissolved by then.\n\n**3. The correction.** The sum is wrong in a systematic way: traffic lights, turning left, looking for a parking space. A model learns from finished trips what is missing. Google has published that it looks at neighbouring pieces of road together, since a jam wanders backwards. Uber lets a model learn only the *difference* from the map.\n\n**4. Roads with little data:** a country lane that somebody drives along twice a day. There, similar roads help: width, speed limit, bends.\n\n**5. On the way:** every few seconds, compare the position, calculate the rest anew. If a better way appears, suggest it. But not for 20 seconds' gain, otherwise the display is constantly jumping.\n\n**One difficulty that I would mention:** if the app sends everybody over the same side street, the side street is jammed. *The forecast changes what it predicts.* So large apps spread people a little.\n\n**How do I check it?** With finished trips: the difference between the time stated *at the start* and the real one, by distance. The share that was off by more than 15% or more than 5 minutes. And separately: how often did the driver take another way? Then the time was perhaps right, but for a trip that nobody made.\n\n**What it cannot know:** the accident that happens in ten minutes. So an honest app would say \"6:35 to 6:55\". Most show one number, because people find it easier. *I would show the range when it is large.*",
+      "followUps": [
+        "How does the app notice a new road closure if nobody reports it?",
+        "Why is it often too optimistic for cyclists?",
+        "You have a new country without any phones driving around. How do you begin?"
+      ],
+      "mistakes": [
+        "\"It takes the distance and the speed limit.\"",
+        "Using the speeds of now for the whole way.",
+        "Forgetting that the suggestion changes the traffic."
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=CJTitzj0qBo",
+        "https://www.youtube.com/watch?v=l-2m6YXlEjM",
+        "https://arxiv.org/abs/2608.00402",
+        "https://aman.ai/sysdes/doordash/",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/eta-demand-forecasting"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/explain-the-data-and-models-behind-google-maps-arrival-time-estimates"
+        }
+      ]
+    },
+    {
+      "id": "where-is-my-parcel",
+      "tier": "must",
+      "question": "You are to predict when a parcel arrives. You have the time of the order, start and destination, the delivery service, and scans on the way, some of which are missing or late. How do you go about it?",
+      "tests": "Target & moments: at order, after pickup, in transit; separate or conditioned; working days; scan event time vs arrival time (leakage); hierarchical averages; quantiles by day; label censoring (lost, still travelling); evaluation; display; monitoring.",
+      "answer": "**First I decide when I make the statement, as each moment knows something different: at the order, after collection, at every scan. Then I predict days with probabilities instead of a time of day. And I pay attention to a trap in the scans: they have two times, when it happened and when we found out. Only the second one may be used.**\n\n**The target:** from the order until the *first attempt at delivery*. The person not being at home is not an error of the forecast. In days, since nobody needs \"Thursday, 2:37 pm\" three days in advance. On the last day, then hours.\n\n**One model or three?** One, with the input \"last known station and how long ago\". So it learns at the same time what is known and how old it is. A missing scan is not an error, but a piece of information: *\"nothing for 30 hours after the sorting centre\"* is one of the strongest signs of a delay.\n\n**The trap with the time**\n\n```python\nscans = [(\"collected\", \"Mon 18:00\", \"Mon 18:01\"), (\"sorting centre\", \"Tue 02:00\", \"Wed 09:30\"), (\"depot\", \"Wed 06:00\", \"Wed 06:02\")]      # station, happened, reached us\norder = {\"Mon\": 0, \"Tue\": 1, \"Wed\": 2}; hours = lambda s: 24 * order[s[:3]] + int(s[4:6]) + int(s[7:]) / 60\ndef known(at, honest): return [n for n, happened, came in scans if hours(came if honest else happened) <= hours(at)]\nprint(\"Tuesday noon, wrongly:  \", known(\"Tue 12:00\", False)); print(\"Tuesday noon, honestly: \", known(\"Tue 12:00\", True))\n# Tuesday noon, wrongly:   ['collected', 'sorting centre']\n# Tuesday noon, honestly:  ['collected']\n```\n\nWhoever trains with the time at which it *happened* gives the model knowledge that was only there a day later. Then the test is wonderful and reality is not.\n\n**The model:** a baseline that I would really use at the beginning: how long did parcels on this route with this service take in the last 60 days? If there are too few: this region, then the whole country. After that, trees with several quantiles. Inputs: route, service, weekday and hour (after 4 pm nothing gets collected), public holidays *at both ends*, volume at the depot at the moment, weather.\n\n**Which parcels are missing?** Those that are still travelling. If I train today with everything sent last week, I only have the quick ones. So: only shipments that are old enough, or a method that understands \"at least 5 days\". Lost ones get their own small model: \"probably won't come\".\n\n**What do people see?** \"Thursday, Friday at the latest.\" The second one is right in 9 out of 10 cases. *Before* the purchase, I am more careful than afterwards, because a purchase is decided there, and disappointment as well.\n\n**Testing:** by time. How often on the day stated? How often later than \"at the latest\"? By route and service, and *by moment*: a forecast that only becomes good after the last scan helps nobody.\n\n**In operation:** if a delivery service changes its scans, the inputs change overnight. So an alarm if the share of missing scans at one station moves. In December, everything is different: train weekly there, and weight the last days more.",
+      "followUps": [
+        "The model says Thursday. On Wednesday evening it becomes clear: Saturday. What do you do?",
+        "How do you take into account that the delivery service itself states a date?",
+        "A shop wants to show \"tomorrow\", although you only see 60%. What do you say?"
+      ],
+      "mistakes": [
+        "Using the time of the event instead of the arrival of the message.",
+        "Training with last week's parcels.",
+        "One average for all routes."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2602.20271",
+        "https://prachub.com/interview-questions/late-delivery-eta",
+        "https://aman.ai/sysdes/doordash/",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/eta-demand-forecasting"
+      ],
+      "reported": [
+        {
+          "company": "Shopify",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/build-model-to-predict-package-delivery-time"
+        }
+      ]
+    },
+    {
+      "id": "is-a-million-enough",
+      "tier": "often",
+      "question": "You have a million trips from one city and want to predict arrival times. How do you find out whether this is enough?",
+      "tests": "Enough for what: target error & decision; learning curve; slices effective n; noise floor; recency; diversity over seasons; value of more vs better features; extrapolate power law; coverage of rare; days not rows.",
+      "answer": "**\"Enough\" depends on two things: how exact do we need to be, and where. I would not guess, but let the data say it: train with 1%, 3%, 9%, 27% and 81%, and look at whether the error is still falling. If the curve is flat, more trips will not help, but other information will. And a million are quickly few when one divides them.**\n\n**The curve**\n\n```python\nsizes = [10_000, 30_000, 90_000, 270_000, 810_000]; error = [5.02, 4.41, 3.98, 3.75, 3.62]      # minutes, measured on later weeks\ngain = [a - b for a, b in zip(error, error[1:])]; shrink = (gain[-1] / gain[0]) ** (1 / 3)       # each tripling brings only this share of the one before\nprint(\"each tripling brings\", [round(g, 2) for g in gain], \"minutes, always about\", f\"{shrink:.0%} of the previous step\")\ne = error[-1]; g = gain[-1]\nfor n in (3, 9, 27): g *= shrink; e -= g; print(f\"{n:2d} times as many trips: {e:.2f}\")\n# each tripling brings [0.61, 0.43, 0.23, 0.13] minutes, always about 60% of the previous step\n#  3 times as many trips: 3.54\n#  9 times as many trips: 3.50\n# 27 times as many trips: 3.47\n```\n\n*Nine times as many trips bring a few seconds.* This is a clear answer: enough of the same. What remains is not lack of data, but things we do not measure: traffic lights, looking for the house number, who is driving.\n\n**But then I divide.** A million sounds like a lot:\n- 100 areas × 100 areas = 10,000 combinations, so 100 trips on average. Most have five.\n- At night in the snow: perhaps 300 trips, from *two* nights. For the model, these are two examples, not 300.\n- Airport at five in the morning: important, and rare.\n\nSo I draw the same curve for each important group. Usually it is flat for \"downtown, daytime\" and still steep for the rest. *Then I do not need more trips, but more of certain ones.*\n\n**What period do they cover?** A million from three weeks in July know nothing about winter, school or Christmas. I would prefer 300,000 spread over a year. On the other hand, trips from before the new bridge are perhaps harmful.\n\n**And is it exact enough?** I ask what it is good for. If the app shows \"8 minutes\" and 11 become reality, people cancel. So: how many more are late if the error is 3.6 instead of 3.0? If hardly anything changes, we are finished, and should take care of something else.\n\n**What I would do on the first day:** compare it with the map service. Perhaps 50,000 trips are enough to learn only the *difference* from it. That is a far easier task, and the reason why many do it that way.",
+      "followUps": [
+        "The curve is still falling steeply. Where do you get more data?",
+        "Would trips from another city help?",
+        "How do you estimate the best possible error?"
+      ],
+      "mistakes": [
+        "\"A million is always enough.\"",
+        "Counting rows instead of days and places.",
+        "Only looking at the overall error."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/judge-whether-a-million-seattle-trips-suffice-for-eta-prediction",
+        "https://www.youtube.com/watch?v=CJTitzj0qBo",
+        "https://arxiv.org/abs/2606.00979",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/eta-demand-forecasting"
+      ],
+      "reported": []
+    },
+    {
+      "id": "rides-nobody-got",
+      "tier": "often",
+      "question": "On an evening with few drivers, 500 rides took place. How many people wanted one? Which numbers do you look at, and from when on do you say that there are too few drivers?",
+      "tests": "Funnel: opens, price view, request, match, cancel; censored; dedupe retries; latent demand by unconstrained ratio; ETA/price as deterrent; zone-hour; threshold via conversion knee vs ETA; not utilisation alone; experiment.",
+      "answer": "**500 is what we managed, not what people wanted. I count from the front: how many opened the app and entered a destination? Then I compare with evenings on which there were enough drivers: what share of these people take a ride if nothing gets in their way? The difference is the demand that we did not see.**\n\n```python\nevening = {\"destination entered\": 1900, \"ordered\": 780, \"ride took place\": 500}; calm_share = .46                    # with enough drivers, 46 of 100 end up riding\npeople = evening[\"destination entered\"] / 1.25                                                                     # on a bad evening, everybody tries 1.25 times on average, on a calm one once\nwanted = people * calm_share; print(f\"people {people:.0f}, of these would have ridden {wanted:.0f}\")\nprint(f\"we managed {500 / wanted:.0%}. Counted from the orders alone, one would say {500 / 780:.0%}\")\n# people 1520, of these would have ridden 699\n# we managed 72%. Counted from the orders alone, one would say 64%\n```\n\nTwo corrections are in there that are often missing. **People try several times** when nothing works: so count people, not taps. **And not everybody who looks wants to ride**, some only compare prices. The calm evenings tell me how many.\n\n**What I look at, from front to back**\n\n| Step | What it tells me |\n|---|---|\n| Looks, but does not order | Price or waiting time deters. *Demand that nobody sees* |\n| Orders, nobody comes | No driver nearby |\n| Cancels while waiting | Took too long |\n| Drivers without a passenger | The opposite: too many |\n\nI need the time and price that were *shown* to each person. Without these, \"not interested\" and \"too expensive tonight\" look the same.\n\n**From when on are there too few?** Not at a fixed ratio such as \"two passengers per driver\". I draw a curve: on the horizontal axis the waiting time shown, on the vertical one the share of people who then ride. It is flat for a long time (whether 3 or 5 minutes hardly matters), and then it falls. *Where it bends, there are too few drivers.* In the centre perhaps at 7 minutes, in the suburbs at 12, as people there expect it.\n\n**Always by area and quarter of an hour.** In the whole city, there may be enough drivers: they are just standing at the wrong end.\n\n**A trap:** on rainy evenings, *other* people look as well, and more of them mean it seriously. So I compare with calm evenings in the rain. If there are none, I say how uncertain the number is: \"between 600 and 800\".\n\n**What is it good for?** Tomorrow's forecast has to learn from the 700 and not from the 500. Otherwise we send too few drivers again, and call the forecast accurate.\n\n**To be certain:** on some evenings, attract 15% more drivers in one area. If the rides rise by almost as much, people really had been waiting.",
+      "followUps": [
+        "The price rises on such evenings. How do you separate \"no driver\" from \"too expensive\"?",
+        "Many people have two apps. What does that do to your number?",
+        "How do you show this to the drivers without luring them all to the same place?"
+      ],
+      "mistakes": [
+        "Rides equal demand.",
+        "Counting every tap as a person.",
+        "One limit for the whole city."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/measure-ride-demand-when-few-drivers-are-available",
+        "https://www.youtube.com/watch?v=VU29aYnah8c",
+        "https://arxiv.org/abs/2505.16319",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/eta-demand-forecasting"
+      ],
+      "reported": []
+    },
+    {
+      "id": "from-88-to-95",
+      "tier": "often",
+      "question": "A delivery service with its own warehouses says that 88% of its times stated at checkout are right. In three months, it is to be 95%. How do you proceed?",
+      "tests": "Define accurate; is window/early; decompose stages; Pareto; fix data clock; bias; promise policy; widening cheat → guardrail; ops levers; quantile; pilot; realistic; conversion; roadmap.",
+      "answer": "**First I ask what \"right\" means, since there is a way to get to 95% by tomorrow morning: say 20 minutes more. That would be cheating. So I agree on a second number that must not get worse, namely how long we make people wait. Then I look for where the 12% come from. Usually, it is not the forecast, but one station in the warehouse.**\n\n**Week 1: the definition.** \"Delivered at the latest at the time stated, and not more than 10 minutes earlier.\" Measured at the time shown *at checkout*, not at a later correction. And next to it: the average time promised, and the share of people who buy.\n\n**Week 1 to 2: where is the time lost?** Every order has time stamps. I take the late ones and ask of each: *which station took longer than planned?*\n\n```python\nlate = {\"waited for a driver\": 410, \"packing took longer\": 240, \"two orders in one trip\": 190, \"address not found\": 90, \"traffic\": 70, \"clock or tap wrong\": 200}\ntotal, orders, so_far = sum(late.values()), 10_000, 0\nfor k, n in sorted(late.items(), key=lambda x: -x[1]): so_far += n; print(f\"{k:24s} {n:4d}  solved up to here: {(orders - total + so_far) / orders:.1%} right\")\n# waited for a driver       410  solved up to here: 92.1% right\n# packing took longer       240  solved up to here: 94.5% right\n# clock or tap wrong        200  solved up to here: 96.5% right\n# two orders in one trip    190  solved up to here: 98.4% right\n# address not found          90  solved up to here: 99.3% right\n# traffic                    70  solved up to here: 100.0% right\n```\n\nRead it from the top: traffic, which everybody thinks of first, is the smallest item. *Without the first three, we would be at 96.5%.* That is of course too optimistic, one never solves everything. But it shows where to begin.\n\n**Weeks 3 to 6: the cheap things**\n- *Tap wrong:* the driver taps on \"delivered\" only in the car. Compare with the position. 2 percentage points without a single quicker delivery, but honest: these orders *were* on time.\n- *Two orders in one trip:* we know this at checkout with some probability. It becomes an input.\n- *The state of the warehouse now:* orders in the queue, drivers on shift. Often the present estimate only knows distance and time of day.\n\n**Weeks 5 to 9: the forecast.** A distribution instead of an average. From it, the time that is enough in 95 out of 100 cases, *for each order*. On calm mornings, this is 18 minutes, on Friday evening 34. The average may stay almost the same: we take away from where we were too careful.\n\n**Weeks 6 to 12: the operation.** The largest item is waiting for a driver. No model helps there. More drivers on Friday from 6 pm on, a bonus for it, or fewer orders at a time. I need the head of operations for this, *so I sit with them from week 1 on*.\n\n**Introducing it:** two warehouses first, then half, then all. Every week one page: share right, time promised, purchases.\n\n**What do I promise the boss?** \"93% by the end of the three months, at the same average time. For 95% we need the drivers on Fridays, which costs so much. Or we say three minutes more on average, which costs so many purchases. *You decide which.*\" An honest number with a price is better than a promise that we keep by moving the goal.",
+      "followUps": [
+        "After a month, you are at 94%, but 3% fewer people buy. What now?",
+        "The warehouses report different accuracy. How do you compare them fairly?",
+        "Would you show a window instead of a time?"
+      ],
+      "mistakes": [
+        "Adding minutes until it is right.",
+        "Beginning with a better model.",
+        "Forgetting the operation."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2612.13759",
+        "https://prachub.com/interview-questions/late-delivery-eta",
+        "https://aman.ai/sysdes/doordash/",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/eta-demand-forecasting"
+      ],
+      "reported": [
+        {
+          "company": "Uber",
+          "year": 2024,
+          "source": "https://prachub.com/interview-questions/raise-at-checkout-delivery-eta-accuracy-from-88percent-to-95percent-for-a-warehouse-delivery-service"
+        }
+      ]
+    },
+    {
+      "id": "it-will-take-longer",
+      "tier": "often",
+      "question": "A passenger was told \"4 minutes\". It becomes clear that it will be 11. Design a system that notices this early and helps. How do you measure whether the help helps?",
+      "tests": "Baseline promise frozen; online signals: no progress, wrong direction, reroute; P(late>x); actions: inform, reassign, guide pickup, call; uplift, not risk; driver distraction; experiment: randomise assistance; include cancelled; anti-gaming; fallback.",
+      "answer": "**I need two clocks: the time that was promised, which is never changed any more, and the newest estimate. If the second one runs away from the first, I ask not only \"will it be late?\", but \"can we still do something?\". And I measure the help by letting the lot decide who gets it. Otherwise it looks as if help causes delays.**\n\n**Noticing it.** Every ten seconds, a new estimate of the rest. Even better than the estimate itself are three simple signs:\n- The car has not been moving for 90 seconds.\n- It is moving *away*, or has driven past the entrance.\n- The remaining time has been the same for two minutes.\n\nFrom this, a probability: \"more than 3 minutes later than promised\". It rings only if it stays that way for 30 seconds, otherwise it flutters.\n\n**What can we do?** This depends on the reason:\n\n| Reason | Help |\n|---|---|\n| Traffic jam | Tell people straight away, honest new time. Offer another car if one is clearly closer |\n| Driver cannot find the entrance | Photo of the meeting point, \"I'm standing by the blue sign\" |\n| Driver is not moving | Ask with one tap. No answer: assign it anew |\n| Passenger is in the wrong place | Tell the *passenger* where to go |\n\nNothing that needs reading while driving. At most a sound and one large button.\n\n**When is assigning anew worth it?** Not for one minute. The new driver has to come, too, and the old one loses a trip:\n\n```python\ndef worth(rest_now, rest_other, p_really_late, annoyed=.5, old_driver=3.0):                                # euros: per minute of waiting, for the driver who loses the trip\n    return p_really_late * (rest_now - rest_other) * annoyed - old_driver\nfor now, other in ((11, 9), (11, 3), (19, 5)): print(f\"rest {now} minutes, other car {other}: {worth(now, other, .9):+.2f} euros\")\n# rest 11 minutes, other car 9: -2.10 euros\n# rest 11 minutes, other car 3: +0.60 euros\n# rest 19 minutes, other car 5: +3.30 euros\n```\n\n**Measuring**\n- Not \"was it late although we helped?\". We help precisely where it is bad. So a lot: of those for whom it rings, 80% get help and 20% do not. Compare these two.\n- *Everybody* counts, also those who cancelled. Otherwise it looks good if all those who are annoyed are gone.\n- Main number: minutes from order to getting in, and the share of cancelled ones. The driver must not get worse: extra kilometres, calls, trips lost.\n- **Against cheating:** delay is always measured against the *first* promise. And the average promise is written next to it. Otherwise \"4 minutes\" becomes \"9\", and nobody is ever late again.\n\n**If the system itself fails,** the passenger simply sees the car on the map, as before. No help is better than wrong help.\n\n**What often helps the most** is the cheapest thing: saying it early. \"Traffic jam, 11 minutes. Sorry.\" People do not get annoyed about the waiting as much as about not knowing. *But I would test this, too, and not simply claim it.*",
+      "followUps": [
+        "It rings for 30% of the trips. What do you change?",
+        "Drivers feel watched. How do you deal with this?",
+        "When would you offer money?"
+      ],
+      "mistakes": [
+        "Overwriting the original promise.",
+        "Comparing trips with help to trips without help.",
+        "Showing the driver long texts."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2608.00402",
+        "https://www.youtube.com/watch?v=CJTitzj0qBo",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/eta-demand-forecasting"
+      ],
+      "reported": [
+        {
+          "company": "Uber",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-support-for-riders-and-drivers-when-pickup-takes-longer-than-predicted"
+        }
+      ]
+    },
+    {
+      "id": "the-part-hardly-anybody-needs",
+      "tier": "often",
+      "question": "A spare part is needed in one week out of six, and then one to four times. Write a forecast for it. Why do the usual methods fail, and how do you know whether yours is any good?",
+      "tests": "Croston: size & interval; bias; SBA; TSB; simple smoothing jumps after sale; MAE says 0; evaluate by stock/service cost; count distribution; pooled; code; decision: hold 1? lead time.",
+      "answer": "**With such a part, there are two questions instead of one: how often is it needed, and how many then? I estimate both separately and combine them. The usual smoothing mixes them up, so it is highest just after a sale, exactly when one needs it least. And I do not measure the average error, since that recommends predicting zero for ever.**\n\n```python\nimport random\nr = random.Random(12); needed = [r.choice((1, 1, 2, 4)) if r.random() < 1 / 6 else 0 for _ in range(3000)]           # weeks\ndef smooth(x, a=.1):\n    s, out = .3, []\n    for v in x: out.append(s); s += a * (v - s)\n    return out\ndef croston(x, a=.1, fix=True):                                            # size and gap separately; only learns when something was needed\n    size, gap, since, out = 2.0, 6.0, 1, []\n    for v in x:\n        out.append(size / gap * (1 - a / 2 if fix else 1))\n        if v: size += a * (v - size); gap += a * (since - gap); since = 0\n        since += 1\n    return out\ntrue = sum(needed) / 3000; print(f\"really needed: {true:.3f} a week\")\nfor name, f in ((\"zero\", [0] * 3000), (\"smoothing\", smooth(needed)), (\"size and gap\", croston(needed, fix=False)), (\"the same, corrected\", croston(needed))):\n    after = [f[i] for i in range(1, 3000) if needed[i - 1]]; print(f\"{name:20s} average error {sum(abs(a - b) for a, b in zip(needed, f)) / 3000:.3f}, forecast on average {sum(f) / 3000:.3f}, in the week after a sale {sum(after) / len(after):.3f}\")\n# really needed: 0.296 a week\n# zero                 average error 0.296, forecast on average 0.000, in the week after a sale 0.000\n# smoothing            average error 0.500, forecast on average 0.295, in the week after a sale 0.443\n# size and gap         average error 0.506, forecast on average 0.308, in the week after a sale 0.307\n# the same, corrected  average error 0.495, forecast on average 0.292, in the week after a sale 0.292\n```\n\n**Going through it**\n- *Zero* wins by the average error. And is useless.\n- *Smoothing* is right on average, but jumps up after every sale. If one always looks after a sale (that is when people order), one buys too much.\n- *Size and gap* (Croston, from 1972) stays calm. But it is a little too high, as 1 divided by an average gap is not the average of 1 divided by the gap. The correction takes this out.\n\n**Where it fails:** if a machine is no longer built, the need dies out. This method only learns when something is sold, so it stays at its last value for ever. Then I use a variant that adjusts the *probability* every week, even with zero.\n\n**What do I really need?** Not \"0.3 a week\", but: *how many do I put on the shelf?* Delivery takes four weeks. So: how probable are 0, 1, 2, ... in four weeks? I add up the number of cases and sizes and get a distribution. If a standstill costs 5,000 euros and storing one costs 20, I keep four, although I \"expect\" about one.\n\n**How do I measure it?** Replay the last three years: with this rule, how often was the part missing, how many were lying around, and what did both cost? That is the only ruler that everybody in the company understands.\n\n**With 40,000 such parts,** one alone has too little history. So I learn together: similar parts, age of the machines, *how many of these machines are still running at all*. The last number is often better than the whole sales history.",
+      "followUps": [
+        "The part is ordered in packs of ten. What changes?",
+        "How do you recognise that it is needed less and less?",
+        "When would you not store it at all?"
+      ],
+      "mistakes": [
+        "Choosing the method with the smallest average error.",
+        "Rounding 0.3 down to 0.",
+        "Not noticing that a machine is dying out."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/what-is-intermittent-sparse-demand-and-how-does-crostons-method-handle-it",
+        "https://arxiv.org/abs/2609.30880",
+        "https://arxiv.org/abs/2609.27867",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/eta-demand-forecasting"
+      ],
+      "reported": []
+    },
+    {
+      "id": "pickup-and-arrival",
+      "tier": "senior",
+      "question": "Design a system that says, at the moment of ordering a taxi, when the car will come and when one will be at the destination. With uncertainty, in 70 countries, 20 milliseconds, and with a plan for how to introduce it.",
+      "tests": "Two targets differ; route engine + residual; pickup depends on unassigned driver; quantiles, crossing, conformal by slice; leakage; cold start; serving; feature store; drift, incremental; eval slices; interference switchback; MVP; consistency between screens.",
+      "answer": "**These are two different forecasts. The arrival at the destination mostly depends on the road. The arrival of the car depends on who comes, and nobody knows that yet at this moment. For both, I let the map calculate, and a common model learns the difference, as a distribution. My first version is small, and I can say for each further part what it would have to prove.**\n\n**The way of a request**\n\n| Step | Time | What if it fails |\n|---|---|---|\n| Map: route and time | 8 ms | Distance × usual speed of this area |\n| Fetch numbers (area, last 30 minutes) | 4 ms | Usual value of this hour, marked as such |\n| Model: 5 quantiles for both | 4 ms | Only the map, plus a table |\n| Rule: what do we show? | 1 ms | Fixed supplement |\n\n**Arrival of the car.** Inputs: free cars within 1, 2 and 5 km, those that will be free soon, how often drivers refuse here, number of others who are looking. *Not* the position of the later driver. That is in the training data and not known at the moment of asking: the most common mistake with this task.\n\n**The model.** Trees at first. If it is worth it, a neural network with vectors for areas and times of day. That brings most where one model learns from 70 countries: a new city begins with what similar ones know.\n\n**Uncertainty.** The quantiles come from the model, and I do not believe them. On the last two weeks, I check: were 80% really within the 80% range? *By group.* If not, I widen it there:\n\n```python\nimport random\nr = random.Random(2); groups = {\"city, daytime\": 1.0, \"airport, night\": 1.7}                                      # how much more it really wobbles than the model believes\ndef fit(errors, share=.8): e = sorted(errors); return e[min(len(e) - 1, int(share * (len(e) + 1)))]\nmodel_half = 1.2816                                                          # half the width of the 80% range that the model states, in its own units\npast = {g: [abs(r.gauss(0, k)) for _ in range(2000 if k == 1 else 150)] for g, k in groups.items()}; new = {g: [abs(r.gauss(0, k)) for _ in range(4000)] for g, k in groups.items()}\none = fit([e for v in past.values() for e in v])\nfor g in groups:\n    inside = lambda w: sum(e <= w for e in new[g]) / 4000; print(f\"{g:15s} model says 80%, in fact {inside(model_half):.0%}. One correction for all: {inside(one):.0%}. One per group: {inside(fit(past[g])):.0%}\")\n# city, daytime   model says 80%, in fact 79%. One correction for all: 81%. One per group: 79%\n# airport, night  model says 80%, in fact 55%. One correction for all: 57%. One per group: 80%\n```\n\nOne correction for all hardly helps the airport, as it is drowned in the mass.\n\n**Keeping it fresh.** Traffic changes within hours. DiDi reported in 2026 that a quick part, which learns during the day, and a slow one, which learns overnight, help together. I would start with weekly training, and the live numbers as *inputs*. This achieves most of it with much less risk.\n\n**One number per person.** On the first screen \"6 minutes\", on the next \"9\"? People feel deceived. So both screens get their number from the same model. DoorDash reduced such contradictions by more than a third by letting one model do both.\n\n**Testing.** *Before:* later weeks, by city, hour, rain, distance. Cancelled trips count as \"at least so long\". *Live:* silently for a week. Then switch whole cities back and forth, as passengers compete for the same drivers. What must not get worse: cancellations, empty kilometres, share of late ones.\n\n**The first version,** in six weeks: map, trees, three quantiles, five cities on two continents. Goal: 10% less error than map plus table, with 80% within the 80% range *in each city*. If the map with a table is almost as good, I say so, and we save ourselves the rest.",
+      "followUps": [
+        "A driver refuses. What do you show to the passenger now?",
+        "In one country, the road map is three years old. What do you do?",
+        "How do you prevent the 90% value from being smaller than the 50% value?"
+      ],
+      "mistakes": [
+        "Using the assigned driver as an input.",
+        "Checking the range only on average.",
+        "Dividing passengers in the test, although they share the drivers."
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=CJTitzj0qBo",
+        "https://arxiv.org/abs/2612.13759",
+        "https://arxiv.org/abs/2608.00402",
+        "https://arxiv.org/abs/2606.00979",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/eta-demand-forecasting"
+      ],
+      "reported": [
+        {
+          "company": "Uber",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-eta-prediction-for-uber-rides"
+        }
+      ]
+    },
+    {
+      "id": "the-plane-is-landing",
+      "tier": "senior",
+      "question": "You assign taxis to people who are landing at an airport. The landing times are uncertain by about 5 minutes and are updated every minute. How do you decide who is sent when, and what do you do in a rush?",
+      "tests": "Objective weights; when to commit; send trigger quantile (newsvendor on time); pooled uncertainty; rolling-horizon assignment; min cost matching; staging lot; code; fairness for drivers; cancellations; fallback FIFO; complexity; baseline.",
+      "answer": "**The central trick: do not fix for each person which car it will be. As long as cars are waiting in the car park, it does not matter who gets which. So I plan how many cars have to be there and when, and assign the individual one only at the last moment. That way, the uncertainty of the single flights partly cancels out.**\n\n**What is to be good?** Waiting passenger: 1 euro a minute. Waiting car: 0.30 a minute. Kilometres without a passenger: 0.50. *I have to agree on these three numbers with the company*, everything else follows from them.\n\n**When do I send a car for one person?** Not for the expected time. The person waits \"more expensively\" than the car. So the car should be there in 1 / (1 + 0.3) = 77% of cases first, that means a bit early:\n\n```python\nimport random\nfrom statistics import NormalDist\nr = random.Random(6); early = NormalDist().inv_cdf(1 / 1.3) * 5; print(f\"alone: be there {early:.1f} minutes before the expected time\")\ndef costs(lead, n=40_000): e = [r.gauss(0, 5) + lead for _ in range(n)]; return sum(.3 * x if x > 0 else -x for x in e) / n          # x > 0: the car waits\nprint(f\"cost per passenger: exactly on time {costs(0):.2f}, early {costs(early):.2f}\")\ndef pooled(people, spare, runs=3000):                                        # everybody comes some time in half an hour; cars arrive evenly, plus some spare ones at the beginning\n    total = 0\n    for _ in range(runs):\n        want = sorted(u * 30 + r.gauss(0, 5) for u in (r.random() for _ in range(people))); cars = sorted([0] * spare + [30 * (i + .5) / people for i in range(people)])\n        total += sum(.3 * (w - c) if w > c else c - w for w, c in zip(want, cars)) / people\n    return total / runs\nprint(\"shared, 40 people:\", *(f\"{s} spare {pooled(40, s):.2f} \" for s in (0, 2, 4, 8)))\n# alone: be there 3.7 minutes before the expected time\n# cost per passenger: exactly on time 2.60, early 1.98\n# shared, 40 people: 0 spare 1.34  2 spare 1.07  4 spare 1.21  8 spare 1.90 \n```\n\nWith a shared car park and two spare cars, a passenger costs only about half as much. *And two are enough: with eight, more cars are waiting than people.* That is why airports have a car park with a queue.\n\n**The procedure, every minute**\n1. For the next 40 minutes, estimate how many people will be standing at the exit: sum of the flights, each one with its uncertainty, plus passport and suitcase (this often wobbles more than the landing!).\n2. How many cars are there, how many are on the way?\n3. If too few are expected: send more, the nearest ones first, but at most as many as there are places.\n4. *Only when somebody is standing at the exit:* assign a car. With several at the same time, the cheapest combination. With 100 × 100, this takes milliseconds.\n\nI do not decide earlier what can still be decided later. Each minute makes the forecast better.\n\n**Changes.** Flight later: nothing happens, the car goes to somebody else. *This is the advantage of not promising anything firmly.* Somebody cancels: the same. Only special requests (child seat, large car) are assigned firmly, with more lead time.\n\n**Fairness for drivers.** Within the car park, whoever has been waiting longest is next. Exception: whoever had a very short trip may go to the front. Otherwise, nobody wants the short trips.\n\n**Rush.** Three planes at once, 200 people, 60 cars. Then calculating nicely does not help. A simple rule that always works: first come, first served, honest waiting time on the display, offer shared rides, call drivers from the city with a supplement. *If the calculation takes longer than a second or data are missing, the same rule applies.*\n\n**How good is it?** I compare with somebody who knows all landing times in advance. The simulation with last year's flights shows how far away we are. If it is 10%, I stop tuning. A guarantee for the worst case (every rule can be tricked by a malicious sequence) I would mention, but not optimise for.",
+      "followUps": [
+        "Passport control has only one counter open today. How does the system notice?",
+        "Would you tell passengers their number plate already in the plane?",
+        "How do you weigh passengers who booked in advance?"
+      ],
+      "mistakes": [
+        "Assigning each passenger a car half an hour ahead.",
+        "Planning for the expected time.",
+        "Forgetting suitcase and passport."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2612.05624",
+        "https://arxiv.org/abs/2612.15284",
+        "https://arxiv.org/abs/2510.16663",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/eta-demand-forecasting"
+      ],
+      "reported": [
+        {
+          "company": "Uber",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-airport-dispatch-with-eta-uncertainty"
+        }
+      ]
+    },
+    {
+      "id": "eighteen-crooked-months",
+      "tier": "senior",
+      "question": "The support team needs a forecast of the enquiries for the next four weeks. For 18 months, a bug has swallowed part of them, a changing and unknown part. Only for three weeks has the count been right. What do you recommend, and how certain are you?",
+      "tests": "Level only from 3 clean weeks; shape (weekday) from old if missing share changed slowly; anchor via external proxies; don't fit trend; scenario; wide interval; staffing asymmetry; update daily; explain; check bug by independent signals; honest confidence.",
+      "answer": "**I trust the three good weeks for the height, and the 18 bad months at most for the pattern, for example that Monday is the heaviest day. I do not believe any trend from the old data: it may be the bug. And I do not hand over one number, but a plan that begins cautiously and is corrected every week.**\n\n**What can one still learn from the crooked data?** If the bug swallowed 30% on some days and 60% on others, then height and trend are worthless. But the *ratio between weekdays* survives if the lost share changed slowly, over weeks. I can check this: does the weekday pattern of the old data agree with that of the three good weeks?\n\n```python\nimport random\nr = random.Random(3); week = [1.35, 1.15, 1.0, .98, .95, .62, .55]; real = [1000 * (1 + .0006 * d) * week[d % 7] * r.gauss(1, .05) for d in range(546 + 28)]\nkept = [.9 - .5 * (d / 525) for d in range(525)]                                # the bug: at first 10% are missing, at the end 60%\nseen = [real[d] * (kept[d] if d < 525 else 1) for d in range(546)]; good, truth = seen[525:], real[546:]\nshape = lambda x: [sum(x[i::7]) / len(x[i::7]) / (sum(x) / len(x)) for i in range(7)]\nprint(\"Monday to Sunday, old: \", *(f\"{v:.2f}\" for v in shape(seen[:525]))); print(\"Monday to Sunday, new: \", *(f\"{v:.2f}\" for v in shape(good)))\nlevel = sum(good) / 21; mine = [level * shape(seen[:525])[d % 7] for d in range(28)]\nb = (sum(seen[455:525]) / 70 - sum(seen[:70]) / 70) / 455; naive = [sum(seen[455:525]) / 70 + b * (d + 56) for d in range(28)]\noff = lambda f: sum(f) / sum(truth) - 1; print(f\"trend from the old data:            {off(naive):+.0%}\"); print(f\"height from 3 weeks, old pattern:   {off(mine):+.0%}\")\n# Monday to Sunday, old:  1.44 1.22 1.06 1.04 1.00 0.66 0.58\n# Monday to Sunday, new:  1.43 1.23 1.03 0.99 1.00 0.71 0.60\n# trend from the old data:            -62%\n# height from 3 weeks, old pattern:   -3%\n```\n\n*In truth, the enquiries are rising. The old data show a fall,* because the bug was getting worse and worse. Whoever extrapolates it plans with not even half of the people.\n\n**Is there another witness?** I would look for a day: something that counts the same thing in another way and was not affected. Number of e-mails sent, telephone bill, visits to the help page, working hours of the team, number of customers. If the help page was visited by 20% more people in a year, this is a better hint for the trend than all 18 months together. With it, one can even estimate how much was missing each month.\n\n**The recommendation to the team leader,** as I would write it:\n\n\"Plan about 1,250 a day in the first week, more on Mondays, about half at weekends. That is what the last three weeks say. For weeks 3 and 4, my uncertainty is large: between 1,050 and 1,550. We do not know whether it is rising or whether there is something seasonal, as we have never seen a December properly counted.\n\nPlease staff the first two weeks firmly for 1,350, and keep two people for weeks 3 and 4 whom you can call in at short notice. I'll send you a new number every Monday.\"\n\n**Why rather too many?** Too few people means queues that keep growing for weeks. Too many means a few quiet hours. So not the middle, but a bit above it.\n\n**How certain am I?** For the next week, quite certain (three weeks agree well with each other). For week 4, little. *I say this in exactly these words.* A narrow range that comes out of a program would be invented here, because the program does not know that the old data are crooked.\n\n**What I do in parallel:** make sure that this does not happen again. A second count at another point, and an alarm if the two drift apart. The bug was not discovered for 18 months. That is the real problem.",
+      "followUps": [
+        "The boss wants one single number. What do you say?",
+        "After a week, 20% more come than expected. How do you react?",
+        "Would you use a large ready-made forecasting model here?"
+      ],
+      "mistakes": [
+        "Training with all 18 months.",
+        "Assuming that the share lost was always the same.",
+        "Stating a narrow range because the program prints it."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/forecast-support-volume-after-a-changing-undercount",
+        "https://arxiv.org/abs/2505.16319",
+        "https://arxiv.org/abs/2609.27867",
+        "https://arxiv.org/abs/2612.08361",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/eta-demand-forecasting"
+      ],
+      "reported": []
+    }
+  ]
+}

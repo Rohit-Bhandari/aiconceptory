@@ -161,6 +161,8 @@ import { PartsDesk } from '@/components/lesson/PartsDesk';
 import { AdHouse } from '@/components/lesson/AdHouse';
 import { SmokeAlarm } from '@/components/lesson/SmokeAlarm';
 import { HouseRules } from '@/components/lesson/HouseRules';
+import { NightShift } from '@/components/lesson/NightShift';
+import { SamePerson } from '@/components/lesson/SamePerson';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -355,6 +357,8 @@ export function getMDXComponents(components?: MDXComponents) {
     AdHouse,
     SmokeAlarm,
     HouseRules,
+    NightShift,
+    SamePerson,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,

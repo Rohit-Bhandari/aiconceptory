@@ -3,10 +3,272 @@ title: "People search and entity resolution"
 description: "Design people and company search with entity resolution."
 id: "23-people-search-entity-resolution"
 number: "23.18"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 20
+minutes: 30
 difficulty: advanced
 topics: ["Entity resolution","Retrieval and ranking","Personalisation","Quality metrics"]
 ---
+
+"Do you stay in your seat when the film is over?" asks the interviewer. "While the names are running? We do. Our company is called Abspann. Closing credits. We have typed out the credits of 60,000 films from 40 countries. Who did the sound, who sewed the costumes, which company rented out the lamps." She turns her laptop round. An empty search box. "Somebody shooting a film types in here: *sound, has recorded under water, near Lisbon.* **Please design the people search.**"
+
+Kofi looks at the box, and asks for something else. "May I see the credits for 'Ana Silva'?"
+
+There are 212 lines. "And how many people are that?" She shrugs. "That's why we're looking for you."
+
+This is the sixth case study. In the search in [23.13](/learn/production/ml-genai-system-design/search-ranking), the things to be found lay ready: a dishwasher filter is a dishwasher filter. **Here, we first have to put together what we want to find.** And if we get it wrong, it is not a bad search result. It is a person who has somebody else's life on their page.
+
+By the end of this lesson you will be able to:
+
+- decide from many small clues whether two entries mean the same person,
+- say which of the two mistakes is worse, and for whom,
+- separate two searches that share one box: for a name, and for a skill,
+- decide when the search may take into account who is asking, and when it had better not.
+
+*The building blocks have their own lessons: search with words and meaning in [13.1](/learn/rag/advanced-retrieval/hybrid-search-rrf), rerankers in [13.2](/learn/rag/advanced-retrieval/rerankers), stages in [23.6](/learn/production/ml-genai-system-design/multi-stage-funnels). Abspann and its people are invented, the studies are as of December 2026.*
+
+## Entity resolution
+
+### Minute 0 to 11
+
+> **Kofi:** "There are two ways to get this wrong. We make one person out of two, or two out of one. *Which is worse for you?*"
+>
+> **Interviewer:** "What do you think?"
+>
+> **Kofi:** "If one person is in two pieces, she looks like a beginner twice. That costs her jobs, but she can complain: 'This is me, too.' If two people have become one, then somebody has a film on their page that they are ashamed of. Or their prize is on somebody else's. *And nobody notices, because the page looks good.*"
+
+So he agrees with her on a rule: **in case of doubt, separate. And ask.** He writes "ask whom?" on the board and underlines it.
+
+### Too many pairs
+
+Three million lines. Comparing each one with each other one?
+
+```python
+lines = 3_000_000; print(f"{lines * (lines - 1) / 2:.1e} pairs. At a million a second, {lines ** 2 / 2 / 1e6 / 86400:.0f} days")
+blocks = {"same surname": [40_000, 9_000] + [30] * 98_000, "surname + first letter + job": [900] * 40 + [4] * 740_000}      # sizes of the groups
+for name, sizes in blocks.items(): print(f"{name:29s} {sum(n * (n - 1) / 2 for n in sizes):13,.0f} pairs")
+# 4.5e+12 pairs. At a million a second, 52 days
+# same surname                    883,105,500 pairs
+# surname + first letter + job     20,622,000 pairs
+```
+
+So he only compares what has *something* in common. The first try, "same surname", is still expensive, and the reason is a single name: 40,000 Silvas make up most of it. The second one is 40 times cheaper.
+
+But something gets lost here, for good. **Whoever is not compared is never found.** Ana Silva has married and is now called Berg? She is in another group, and no model, however good, will ever see her two lines next to each other. So he takes *several* ways of grouping and puts the results together: the surname as it sounds, the same e-mail, *the same colleagues*. Whoever has made four films with the same camera person hardly ever does so by chance.
+
+How much is at stake here was measured in 2026 with companies. Researchers looked for subsidiaries of the same group. If the names were identical, the best method found all of them. If the names had nothing in common: 4%. *And 93% of these pairs had never been compared.* There, no better model helps. Only another way of looking.
+
+### What is a clue worth?
+
+> **Interviewer:** "Two lines, 'Ana Silva, sound'. The same person?"
+>
+> **Kofi:** "I can't say. Two lines 'Yusra Qandil, sound': nearly certainly."
+
+**A match is worth as much as it is rare.** The same surname says little if every ninetieth person here is called that. For each clue, one asks two things: how often does it match if it is the same person? And how often by pure chance?
+
+```python
+from math import log2
+def points(if_same, by_chance): return log2(if_same / by_chance)
+for clue, a, b in (("surname Silva", .9, .011), ("surname Qandil", .9, .000004), ("both do sound", .85, .08), ("same city", .5, .03), ("different city", .5, .97), ("different birthday", .03, .997)):
+    print(f"{clue:19s} {points(a, b):+5.1f}")
+# surname Silva        +6.4
+# surname Qandil      +17.8
+# both do sound        +3.4
+# same city            +4.1
+# different city       -1.0
+# different birthday   -5.1
+```
+
+The points are simply added up. One more point means: twice as probable. Look at the last two lines, too. Another city hardly speaks against it, people move. Another birthday speaks strongly against it. *But only if birthdays are typed in carefully.* In handwritten lists, a 1 quickly becomes a 7. This idea is from the sixties, and it is still the first thing to try. Here, one of the people behind a widely used free tool explains it:
+
+<VideoEmbed id="eQtFkI8f02U" title="A Smith is worth less than a Linacre" credit="PyData" start={421} end={485} />
+
+### Play with it
+
+Ten lines from closing credits. From how many points on is it the same person? And which clues do you allow?
+
+<SamePerson />
+
+What did you find?
+
+- **Without rare names, no position of the slider is any good.** Either the two Ana Silvas are thrown together, or Yusra Qandil is cut in two. With them, it suddenly works.
+- **Two people named Jan Berg have a perfect match:** same name, same city, same job, *same e-mail*. They are father and son. No clue about similarity helps. Only the years do.
+- **And the years cost us Yusra Qandil.** She did not work for nine years, and then came back. For the computer, this looks exactly like father and son.
+- **You cannot get everything right.** Not because the slider is bad. *The lines do not contain it.* That is the moment to ask a person, instead of moving the slider.
+
+### One link too many
+
+From pairs, groups are made. If 1 belongs to 2 and 2 to 3, then 1 belongs to 3. This is where the worst accidents happen: *one* wrong link joins two large groups, and suddenly somebody has 400 films. So Kofi has a group checked whenever two large ones are about to be joined, or when it hangs on a single thread.
+
+"Can't a language model decide?" asks the interviewer. It can, and often well. But not as one would think. In a study from November 2026, models were asked whether a new entry belongs to a group. If *one* entry of the group was shown to them, they wrongly said yes in 5% of cases (in one of the models). With *sixteen*, it was 37%. **The larger the group, the lower the bar.** So large pages attract strangers. He would only ask it about unclear pairs, one by one, and never let it decide on its own.
+
+### Being able to take it back
+
+> **Kofi:** "I never delete a line, and I never merge lines. I only store: *line 17 belongs to page 4, for these reasons, since Tuesday.* Then everything can be undone."
+
+This sounds like tidiness. It is more. New lines can make old decisions wrong. In this example, line nine arrives, and it becomes clear that line three has been with the wrong person all along:
+
+<VideoEmbed id="VFE3kGdoXzA" title="Nine pulls three out" credit="Senzing" start={357} end={405} />
+
+## Retrieval and ranking
+
+### Minute 11 to 21
+
+> **Interviewer:** "Now we have pages. Somebody types something in."
+>
+> **Kofi:** "Then I first want to know *what*. There are two completely different searches in this one box."
+
+| | Name: "ana silwa" | Skill: "sound, under water, near Lisbon" |
+|---|---|---|
+| What is right? | **One** person | Many |
+| Good is | In first place after four letters | Ten people whom one can call |
+| Method | Letters, sound, beginnings of words | Conditions and meaning |
+| Mistake | Not found: "she isn't in there" | One without the skill |
+
+A small model decides within milliseconds which one it is. If it is not certain: both, one above the other.
+
+**The name.** People misspell, and names have many spellings. But how similar are two names?
+
+```python
+def edits(a, b):                                                          # how many letters does one have to change?
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        new = [i]
+        for j, y in enumerate(b, 1): new.append(min(row[j] + 1, new[-1] + 1, row[j - 1] + (x != y)))
+        row = new
+    return row[-1]
+for a, b in (("Meyer", "Mayer"), ("Li", "Lu"), ("Bob", "Robert"), ("Ana Silva", "Silva, Ana"), ("Muhammad", "Mohamed")): print(f"{a:10s} {b:11s} {edits(a, b)}")
+# Meyer      Mayer       1
+# Li         Lu          1
+# Bob        Robert      4
+# Ana Silva  Silva, Ana  9
+# Muhammad   Mohamed     3
+```
+
+*Li* and *Lu* differ by one letter, and are two families. *Bob* and *Robert* differ by four, and are one person. So counting letters is only the beginning. In addition, he needs: words in any order, a list of short forms, one common alphabet for all scripts. *And above all, no European rule for the whole world.* In some countries, the family name comes first, in some there is none.
+
+**The skill.** Here, there are two kinds of wishes in one sentence. "Near Lisbon" is a **condition**: whoever lives in Oslo is out, however good they are. "Has recorded under water" is a **meaning**. In the credits, it says "hydrophone", or the film is called "The Whales". So: a small language model divides the sentence, the conditions filter, and the rest is searched by words and by meaning.
+
+LinkedIn described in 2026 how this looks with 1.3 billion profiles. Meaning finds a thousand candidates, then a small language model puts them in order. It has learned from a larger one that gives marks from 0 to 4, *according to a written rule of what "fits" means*. With Abspann's 300,000 people, everything is much smaller. The order of the steps is the same.
+
+And one more thing on each result: **the reason**. "Sound on 'The Whales' (2021), hydrophone. Lives in Setúbal." *Taken from a line, not made up.* Whoever sees the reason notices at once if it is the wrong Ana Silva.
+
+> **Interviewer:** "And companies?"
+>
+> **Kofi:** "The same, only nastier. 'Nordlicht Film' and 'Nordlicht Filmproduktion GmbH' are one company. 'Nordlicht Verleih' is its daughter, *that's not a mistake, but a relationship*. I keep both: is the same, and belongs to."
+
+## Personalisation
+
+### Minute 21 to 29
+
+> **Interviewer:** "Two people type 'Ana Silva'. Do they see the same thing?"
+>
+> **Kofi:** "No. Whoever types a name usually means somebody they know. Or whom somebody they know knows."
+
+```python
+near = {"worked together": .55, "a colleague worked with them": .25, "stranger": .08}
+def who(people): s = {name: known * near[tie] for name, known, tie in people}; t = sum(s.values()); return {n: f"{v / t:.0%}" for n, v in s.items()}
+print("for somebody unknown:  ", who([("sound, Lisbon", 20, "stranger"), ("sound, Porto", 4, "stranger"), ("costumes, Rio", 8, "stranger")]))
+print("for the camera person: ", who([("sound, Lisbon", 20, "stranger"), ("sound, Porto", 4, "worked together"), ("costumes, Rio", 8, "stranger")]))
+# for somebody unknown:   {'sound, Lisbon': '62%', 'sound, Porto': '12%', 'costumes, Rio': '25%'}
+# for the camera person:  {'sound, Lisbon': '36%', 'sound, Porto': '50%', 'costumes, Rio': '14%'}
+```
+
+For a stranger, the best-known one is the best guess. For somebody who has worked with the Ana Silva from Porto, she moves from last to first place. *The same search, the same three women.*
+
+> **Interviewer:** "Then you do the same with the skill."
+
+This is a trap, and he has seen it.
+
+> **Kofi:** "As little as possible. Whoever is looking for sound people and always sees friends of friends hires friends of friends. *The search then decides who gets work.* Newcomers never appear, since nobody knows them yet, and so nobody ever will."
+
+With a name, "who is asking" helps to understand the question. With a skill, it would change the answer. So there: place, language, budget, yes. Whom one knows: as a note next to the result ("has worked with Mina"), *not as a reason for the order*. Two of the ten places he keeps for people with fewer than three films who meet the conditions. And he regularly checks who appears at the top: women, older people, people with foreign names, compared with their share *among those who are suitable*.
+
+Then he says something that hardly any candidate thinks of:
+
+> **Kofi:** "These are people. *They* have to have a say. Does this belong to me? I don't want this line to be shown. My name has changed, please don't show the old one. And nobody should be able to find out where somebody lives."
+
+For the name that somebody no longer uses, there is a setting: findable for those who type it in, or not at all. *This decision is hers, and not that of the search.*
+
+## Quality metrics
+
+### Minute 29 to 38
+
+> **Interviewer:** "How do you know that it's any good?"
+
+"Two things, measured separately," says Kofi. "Are the pages right? And does one find what one is looking for?"
+
+**The pages.** Many people count pairs: of all the pairs that belong together, how many have we found? It sounds sensible. But watch this:
+
+```python
+from itertools import combinations
+def pairs(pages): return {p for g in pages for p in combinations(sorted(g), 2)}
+truth = [set(range(100))] + [{i, i + 1} for i in range(100, 200, 2)]          # one star with 100 lines, 50 people with 2 lines each
+found = [set(range(100))] + [{i} for i in range(100, 200)]                    # the star is right, everybody else has been cut in two
+t, f = pairs(truth), pairs(found); print(f"of all pairs, found: {len(t & f) / len(t):.0%}. Of all people, right: {sum(g in found for g in truth) / len(truth):.0%}")
+# of all pairs, found: 99%. Of all people, right: 2%
+```
+
+*99% and 2%, for the same result.* A person with 100 lines makes 4,950 pairs, somebody with two lines makes one. Whoever counts pairs measures how well we treat the stars. So he counts **people**: draw 300 at random, look by hand whether the page is complete and clean.
+
+And he measures *at the end*. A study with company names from October 2026 improved one step in the middle: suddenly, 77% of the right pairs were found instead of 54%. In the finished groups, almost nothing arrived: 33% instead of 32.5%. The next step had thrown them away again.
+
+**For whom is it wrong?** This question belongs here, too. In a test with 850,000 voters in the USA, a common method with rare names was very careful, almost without wrong links. But it missed matches of Hispanic people *a good third more often* than those of white people. Two surnames, other spellings, more typing errors by strangers. Another method narrowed the gap to a tenth, *but made almost eight times as many wrong links*. There is no free lunch here. One has to look at it, and decide.
+
+**The search.** Here, too, separately:
+
+| | Name | Skill |
+|---|---|---|
+| By hand | 500 names: is the right one in the first three? | For each condition: fulfilled, yes or no? *With evidence* |
+| In operation | Letters typed until the click. Typed again? | Messages sent, **and answered** |
+| Alarm | "Nothing found", by script and country | Nobody new in the top ten |
+
+For skills, one should not ask "is this a good result?", but split the sentence into its conditions, and check each one. In a comparison of search services for people, machines and humans then agreed on 84% *beyond chance*. "Sound: yes. Under water: yes, 2021. Near Lisbon: no, moved in 2023."
+
+And clicks alone are worth little. One clicks on a famous name out of curiosity. Somebody who *answers* was the right one.
+
+### Minute 38 to 45: the four follow-up questions
+
+Cover up the right-hand column first:
+
+| Question | Kofi's answer in brief |
+|---|---|
+| "New credits every day?" | "Compare each new line with the pages, not with all the lines. And once a week, calculate everything anew and look at the difference." |
+| "Somebody writes: 'That's not me.'" | "Take the line out at once. Find out why it was in there. And this pair is never joined again, whatever the points say." |
+| "Can't people just maintain their own pages?" | "Gladly, that's the best source. But most of them never will. And somebody will claim to be someone else." |
+| "What would you do first?" | "300 names by hand. If two of us don't agree on 'the same person?', the computer can't know it either." |
+
+The whole board at the end:
+
+> **First** which mistake is worse? In case of doubt separate, and ask · **Find pairs** several ways of grouping, colleagues too · **Points** rare is worth more; two lines, unclear in between · **Groups** beware of the one link too many · **Never merge,** only assign, with a reason, can be undone · **Search** name or skill? · **Name** letters, sound, short forms, scripts; who is asking counts · **Skill** conditions filter, meaning sorts, reason shown; who is asking hardly counts · **People** have a say · **Measure** people, not pairs; at the end; by group
+
+**And at Abspann?** Kofi got the job. On the second day, he sits down with a colleague and a pot of coffee in front of the 212 lines with "Ana Silva". By the evening, there are 19 people. Three lines are left over. They write to all three productions. One answers: "That was our Ana from the bakery across the road. She once held the microphone for us." So there are 20. She gets a page as well, with one line on it. In the spring, somebody types in "sound, near Lisbon, for one day, no experience necessary", and calls her.
+
+## Notebook
+
+In the notebook, you sort the credits of a small film archive. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- see how many true pairs are lost before anything is compared,
+- let the computer learn by itself what a clue is worth, without a single label,
+- watch how one wrong link swallows two people, and prevent it,
+- measure the same result by pairs and by people.
+
+<OpenInColab notebook="notebooks/system-design/people-search-entity-resolution.ipynb" />
+
+### Common mistakes
+
+- **Building the search first,** on pages that are wrong.
+- **Treating all names alike.** Silva and Qandil are not the same kind of clue.
+- **Improving the model** when the pairs were never compared.
+- **Really merging.** Then nobody can take it apart again.
+- **One line instead of two.** In between, somebody has to be asked.
+- **Similar means the same.** Father and son, Li and Lu.
+- **Conditions as a matter of taste.** Oslo is not "a bit near Lisbon".
+- **Friends of friends at the top** when somebody is looking for a skill.
+- **Counting pairs,** and thereby only the stars.
+- **Not asking the people** whose pages they are.
+
+## Interview questions
+
+<InterviewQA lesson="23-people-search-entity-resolution" />
