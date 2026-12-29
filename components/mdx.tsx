@@ -178,6 +178,7 @@ import { KillerTest } from '@/components/lesson/KillerTest';
 import { TenMinutePaper } from '@/components/lesson/TenMinutePaper';
 import { HonestResult } from '@/components/lesson/HonestResult';
 import { StoryCutter } from '@/components/lesson/StoryCutter';
+import { MockRoom } from '@/components/lesson/MockRoom';
 import { BeltCup } from '@/components/lesson/BeltCup';
 import { DriftOff } from '@/components/lesson/DriftOff';
 import { TurnTimer } from '@/components/lesson/TurnTimer';
@@ -396,6 +397,7 @@ export function getMDXComponents(components?: MDXComponents) {
     TenMinutePaper,
     HonestResult,
     StoryCutter,
+    MockRoom,
     BeltCup,
     DriftOff,
     TurnTimer,
