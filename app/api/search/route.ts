@@ -1,6 +1,5 @@
-import { source } from '@/lib/source';
-import { createFromSource } from 'fumadocs-core/search/server';
+import { searchData } from '@/lib/qa-data';
 
-// Prebuilt at build time so search needs no server at runtime.
-export const revalidate = false;
-export const { staticGET: GET } = createFromSource(source);
+// Built once: titles, headings and interview questions. The lesson text follows in ./text.
+export const dynamic = 'force-static';
+export const GET = async () => Response.json((await searchData()).index);

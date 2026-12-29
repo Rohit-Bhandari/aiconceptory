@@ -79,8 +79,11 @@ export default function HomePage() {
             and draws on all of them.
           </p>
           <p className="m-0 mt-4 max-w-[42ch] text-sm leading-relaxed text-fd-muted-foreground">
-            {moduleCount} modules and {allLessonIds.length} lessons in all. Lessons still being written are greyed
-            out, and you can open them to see what they will cover.
+            {moduleCount} modules and {allLessonIds.length} lessons in all. Preparing for an interview? All the questions are on{' '}
+            <Link href="/practice" className="underline underline-offset-4">
+              one page
+            </Link>
+            .
           </p>
         </div>
         <CourseRoute />

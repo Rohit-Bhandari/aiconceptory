@@ -12,6 +12,7 @@ export function baseOptions(): BaseLayoutProps {
     links: [
       { text: 'Learn', url: START_HERE_URL },
       { text: 'Course map', url: '/map' },
+      { text: 'Practice', url: '/practice' },
       { text: 'About', url: '/about' },
     ],
   };

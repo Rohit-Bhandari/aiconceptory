@@ -1,3 +1,4 @@
+import { issueUrl } from '@/components/lesson/ReportMistake';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { curriculum } from '@/scripts/curriculum';
@@ -6,6 +7,7 @@ import { gitConfig } from '@/lib/shared';
 import { SiteFooter } from '@/components/home/SiteFooter';
 
 export const metadata: Metadata = {
+  alternates: { canonical: '/about' },
   title: 'About',
   description: 'What AIConceptory is, who it is for, how its interview questions are researched, and who made it.',
 };
@@ -45,12 +47,16 @@ export default function AboutPage() {
         <h2 className={h2}>How the course is built</h2>
         <p className={p}>
           The course has {moduleCount} modules and {allLessonIds.length} lessons, in eight parts plus an interview
-          prep section that sits alongside them. Lessons are written module by module, not all at once. A lesson shown
-          in grey is not written yet; you can open it to see the topics it will cover. See the{' '}
+          prep section that sits alongside them. Each lesson has the same parts: the explanation, short videos, something to
+          try out, a notebook and interview questions. See the{' '}
           <Link href="/map" className={linkClass}>
             course map
           </Link>{' '}
-          for what is written today.
+          for all of them, or practise the questions of the whole course on the{' '}
+          <Link href="/practice" className={linkClass}>
+            practice page
+          </Link>
+          .
         </p>
 
         <h2 className={h2}>How interview questions are researched</h2>
@@ -85,7 +91,11 @@ export default function AboutPage() {
           <a href={repo} className={linkClass} rel="noopener noreferrer">
             source code
           </a>{' '}
-          is public, and corrections are welcome.
+          is public. Found a mistake?{' '}
+          <a href={issueUrl('Mistake: ')} className={linkClass} rel="noopener noreferrer">
+            Report it on GitHub
+          </a>
+          , or use the link at the end of a lesson.
         </p>
 
         <h2 className={h2}>Licences</h2>

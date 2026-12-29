@@ -32,7 +32,7 @@ function isRecord(v: unknown): v is ProgressRecord {
   );
 }
 
-function parse(raw: string | null): Record<string, ProgressRecord> {
+export function parseProgress(raw: string | null): Record<string, ProgressRecord> {
   if (!raw) return EMPTY;
   let data: unknown;
   try {
@@ -74,7 +74,7 @@ function getSnapshot(): Record<string, ProgressRecord> {
   }
   if (raw !== cachedRaw) {
     cachedRaw = raw;
-    cachedValue = parse(raw);
+    cachedValue = parseProgress(raw);
   }
   return cachedValue;
 }
@@ -97,7 +97,7 @@ function subscribe(cb: () => void): () => void {
   };
 }
 
-function write(next: Record<string, ProgressRecord>) {
+export function writeProgress(next: Record<string, ProgressRecord>) {
   const ls = storage();
   if (!ls) return;
   try {
@@ -114,7 +114,7 @@ export function readProgress(): Record<string, ProgressRecord> {
 
 export function markDone(id: string): void {
   if (!storage()) return;
-  write({
+  writeProgress({
     ...readProgress(),
     [id]: { lesson_id: id, status: 'done', completed_at: new Date().toISOString(), quiz_score: null },
   });
@@ -123,7 +123,7 @@ export function markDone(id: string): void {
 export function markNotDone(id: string): void {
   if (!storage()) return;
   const rest = Object.fromEntries(Object.entries(readProgress()).filter(([key]) => key !== id));
-  write(rest);
+  writeProgress(rest);
 }
 
 export function isDone(id: string): boolean {

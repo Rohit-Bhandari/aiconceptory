@@ -26,14 +26,10 @@ export const metadata: Metadata = {
   description,
   openGraph: {
     type: 'website',
-    siteName: appName,
-    title: `${appName}: ${tagline}`,
-    description,
+    siteName: appName, // title and text come from the page itself
   },
   twitter: {
-    card: 'summary_large_image',
-    title: `${appName}: ${tagline}`,
-    description,
+    card: 'summary_large_image', // title and text come from the page itself
   },
 };
 

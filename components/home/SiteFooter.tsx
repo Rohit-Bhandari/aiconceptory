@@ -23,6 +23,11 @@ export function SiteFooter() {
             </a>
           </li>
           <li>
+            <Link href="/practice" className={linkClass}>
+              Interview practice
+            </Link>
+          </li>
+          <li>
             <Link href="/about" className={linkClass}>
               About
             </Link>

@@ -1,9 +1,9 @@
 'use client';
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { QAData, QAQuestion } from '@/lib/qa-schema';
 
-const TIER_LABEL: Record<QAQuestion['tier'], string> = {
+export const TIER_LABEL: Record<QAQuestion['tier'], string> = {
   must: 'Must know',
   often: 'Often asked',
   senior: 'Senior level',
@@ -176,11 +176,79 @@ function host(url: string): string {
 const linkClass =
   'underline underline-offset-2 hover:text-fd-foreground focus-visible:outline-2 focus-visible:outline-fd-ring';
 
+/** What stands behind a question: the answer, follow-ups, mistakes, reports and sources. */
+export function QADetails({ q }: { q: QAQuestion }) {
+  return (
+    <>
+    <p className="text-fd-muted-foreground">Tests: {q.tests}</p>
+    <AnswerBody text={q.answer} />
+    {q.followUps.length > 0 ? (
+      <div>
+        <p className="font-medium">Follow-up questions</p>
+        <ul className="list-disc pl-5">
+          {q.followUps.map((f) => (
+            <li key={f}><Inline text={f} /></li>
+          ))}
+        </ul>
+      </div>
+    ) : null}
+    {q.mistakes.length > 0 ? (
+      <div>
+        <p className="font-medium">Common mistakes</p>
+        <ul className="list-disc pl-5">
+          {q.mistakes.map((m) => (
+            <li key={m}><Inline text={m} /></li>
+          ))}
+        </ul>
+      </div>
+    ) : null}
+    {q.reported.length > 0 ? (
+      <p>
+        <span className="font-medium">Reported at: </span>
+        {q.reported.map((r, i) => (
+          <span key={`${r.company}-${r.year}`}>
+            {i > 0 ? ', ' : ''}
+            <a href={r.source} target="_blank" rel="noopener noreferrer" className={linkClass}>
+              {r.company} {r.year}
+            </a>
+          </span>
+        ))}
+      </p>
+    ) : null}
+    {q.sources.length > 0 ? (
+      <p className="text-fd-muted-foreground">
+        <span className="font-medium">Sources: </span>
+        {q.sources.map((s, i) => (
+          <span key={s}>
+            {i > 0 ? ', ' : ''}
+            <a href={s} target="_blank" rel="noopener noreferrer" className={linkClass}>
+              {host(s)}
+            </a>
+          </span>
+        ))}
+      </p>
+    ) : null}
+    </>
+  );
+}
+
 function Item({ q }: { q: QAQuestion }) {
   const [open, setOpen] = useState(false);
+  const item = useRef<HTMLLIElement>(null);
   const panelId = `qa-${q.id}`;
+  // Search results link to #q-<id>: open that question.
+  useEffect(() => {
+    const look = () => {
+      if (decodeURIComponent(window.location.hash) !== `#q-${q.id}`) return;
+      setOpen(true);
+      item.current?.scrollIntoView({ block: 'start' });
+    };
+    look();
+    window.addEventListener('hashchange', look);
+    return () => window.removeEventListener('hashchange', look);
+  }, [q.id]);
   return (
-    <li className="rounded-lg border border-fd-border bg-fd-card">
+    <li ref={item} id={`q-${q.id}`} className="scroll-mt-28 rounded-lg border border-fd-border bg-fd-card">
       <h3 className="m-0 text-base font-medium">
         <button
           type="button"
@@ -204,56 +272,7 @@ function Item({ q }: { q: QAQuestion }) {
       </h3>
       <div id={panelId} hidden={!open} className="space-y-3 border-t border-fd-border px-4 py-3 text-sm">
         {open ? (
-          <>
-          <p className="text-fd-muted-foreground">Tests: {q.tests}</p>
-          <AnswerBody text={q.answer} />
-          {q.followUps.length > 0 ? (
-            <div>
-              <p className="font-medium">Follow-up questions</p>
-              <ul className="list-disc pl-5">
-                {q.followUps.map((f) => (
-                  <li key={f}><Inline text={f} /></li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          {q.mistakes.length > 0 ? (
-            <div>
-              <p className="font-medium">Common mistakes</p>
-              <ul className="list-disc pl-5">
-                {q.mistakes.map((m) => (
-                  <li key={m}><Inline text={m} /></li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-          {q.reported.length > 0 ? (
-            <p>
-              <span className="font-medium">Reported at: </span>
-              {q.reported.map((r, i) => (
-                <span key={`${r.company}-${r.year}`}>
-                  {i > 0 ? ', ' : ''}
-                  <a href={r.source} target="_blank" rel="noopener noreferrer" className={linkClass}>
-                    {r.company} {r.year}
-                  </a>
-                </span>
-              ))}
-            </p>
-          ) : null}
-          {q.sources.length > 0 ? (
-            <p className="text-fd-muted-foreground">
-              <span className="font-medium">Sources: </span>
-              {q.sources.map((s, i) => (
-                <span key={s}>
-                  {i > 0 ? ', ' : ''}
-                  <a href={s} target="_blank" rel="noopener noreferrer" className={linkClass}>
-                    {host(s)}
-                  </a>
-                </span>
-              ))}
-            </p>
-          ) : null}
-          </>
+          <QADetails q={q} />
         ) : null}
       </div>
     </li>

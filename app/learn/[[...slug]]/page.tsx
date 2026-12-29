@@ -11,10 +11,11 @@ import { notFound } from 'next/navigation';
 import { getMDXComponents } from '@/components/mdx';
 import type { Metadata } from 'next';
 import { createRelativeLink } from 'fumadocs-ui/mdx';
-import { getPageImageUrl, gitConfig } from '@/lib/shared';
+import { getPageImageUrl, gitConfig, siteUrl } from '@/lib/shared';
 import { LessonHeader } from '@/components/lesson/LessonHeader';
 import { PlannedLesson } from '@/components/lesson/PlannedLesson';
 import { MarkDone } from '@/components/lesson/MarkDone';
+import { ReportMistake } from '@/components/lesson/ReportMistake';
 import { TrackVisit } from '@/components/lesson/TrackVisit';
 
 export default async function Page(props: PageProps<'/learn/[[...slug]]'>) {
@@ -59,6 +60,7 @@ export default async function Page(props: PageProps<'/learn/[[...slug]]'>) {
           </DocsBody>
           <div className="mt-8">
             <MarkDone id={page.data.id} />
+            <ReportMistake lesson={`${page.data.number} ${page.data.title}`} url={new URL(page.url, siteUrl()).href} />
           </div>
         </>
       ) : (
@@ -80,6 +82,7 @@ export async function generateMetadata(props: PageProps<'/learn/[[...slug]]'>): 
   return {
     title: page.data.title,
     description: page.data.description,
+    alternates: { canonical: page.url },
     openGraph: {
       images: getPageImageUrl(page).url,
     },
