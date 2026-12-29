@@ -3,10 +3,193 @@ title: "Vision-Language-Action models"
 description: "Explain VLA models like RT-2, OpenVLA and pi0."
 id: "25-vla-models"
 number: "25.3"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 13
+minutes: 30
 difficulty: advanced
 topics: ["What a VLA does","RT-2 and OpenVLA","pi0-style models","Open problems"]
 ---
+
+Bruno is 78 and has agreed to a trial. For two weeks, a robot with two arms is standing in his kitchen. His granddaughter Mila works for the company that builds it.
+
+"You can simply talk to it," she says. She shows him. "Switch on the stove." The robot rolls over, turns the knob, and the plate begins to glow. In the test kitchen, this worked 100 times out of 100.
+
+Bruno nods. In the evening, he is alone with it. "Switch on the hot plate," he says. He has called it that all his life.
+
+The robot stands there. Then it opens a drawer.
+
+"Take the cup," Bruno tries. *The robot switches on the stove.*
+
+He pulls out the plug and phones his granddaughter. "It's hard of hearing," he says.
+
+It isn't. It has understood every word, in a certain sense. **It has only never learned that words matter.** What went wrong here is the most important open question about the models in this lesson. And it isn't invented: something very similar was measured in October 2026.
+
+By the end you will be able to:
+
+- explain what a vision-language-action model does, and why it knows things nobody has shown it,
+- say how RT-2 and OpenVLA turn movements into words,
+- explain why pi0 does it differently, and what one gains,
+- find out whether such a model listens, or only recognises the kitchen.
+
+*You should know how a robot is controlled ([25.1](/learn/frontier/physical-ai/robotics-basics)) and how it learns by copying ([25.2](/learn/frontier/physical-ai/imitation-learning-rl)). Bruno is invented, the studies are as of December 2026.*
+
+## What a VLA does
+
+A **vision-language-action model (VLA)** takes in two things and outputs a third:
+
+<Mermaid chart={`flowchart TB
+  A["pictures<br/>from the cameras"] --> D["one model"]
+  B["a sentence<br/>'uncap the pen'"] --> D
+  C["how am I standing?<br/>joint angles"] --> D
+  D --> E["movements<br/>for the next second"]
+  E --> A`} />
+
+What's new about it isn't the camera and isn't the arm. It is where the model comes from. Up to now, each robot was taught from scratch. It had seen 500 cups, and nothing else of the world.
+
+A VLA has a past life. It was a **vision-language model** ([24.1](/learn/frontier/multimodal-generative-voice/vision-language-models)): it has seen billions of pictures with text. It knows what a cup is, a hot plate, a banana, a pop star. *Then it's taught to move.* The hope: the knowledge remains, and connects with the movements.
+
+In 2023, there was a moment at which this became visible for the first time:
+
+<VideoEmbed id="2mrGMMmrVNE" title="Nobody had shown the robot Taylor Swift" credit="Welch Labs" start={485} end={531} />
+
+The movement ("pick up a can, put it down there") was in the training data. The face wasn't. **The model put the two together.** That is the whole promise of these models in one sentence: *movements from robots, meaning from the internet.*
+
+It also shows the limit. RT-2 could use its movements for new things. It couldn't make any new movements. Whoever has never seen how a bottle is unscrewed can't do it, even if they've read a thousand articles about bottles.
+
+## RT-2 and OpenVLA
+
+How does a language model say "arm 3 cm to the left"? It can only output words. RT-2 (Google, 2023) took this literally: **then movements are simply words.**
+
+Each direction is divided into 256 fields. "3 cm to the left" is then field 91. A movement is a short sentence of numbers:
+
+`1 128 91 241 5 101 127`
+
+*(Go on or stop, then directions and rotations, then the gripper. The example is from the paper.)*
+
+The model continues sentences, as it always has. Only now, the sentence ends in a movement. Nothing had to be rebuilt. That is the beauty of it. But it has two weaknesses:
+
+```python
+def say(x, lo, hi, fields=256): return min(fields - 1, int((x - lo) / (hi - lo) * fields))
+def hear(k, lo, hi, fields=256): return lo + (k + .5) * (hi - lo) / fields
+for name, lo, hi in (("range fits the data, +-5 cm", -5, 5), ("one clumsy demonstration of 80 cm", -80, 80)):
+    err = max(abs(hear(say(x / 1000, lo, hi), lo, hi) - x / 1000) for x in range(-1000, 1001)); print(f"{name:35s} off by up to {10 * err:.1f} mm in each step")
+print("words for one second at 50 steps with 7 numbers each:", 50 * 7, "| passes through the network with pi0:", 10)
+# range fits the data, +-5 cm         off by up to 0.2 mm in each step
+# one clumsy demonstration of 80 cm   off by up to 3.1 mm in each step
+# words for one second at 50 steps with 7 numbers each: 350 | passes through the network with pi0: 10
+```
+
+1. **It gets rough.** One single outlier in the data stretches the range, and every field becomes wider. *So one cuts off the most extreme 1%.*
+2. **It gets slow.** Each word is one pass through the network. RT-2 had up to 55 billion parameters and ran in a data centre: one to three movements per second.
+
+And one detail was decisive. In training, robot data and internet data were mixed. With robot data only, the model forgets what it knew. This is called **co-fine-tuning**. *You know the problem from [25.2](/learn/frontier/physical-ai/imitation-learning-rl): whoever only practises B loses A.*
+
+### OpenVLA: the same for everybody
+
+RT-2 stayed at Google. In 2024, **OpenVLA** came out: 7 billion parameters, open, trained on 970,000 recordings of many different robots, collected by dozens of laboratories. It beat the version of RT-2 that was seven times larger.
+
+With it, a team with one graphics card could adapt such a model to its own arm for the first time. In the paper, 10 to 150 demonstrations per task were used for this.
+
+A year later, some of the same people showed what had held it back. They kept the model and only changed how it speaks: whole plans instead of single steps, everything in one go instead of word by word, real numbers instead of fields. **On a well-known test, success rose from 76.5 to 97.1%, and it became 26 times faster.** *The same brain, a better mouth.*
+
+## pi0-style models
+
+**pi0** ("pi zero", from the company Physical Intelligence, end of 2024) draws a conclusion from this. Understanding and moving are two different things. So two networks:
+
+<Mermaid chart={`flowchart TB
+  A["pictures, sentence"] --> B["large part<br/>sees and understands<br/>once per plan"]
+  B -- "everything it has noticed" --> C["small part<br/>'action expert'<br/>10 passes"]
+  D["joint angles"] --> C
+  N["noise"] --> C
+  C --> E["plan: 50 steps<br/>for 14 joints"]`} />
+
+- The **large part** is a finished vision-language model. It looks once.
+- The **small part** creates the movement. It doesn't get a sentence such as "now grasp the pen" from the large one, but may look into all of its layers. *Like somebody who not only hears what the other one says, but knows what they are thinking.*
+- It doesn't output words, but creates the whole plan at once out of noise. That's **flow matching**, a close relative of the diffusion models from [24.2](/learn/frontier/multimodal-generative-voice/diffusion-models):
+
+<VideoEmbed id="2mrGMMmrVNE" title="Movements out of noise, like a picture of a cat" credit="Welch Labs" start={1351} end={1424} />
+
+Why noise? Because there are many ways of uncapping a pen, and the mean of two good ones isn't a good one. *(The butter tin from [25.2](/learn/frontier/physical-ai/imitation-learning-rl).)*
+
+The result has only 3.3 billion parameters, runs on a graphics card directly next to the robot, and needs about 70 milliseconds per plan. In 2026, most of the leading models are built in this way. The names change every few months. The blueprint doesn't:
+
+| | Movement as | Parameters | Speed |
+|---|---|---|---|
+| **RT-2** (2023) | Words, 256 fields | up to 55 billion | 1 to 3 per second |
+| **OpenVLA** (2024) | Words, 256 fields | 7 billion | about 6 per second |
+| **pi0** (2024) | Whole plan out of noise | 3.3 billion | up to 50 per second |
+
+**Where does the data come from?** From three taps: robots controlled by people (expensive, exact), videos from the point of view of people (cheap, without forces), and simulation ([25.4](/learn/frontier/physical-ai/world-models-sim-to-real)). For pi0, it was about 10,000 hours with robots. A newer model from NVIDIA learned from 20,000 hours in which people wore a camera. *For comparison: a child has been awake for this long at the age of about five.*
+
+## Open problems
+
+### Does it listen?
+
+Now back to Bruno. Here is a tiny VLA. It is really trained, in your browser, each time you tick something:
+
+<WhoListens />
+
+1. As it stands, it gets "Switch on the stove" right. Now let Bruno say, "Take the cup". *It switches on the stove, and is 99% sure of it.* Let him say nothing at all. The same.
+2. **It has done nothing wrong.** In this kitchen, it only ever saw the stove being switched on. The picture was enough to get every example right. There was never a reason to listen.
+3. Tick the first box: now, all three tasks were shown in every kitchen. The picture no longer gives the answer away. *Only now does it need the words.*
+4. The second box teaches it "hot plate" and "mug". The third one, that it may ask.
+
+Is that an exaggerated toy? Judge for yourself. All from 2026, all with leading models:
+
+- "Switch on the stove": 100% success. "Switch on the hot plate": **2%**. One single word.
+- Six objects are on the table, and the sentence asks for a different one than in training. The arm reaches for the *old* one in **86 to 98%** of the cases.
+- No instruction at all, in a scene with one familiar task: it carries it out all the same, in about **70%** of the attempts.
+- The object is 10 cm away from its place: the gripper gets there in 95% of the cases. 20 cm: **47%**.
+
+*All of these models had over 90% in the usual test.* The test had always shown the same scenes with the same sentences. Whoever learns them by heart passes it.
+
+### What to test, then
+
+A good number in a well-known test says little. These five questions say more:
+
+| Change | What one finds out |
+|---|---|
+| Same scene, **a different task** | Does it listen? |
+| Same task, **different words** | Does it understand, or recognise? |
+| **No** instruction, or an impossible one | Does it know when to do nothing? |
+| Everything shifted by 5, 10, 20 cm | Does it look, or remember? |
+| Camera or light changed | How much has to be right? |
+
+The first line is the most important one, and it costs nothing. *Always do it first.*
+
+### What else is open
+
+- **Long tasks.** In a comparison from December 2026, the usual VLA models managed 37 to 52% of everyday tasks at a table, and with several steps in a row, no system at all managed more than 37%.
+- **Everything around it.** A group connected OpenVLA to a new arm in 2026, and measured beautiful values on the recordings. The real arm moved jerkily and missed. The reasons weren't in the model: *mixed-up axes, a different picture size, commands at the wrong moment.* That is the normal case.
+- **New movements.** It can combine what it has seen. It can't invent how a jar is opened.
+- **Is this the right way at all?** Some researchers think that a robot first has to be able to imagine what will happen next. They train models to continue *videos*, and let the movement follow from this. In the comparison just mentioned, such models managed 61 to 68%. More on this in [25.4](/learn/frontier/physical-ai/world-models-sim-to-real).
+- **And the surprise of the year:** in the same comparison, an ordinary large language model was in first place, with 81%. It hadn't been specially trained for this. It looked at the pictures, thought for five seconds, and then gave its instructions. *Slowly, but it had listened.*
+
+**And Bruno?** Mila recorded something with him for two afternoons. She didn't choose new tasks. She had him show all the tasks *in his kitchen*, and say them in his words. "Hot plate" is in there, and "the good cup". And when he mumbled something into his beard, she held the robot still and typed: *ask.* On the third day, he says, "Switch on the hot plate." It does. Then he says, "Dance with me." The robot stops. "I don't know how to do that," it says. "Would you like some tea?" Bruno grins. "At least it's honest."
+
+## Notebook
+
+In the notebook, you build a VLA in small. It needs no robot, no key and no GPU, and takes about 2 minutes. You will:
+
+- say movements in 256 words, and see how one outlier ruins everything,
+- create movements out of noise, and count the passes,
+- train a model that sees pictures and hears words, and find out that it doesn't listen,
+- repair it, and write a test that would have found it.
+
+<OpenInColab notebook="notebooks/physical-ai/vla-models.ipynb" />
+
+### Common mistakes
+
+- **Trusting the usual test.** Over 90% can mean: learned by heart.
+- **Only ever recording one task per place.** Then the place is the task.
+- **Always the same sentence** in all the recordings.
+- **Never showing** that one may also do nothing.
+- **Only training with robot data,** so that the knowledge of the world fades.
+- **Blaming the model** when axes, units or picture size don't match.
+- **Believing it can do new movements** because it understands new words.
+- **Asking for the number of parameters** instead of the time until the first movement.
+
+## Interview questions
+
+<InterviewQA lesson="25-vla-models" />

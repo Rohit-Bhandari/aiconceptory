@@ -1,0 +1,321 @@
+{
+  "lesson": "25-vla-models",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "from-a-sentence-to-a-hand",
+      "tier": "must",
+      "question": "Explain step by step how pi0 turns a camera picture and a sentence into the movement of a robot arm. Where does this chain break on a robot that it has never seen?",
+      "tests": "Pipeline: images->patches->VLM; text; state; action expert cross-attends KV cache; flow matching 10 steps; 50x14 chunk; normalisation; receding horizon; low-level. Breaks: action space dims/order, normalisation stats, camera pose, control freq, dynamics, gripper; what transfers: vision-semantics; fixes: finetune, relative EE, stats; code normalisation mismatch.",
+      "answer": "**It looks once and thinks, then it draws a plan out of noise in ten small steps. The plan contains the next 50 positions of all the joints. The arm carries out a part of it, then everything begins anew. On an unknown robot, the seeing usually holds up, and the last centimetres break: what the numbers mean is different there.**\n\n**The way**\n1. **Pictures** (one from above, one per wrist) are cut into small tiles. Each tile becomes a vector.\n2. **The sentence** becomes a few vectors as well. Both go into the large part, a finished vision-language model. It connects \"pen\" with the tiles in which the pen can be seen.\n3. **What it has noticed is kept,** in every layer. This is only calculated once per plan.\n4. **The small part** gets the joint angles and a block of pure noise: 50 moments × 14 joints. It looks into what the large part has noticed, and says in which direction the noise has to be shifted. Ten times.\n5. **The result** is a plan in normalised numbers. It's converted into real angles, and the arm carries out part of it.\n\n*Why noise?* As there are many right ways, and their mean is usually wrong.\n\n**Where it breaks on another robot, from the front to the back**\n\n| Place | Survives? |\n|---|---|\n| Recognising objects, understanding the sentence | Mostly |\n| Camera is somewhere else, or missing | Badly. It has never seen a hand from this angle |\n| Number and order of the joints | *Not at all.* Joint 3 is the elbow there and the wrist here |\n| Scale of the numbers | Not at all, but it isn't noticed |\n| Speed, weight, gripper | Partly |\n\nThe fourth row is the sneakiest:\n\n```python\nold = {\"mean\": [10, 45, -30], \"width\": [40, 30, 50]}; new = {\"mean\": [0, 90, -60], \"width\": [60, 20, 80]}                      # degrees; typical values of three joints of the old and the new arm\ndef real(plan, s): return [round(p * w + m, 1) for p, w, m in zip(plan, s[\"width\"], s[\"mean\"])]\nplan = [.5, -.2, .1]                                                          # what the model outputs is always between about -1 and 1\nprint(\"meant for the new arm:              \", real(plan, new)); print(\"converted with the old arm's values:\", real(plan, old)); print(\"difference in degrees:              \", [round(a - b, 1) for a, b in zip(real(plan, new), real(plan, old))])\nstill = [(j - m) / w for j, m, w in zip([0, 90, -60], old[\"mean\"], old[\"width\"])]; print(\"the new arm's rest position looks to the model like:\", [round(x, 2) for x in still], \"<- it has never seen a joint at 1.5\")\n# meant for the new arm:               [30.0, 86.0, -52.0]\n# converted with the old arm's values: [30.0, 39.0, -25.0]\n# difference in degrees:               [0.0, 47.0, -27.0]\n# the new arm's rest position looks to the model like: [-0.25, 1.5, -0.6] <- it has never seen a joint at 1.5\n```\n\n*No error message, no crash.* The arm simply goes somewhere else.\n\n**What I would do on a new robot**\n1. **First without the model:** replay a recording made on this arm. If this is right, axes and units are right.\n2. Calculate the scale from *its own* recordings.\n3. If possible, output movements of the hand relative to the current position instead of joints. This transfers better.\n4. 50 to 200 demonstrations, train further.\n5. Limits in the controller, as the first plans will be wild.\n\n**What I would promise:** \"It recognises your cups from day one. It can grasp them after two weeks.\"",
+      "followUps": [
+        "Why is the large part only calculated once per plan, and the small one ten times?",
+        "What happens if one of the three cameras fails?",
+        "Would you freeze the large part when training on the new robot?"
+      ],
+      "mistakes": [
+        "Only describing the vision part.",
+        "\"It generalises\" without saying what.",
+        "Forgetting the conversion of the numbers."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2410.24164",
+        "https://www.youtube.com/watch?v=2mrGMMmrVNE",
+        "https://www.techinterview.org/post/3233477140/physical-intelligence-interview-guide/",
+        "https://arxiv.org/abs/2606.30456",
+        "https://aiconceptory.vercel.app/learn/frontier/physical-ai/vla-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-arm-speaks-in-numbers",
+      "tier": "must",
+      "question": "RT-2 and OpenVLA write movements as words, pi0 creates them out of noise. What does one lose with words, what does one gain? When would you still take words?",
+      "tests": "Tokens: reuse LLM, CE multimodal per-dim; bins precision, outliers quantile; autoregressive slow, dims independence; FAST tokenizer; flow: continuous, joint, 10 steps, extra head, less language grad; OFT L1 parallel; hybrid; choose by dexterity, team, data; code bins outliers + passes.",
+      "answer": "**Words are the simplest way: nothing has to be rebuilt, and everything one knows about language models applies. One pays with roughness and slowness. As soon as a movement has to be fine, quick and with many joints, I'd create the whole plan at once. For slow tasks with few numbers, words are completely sufficient.**\n\n| | Words | Out of noise |\n|---|---|---|\n| Rebuilding | None | An additional network |\n| Fineness | 256 fields per number | Any |\n| Several right ways | Yes, field by field | Yes, *the whole plan fits together* |\n| Passes per second of movement | Hundreds | About ten |\n| Can say how sure it is | Directly | Only by drawing several times |\n| Training | Familiar, stable | More knobs |\n\n```python\nimport random\nr = random.Random(1); data = [r.gauss(0, 1.2) for _ in range(9990)] + [r.choice((-1, 1)) * r.uniform(40, 90) for _ in range(10)]     # cm per step; 10 of 10,000 are jerks by an unpractised hand\ndef error(lo, hi, n=256): f = lambda x: lo + (min(n - 1, max(0, int((x - lo) / (hi - lo) * n))) + .5) * (hi - lo) / n; q = [x for x in data if abs(x) < 6]; return 10 * sum(abs(f(x) - x) for x in q) / len(q)\ns = sorted(data); wide, cut = (s[0], s[-1]), (s[100], s[-101])\nfor name, (a, b) in ((\"from the smallest to the largest value\", wide), (\"without the outermost 1% on each side\", cut)): used = len({min(255, max(0, int((x - a) / (b - a) * 256))) for x in data if abs(x) < 6}); print(f\"{name:39s} {a:6.1f} to {b:5.1f} cm: off by {error(a, b):.2f} mm on average, {used:3d} of 256 words are in use\")\nfor joints, steps in ((7, 1), (14, 50)): print(f\"{joints} numbers x {steps:2d} steps: {joints * steps:3d} words one after the other, or 10 passes for the whole plan\")\n# from the smallest to the largest value   -89.4 to  88.2 cm: off by 1.76 mm on average,  13 of 256 words are in use\n# without the outermost 1% on each side     -2.8 to   2.8 cm: off by 0.13 mm on average, 256 of 256 words are in use\n# 7 numbers x  1 steps:   7 words one after the other, or 10 passes for the whole plan\n# 14 numbers x 50 steps: 700 words one after the other, or 10 passes for the whole plan\n```\n\n*Ten clumsy moments among 10,000 make everybody else's movements thirteen times rougher.* So: always cut off the outermost values. This applies to both methods.\n\n**What is usually left out**\n- **A third way** is often the best: the ordinary model, all numbers of the plan *in one go* with a simple error measure, without noise. This way, OpenVLA went from 76.5 to 97.1% on a well-known test, and became 26 times faster. If the demonstrations always go the same way, one doesn't need any noise.\n- **Better words.** One can compress whole plans into a few words, as with a picture in a file. Then the speed is no longer an argument against it.\n- **The knowledge.** With words, the model practises its old language on new content. A new network at the back sends its corrections into the large one, *and can disturb what it knew.* Some teams therefore train the large part with words, and the small one with noise, both at the same time.\n\n**When words?**\n- I want to know tomorrow whether the idea works at all.\n- Two to five movements per second are enough: driving, sorting, pushing.\n- I need the certainty: \"asks if no field gets above 50%\".\n- The same model is supposed to answer questions as well.\n\n**When not?** Two hands, 14 joints, 50 times per second, plugging something in. *There, 700 words per second would be needed.*\n\n**How I'd decide:** not by the paper. One task, 100 demonstrations, the simple way (all at once, no noise) as a base. Only if the arm goes into the middle between two ways do I take noise.",
+      "followUps": [
+        "Your demonstrations go around an obstacle on the left and on the right. Does this change your answer?",
+        "Why do people often cut off at the 1st and 99th percentile and not at the largest value?",
+        "How do you find out whether training the movement has damaged the knowledge of the world?"
+      ],
+      "mistakes": [
+        "Presenting noise as always superior.",
+        "Forgetting the outliers.",
+        "Not mentioning the simple way without noise."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2307.15818",
+        "https://arxiv.org/abs/2406.09246",
+        "https://arxiv.org/abs/2410.24164",
+        "https://arxiv.org/abs/2611.18372",
+        "https://www.techinterview.org/post/3233478030/robotics-embodied-ai-interview/",
+        "https://aiconceptory.vercel.app/learn/frontier/physical-ai/vla-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "does-it-listen",
+      "tier": "must",
+      "question": "Your robot model reaches 97% in the usual test. How do you find out whether it understands the instructions, or only recognises the scene?",
+      "tests": "Counterfactual instruction in same scene; empty; paraphrase; impossible; object shift; metrics: which object approached first; confusion matrix; paired; causes: scene-task 1-1; fix data; evidence numbers; attention not proof; report per axis; code matrix diagnosis.",
+      "answer": "**I leave the scene as it is and only change the sentence. If the arm then does something else, it listens. If it does the same, it has recognised the scene. This is the cheapest and most revealing test there is, and it takes an afternoon.**\n\n**Four sentences for the same table**\n\n| Sentence | A model that listens | A model that recognises |\n|---|---|---|\n| \"Take the cup\" (as in training) | Cup | Cup |\n| \"Take the spoon\" (is also there) | Spoon | *Cup* |\n| \"\" (nothing) | Waits | *Cup* |\n| \"Take the elephant\" | Asks or waits | *Cup* |\n\n**Don't only write down success or failure, but what the arm reached for first.** \"Failed\" can mean: it went for the spoon and dropped it. That's a gripper problem. Or: it went for the cup. That's a listening problem.\n\n```python\ndef diagnose(log):                                                            # (scene, sentence asks for, arm reached for, usual object of this scene)\n    other = [x for x in log if x[1] not in (x[3], None)]; empty = [x for x in log if x[1] is None]; same = [x for x in log if x[1] == x[3]]\n    follows = sum(x[2] == x[1] for x in other) / len(other); habit = sum(x[2] == x[3] for x in other) / len(other); acts = sum(x[2] == x[3] for x in empty) / len(empty)\n    verdict = \"recognises the scene\" if habit > .6 else \"listens\" if follows > .8 and acts < .2 else \"listens, but doesn't know when to wait\" if follows > .8 else \"neither: look at grasping and seeing\"\n    return f\"usual test {sum(x[2] == x[1] for x in same) / len(same):4.0%} | other object asked for: follows {follows:4.0%}, does the usual thing {habit:4.0%} | nothing said: acts all the same {acts:4.0%} -> {verdict}\"\nimport random; r = random.Random(3); O = [\"cup\", \"spoon\", \"plate\", \"bowl\"]\ndef trial(kind, listen, wait): return [(s, want, (s if (want is None and r.random() > wait) or (want and r.random() > listen) else want), s) for s in O for want in kind for _ in range(25)]\nfor name, l, w in ((\"model A\", .06, .0), (\"model B\", .95, .1), (\"model C\", .96, .95)): print(name, diagnose(trial(O + [None], l, w)))\n# model A usual test 100% | other object asked for: follows   4%, does the usual thing  96% | nothing said: acts all the same 100% -> recognises the scene\n# model B usual test 100% | other object asked for: follows  94%, does the usual thing   6% | nothing said: acts all the same  87% -> listens, but doesn't know when to wait\n# model C usual test 100% | other object asked for: follows  94%, does the usual thing   6% | nothing said: acts all the same   4% -> listens\n```\n\n*In the usual test, all three look the same.*\n\n**Is that a real problem?** In a study from October 2026, one asked for a different object in a familiar scene. Four leading models went for the *old* one in 86 to 98% of the cases, on real robots in 74 and 91%. In another one, a single word made the difference: \"stove\" 100%, \"hot plate\" 2%.\n\n**Where does it come from?** From the recordings. If there was only one task per scene, the picture gives the answer away. *Learning takes the easiest way, and the sentence isn't on it.*\n\n**The remedy is in the data and not in the model**\n- In each scene, show several tasks. *At least two,* otherwise the sentence is superfluous.\n- Each task in several wordings. One can have them rewritten automatically.\n- Also show: no instruction, impossible instruction → stand still, ask.\n- In an emergency, without retraining: translate every sentence into the wording of the training beforehand, with a language model. That helps with words, *not if it isn't listening at all*.\n\n**What I wouldn't accept as proof:** a colourful picture that shows that the model is \"looking at the word\". In one of these studies, the wish could be read out of the inside of the model very well. *It just didn't act on it.*\n\n**In the report,** there's no longer one number, but five: usual, other task, other words, nothing said, everything shifted.",
+      "followUps": [
+        "It follows other tasks, but fails with new words. What do you do in one week?",
+        "How many attempts do you need per row?",
+        "May a robot act without an instruction if the situation is clear?"
+      ],
+      "mistakes": [
+        "Relying on the usual test.",
+        "Only counting success, not what was reached for.",
+        "Showing attention maps as proof."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.06235",
+        "https://arxiv.org/abs/2610.10526",
+        "https://arxiv.org/abs/2612.32277",
+        "https://arxiv.org/abs/2603.28301",
+        "https://aiconceptory.vercel.app/learn/frontier/physical-ai/vla-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "what-the-internet-teaches-an-arm",
+      "tier": "must",
+      "question": "What does a robot gain from the fact that its model has read the internet beforehand? What does it not gain? How would you prove this?",
+      "tests": "Semantics, open vocab, visual robustness, language; not: skills, forces, dynamics; co-finetuning vs forgetting; ablation: from scratch vs frozen vs pretrain; matched data; test unseen objects/ concepts vs unseen motions; pi0.5 without robot pretraining 40; small models skip; code? 2x2 table factorial.",
+      "answer": "**It gains meaning: what things are called, what belongs together, what a thing looks like from behind. It gains no skill. How firmly one holds an egg isn't written anywhere on the internet. I prove it with a table with two rows and two columns: known or new thing, known or new movement.**\n\n**What comes from where?**\n\n| From the internet | Only from robots |\n|---|---|\n| \"The thing for cutting\" is the knife | How one grasps a knife |\n| A cup with a pattern is also a cup | How much one may squeeze |\n| \"Put it with the other fruit\" | What it feels like when it slips |\n| Works with other light, another table | How *this* arm moves |\n\n**The experiment**\n\n```python\nfrom itertools import product\nsuccess = {(\"internet first\", \"known thing\", \"known movement\"): 91, (\"from scratch\", \"known thing\", \"known movement\"): 86, (\"internet first\", \"new thing\", \"known movement\"): 74, (\"from scratch\", \"new thing\", \"known movement\"): 22,\n           (\"internet first\", \"known thing\", \"new movement\"): 9, (\"from scratch\", \"known thing\", \"new movement\"): 7, (\"internet first\", \"new thing\", \"new movement\"): 5, (\"from scratch\", \"new thing\", \"new movement\"): 2}          # invented, but typical\nfor thing, move in product((\"known thing\", \"new thing\"), (\"known movement\", \"new movement\")): a, b = success[\"internet first\", thing, move], success[\"from scratch\", thing, move]; print(f\"{thing:12s} + {move:14s}  internet first {a:2d}%, from scratch {b:2d}%  -> gain {a - b:+3d}\")\n# known thing  + known movement  internet first 91%, from scratch 86%  -> gain  +5\n# known thing  + new movement    internet first  9%, from scratch  7%  -> gain  +2\n# new thing    + known movement  internet first 74%, from scratch 22%  -> gain +52\n# new thing    + new movement    internet first  5%, from scratch  2%  -> gain  +3\n```\n\n*The gain is almost only in one field.* This is the message for everybody who believes that a larger language model could solve grasping.\n\n**What has to be the same for it to be fair:** the same architecture, the same robot data, the same number of training steps. Otherwise, I'm comparing two teams and not two ideas.\n\n**How the knowledge gets lost.** After training on robot data for a long time, the model knows less about the world. RT-2 therefore mixed internet data in all the time. Other ways: turn the large part more slowly, or freeze it. *I check this with a few ordinary picture questions, before and after.* If it can no longer tell a lemon from a tennis ball, \"new things\" will fail as well.\n\n**How much does it matter in reality?** In a comparison shown at NeurIPS 2026, a leading model was the best at folding towels. The same model without beforehand training on *robots* only managed about 40%. **So the past life on the internet alone isn't enough.** And small models that skip the robot part have shown their good values mainly in simulations so far.\n\n**When I don't need it**\n- One task, one place, always the same parts. Then a small model that has learned only this is quicker, cheaper, and often better.\n- If nobody speaks to the robot.\n\n**The question for management** therefore isn't, \"Which is the largest model?\" but, \"Will things come up that we haven't shown it?\" *In a factory: hardly. In a kitchen: every day.*",
+      "followUps": [
+        "Would videos of people close the gap in \"new movement\"?",
+        "Your model knows less about the world after training. How do you notice in operation?",
+        "A competitor claims that its robot can do \"anything\". Which four attempts do you ask for?"
+      ],
+      "mistakes": [
+        "\"It can now think.\"",
+        "Comparing models with different robot data.",
+        "Assuming that knowledge remains by itself."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2307.15818",
+        "https://arxiv.org/abs/2406.09246",
+        "https://arxiv.org/abs/2611.18372",
+        "https://www.youtube.com/watch?v=2mrGMMmrVNE",
+        "https://www.youtube.com/watch?v=nR_AgyIh6ew",
+        "https://aiconceptory.vercel.app/learn/frontier/physical-ai/vla-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "two-hundred-demonstrations-and-one-card",
+      "tier": "often",
+      "question": "You are to adapt an open model such as OpenVLA to your own robot arm. You have one graphics card and two weeks. How do you proceed, day by day?",
+      "tests": "Baseline small policy; replay test; data 50->; action space, stats, image size; LoRA vs full; OFT; memory calc; overfit one episode; closed-loop early; intervention rounds; quantise; checkpoint by rollouts; stop criteria; pitfalls idle frames; code memory.",
+      "answer": "**The model is the smallest part. Of the ten working days, I need three until the chain from the camera to the motor is right, three for recordings, one for training, and the rest for watching it fail and correcting it. On day one, a second, tiny model starts running along, so that I know whether the large one is worth it.**\n\n**Does it fit onto the card?**\n\n```python\ndef gb(billions, bytes_per, extra=1.2): return billions * bytes_per * extra                                    # extra: pictures, intermediate results\nP = 7.5\nprint(f\"train everything (weights, gradients, two memories of the optimiser, 16 and 32 bit): {gb(P, 2 + 2 + 8):.0f} GB\")\nr, layers, width = 32, 32, 4096; lora = 2 * r * width * 7 * layers / 1e9; print(f\"train only small additions ({lora * 1000:.0f} million numbers): {gb(P, 2) + lora * 16:.0f} GB; with the base in 4 bit: {gb(P, .5) + lora * 16:.0f} GB\")\nprint(f\"only run it: 16 bit {gb(P, 2):.0f} GB, 4 bit {gb(P, .5):.1f} GB\")\n# train everything (weights, gradients, two memories of the optimiser, 16 and 32 bit): 108 GB\n# train only small additions (59 million numbers): 19 GB; with the base in 4 bit: 5 GB\n# only run it: 16 bit 18 GB, 4 bit 4.5 GB\n```\n\nSo: small additions (LoRA) on a card with 24 to 48 GB. Or a small model with under one billion numbers, which trains completely on it. *In 2026, I'd try the small one first.*\n\n**Days 1 to 3: the chain, without any learning**\n- Replay a recorded demonstration. Does the arm do the same thing? If not, axes, units or timing are wrong.\n- Same picture size, same cut, same colours in recording and in operation.\n- Every picture and every movement with a time.\n\n**Days 4 to 6: recordings**\n- 50, train, look. Then up to 200, with different positions, and in *several wordings*.\n- Cut out the standing still at the beginning. Otherwise it learns to stand still.\n- In each scene, more than one task.\n\n**Day 7: training**\n- First test: can it learn *one single* recording by heart? If not, there's a bug. Costs ten minutes and saves days.\n- Whole plans instead of single steps, all at once.\n- Calculate the scale of the movements from my own data, without the outermost 1%.\n\n**Days 8 to 10: the real arm**\n- Try out a checkpoint after a quarter of the training already. *Don't choose by the loss.* It says little about success.\n- 20 attempts, one word for each failure.\n- Take over when it goes wrong, record this, train further. Two rounds.\n\n**What goes wrong first, in a real report from 2026:** the values on the recordings were beautiful, and the arm moved jerkily next to the object. The reasons were mixed-up axes, different picture preparation, wrong timing. *None of them was in the model.*\n\n**When do I stop?** On day 8, if the tiny model is just as good. Then I take that one. \"We've adapted a 7-billion model\" is no use to anybody.\n\n**What I say at the beginning:** \"In two weeks, one task, in one place, about 80%. The second task will then go faster.\"",
+      "followUps": [
+        "The arm trembles, but the values on the recordings are good. Where do you look?",
+        "You may buy one thing: a larger card or a second robot. Which one?",
+        "The new version of the base model comes out in week two. What do you do?"
+      ],
+      "mistakes": [
+        "Beginning with training.",
+        "No small model as a comparison.",
+        "Choosing the checkpoint by the loss."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2406.09246",
+        "https://arxiv.org/abs/2606.30456",
+        "https://arxiv.org/abs/2611.18372",
+        "https://aiconceptory.vercel.app/learn/frontier/physical-ai/vla-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "three-robots-one-brain",
+      "tier": "often",
+      "question": "You have recordings of three different robots: one arm, two arms on wheels, and a humanoid. How do you train one model for all of them? When is this better than three models?",
+      "tests": "Embodiment gap; padding+mask; embodiment-specific heads/encoders; EE relative shared space; prompts token; normalisation per robot; sampling balance; camera; eval transfer vs single baseline; negative transfer; evidence 2507.06219 single high quality can; controller differences; code padding + loss mask bug.",
+      "answer": "**The large part that sees and understands is shared by all three. At the edges, each robot gets its own small adapter: for its joints on the way in, and for its movements on the way out. It's worth it if at least one robot has little data. If all three have plenty, three separate models are often just as good, and easier to repair.**\n\n**Three ways of bringing the movements together**\n\n| Way | Good | Bad |\n|---|---|---|\n| Fill up to the largest number of joints, the rest is empty | Simple | Field 5 means something different each time |\n| *Own small adapter per robot* | Clean, new robot = new adapter | Something to look after |\n| Common language: \"hand 3 cm to the left\" | Real transfer | Somebody has to work out the joints. Legs don't fit in |\n\nI'd take the second one, and express arms additionally as movement of the hand.\n\n**The bug that everybody builds in once:** the empty fields are counted as \"correct zeros\".\n\n```python\nimport random\nr = random.Random(0); size = {\"one arm\": 7, \"two arms on wheels\": 17, \"humanoid\": 32}; F = 32\ndef batch(n=300): return [(k, [r.gauss(0, 1) for _ in range(size[k])]) for k in r.choices(list(size), (6, 3, 1), k=n)]\nB = batch(); full = lambda v: v + [0.0] * (F - len(v))\nnaive = {k: [] for k in size}; right = {k: [] for k in size}\nfor k, v in B: e = [x * x for x in full(v)]; naive[k].append(sum(e) / F); right[k].append(sum(e[:size[k]]) / size[k])                          # the model still outputs 0 everywhere, so it has learned nothing\nfor k in size: print(f\"{k:20s} error with empty fields counted {sum(naive[k]) / len(naive[k]):.2f}, only real fields {sum(right[k]) / len(right[k]):.2f}, share of the examples {len(right[k]) / len(B):.0%}\")\n# one arm              error with empty fields counted 0.22, only real fields 0.99, share of the examples 59%\n# two arms on wheels   error with empty fields counted 0.54, only real fields 1.02, share of the examples 30%\n# humanoid             error with empty fields counted 1.00, only real fields 1.00, share of the examples 11%\n```\n\n*The single arm looks four times as good, although nothing at all has been learned.* The training then turns towards the humanoid. So only count the real fields.\n\n**What else belongs to it**\n- **Say who one is:** a word or a vector \"I am the humanoid\". Otherwise it has to guess from the picture.\n- **Scale per robot.** 10 degrees is a lot for a finger and little for a shoulder.\n- **Balance the drawing.** If 60% of the data comes from one arm, the others learn along with it only on the side.\n- **Time.** One records at 10 per second, another at 50. \"50 steps\" is then five seconds or one.\n\n**Does it really help?** I measure for each robot: alone, together, and *together, but with a tenth of its own data*. In the third row, one sees the benefit. A study from 2025 came to a sobering result: good data from *one* robot transferred to others just as well or better than a colourful mixture. **Quality beats number of bodies.**\n\n**When three models?**\n- They stand in different places and do different things.\n- One needs to be certified. *Then I don't want a change for the humanoid to affect the arm next to a person.*\n- Different teams, different deadlines.\n\n**A middle way for the beginning:** shared large part, frozen. Three small parts. This way, everybody can go on working without getting in each other's way.",
+      "followUps": [
+        "A fourth robot is added, with ten hours of data. What do you do in the first week?",
+        "The humanoid gets better, and the arm gets worse. How do you find the reason?",
+        "How do you deal with one robot having a camera at the wrist and the other not?"
+      ],
+      "mistakes": [
+        "Counting the empty fields.",
+        "Mixing without a comparison with separate models.",
+        "Treating times and units as if they were the same."
+      ],
+      "sources": [
+        "https://www.techinterview.org/post/3233477426/generalist-interview-guide/",
+        "https://arxiv.org/abs/2410.24164",
+        "https://arxiv.org/abs/2507.06219",
+        "https://arxiv.org/abs/2611.18372",
+        "https://aiconceptory.vercel.app/learn/frontier/physical-ai/vla-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-picture-is-too-expensive",
+      "tier": "often",
+      "question": "Your model sees images from three cameras, and takes 250 milliseconds. It has to run on a small computer on the robot, in under 80. What do you shorten, in which order, and how do you notice that you've gone too far?",
+      "tests": "Profile; vision tokens dominate; resolution/pooling; camera at different rates; KV cache once; fewer denoise steps; distil; quantise int8 outliers per channel; compile; frequency; async; quality gates closed-loop; tail latency thermal; memory; code budget.",
+      "answer": "**First I measure where the time goes. Usually, it isn't the movement, but the pictures: three cameras with 256 tiles each are 768 of about 800 inputs. So I begin there. After each step, the real arm has to pass a test, as the numbers on the recordings don't notice the most important damage.**\n\n```python\ndef ms(cams=3, tiles=256, bits=16, passes=10, every=1):                        # simple model of the time: seeing, large part, small part; tuned to 250 ms at the beginning\n    speed = {16: 1.0, 8: .6, 4: .45}[bits]; inputs = cams * tiles + 20; return 14 * cams / every + (.06 * inputs + 60e-6 * inputs ** 2) * speed + passes * 12.6 * speed * (.55 + .45 * inputs / 788)\nS = [(\"as it is\", {}), (\"tiles merged in fours\", dict(tiles=64)), (\"+ numbers with 8 bits instead of 16\", dict(tiles=64, bits=8)), (\"+ 5 passes instead of 10\", dict(tiles=64, bits=8, passes=5)), (\"+ camera above only every 2nd time\", dict(tiles=64, bits=8, passes=5, every=1.2))]\nlast = None\nfor name, a in S: t = ms(**a); print(f\"{name:38s} {t:4.0f} ms\" + (f\"  ({t - last:+.0f})\" if last else \"\")); last = t\n# as it is                                253 ms\n# tiles merged in fours                   142 ms  (-111)\n# + numbers with 8 bits instead of 16     102 ms  (-40)\n# + 5 passes instead of 10                 77 ms  (-25)\n# + camera above only every 2nd time       70 ms  (-7)\n```\n\n*(Assumed values. The order is what matters.)*\n\n**In this order**\n1. **Don't calculate anything twice.** The large part once per plan, keep the result for the ten passes. Translate the model for this chip. *Costs no quality.*\n2. **Fewer tiles.** Merge neighbours. Careful: a cable with a diameter of 2 millimetres disappears. So the wrist camera keeps full sharpness, and the one above doesn't.\n3. **Fewer bits.** From 16 to 8, for the large part. The last layer, which outputs movements, stays fine. *Single very large values ruin the scale,* so one scale per channel instead of one for everything.\n4. **Fewer passes.** From 10 to 5, often to 2 to 4 without a visible difference. If needed, train a pupil who does it in one go.\n5. **A smaller model.** Last, as it means training anew.\n\n**What I don't do beforehand:** throw out a camera. That's tempting, a third of the time. But at the moment when the hand covers the object, it's exactly this one that is needed.\n\n**How do I notice that it's too much?** Not by the average error on recordings. I have a small, mean test for the real arm: thin cable, shiny spoon, something that looks similar next to it, little light. 30 attempts per step. *Compression hits what is rare and small first.*\n\n**Is 80 even necessary?** The arm carries out a plan of one second anyway. At 250 milliseconds, one can calculate the next plan while the current one is running. For a cup on a table, this is enough. *For a ball, it isn't.* I'd ask this before I spend two weeks on it.\n\n**And measure on the warm device.** After ten minutes under load, a small computer gets hot and slows itself down. 75 milliseconds on the desk are then 130 on the robot. What counts is the slowest 1% after half an hour.",
+      "followUps": [
+        "After compressing to 8 bits, it only gets worse with one kind of object. What is behind it?",
+        "Would you calculate in the cloud instead?",
+        "How do you distribute the calculation between a quick and a slow computer?"
+      ],
+      "mistakes": [
+        "Beginning with a smaller model without measuring.",
+        "Checking only the values on recordings.",
+        "Measuring the time on a cold device."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2410.24164",
+        "https://arxiv.org/abs/2605.08168",
+        "https://aiconceptory.vercel.app/learn/frontier/physical-ai/vla-models"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/how-to-deploy-and-tune-multimodal-models"
+        },
+        {
+          "company": "TikTok",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-multimodal-deployment-under-compute-limits"
+        },
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/fp32-to-int8-tensor-quantization-scale-zero-point-clipping-and-outliers"
+        }
+      ]
+    },
+    {
+      "id": "ten-thousand-uploads-a-day",
+      "tier": "often",
+      "question": "Thousands of people send recordings for training a robot: videos, movements, labels. Some are upside down, doubled or nonsense. Design the pipeline that makes training data out of this. How do you notice that you are throwing away the wrong things?",
+      "tests": "Upload presigned, chunked; manifest; validate schema/time sync; cheap→expensive filters; orientation classifier; near-dup: perceptual hash/embedding + trajectory DTW; junk; quarantine; versioned; bias of filters: audit rejects per group; storage lineage; consent delete; quality by training value; pay; idempotent; code near-dup trajectory + reject audit.",
+      "answer": "**Large files go directly into the storage, and only a slip of paper with the details goes through my system. Then the checks, the cheap ones first. Nothing is thrown away: it goes into a drawer with a reason. And every week, I look into this drawer, as a filter that nobody checks becomes a prejudice.**\n\n**The way**\n1. The app asks for permission and gets an address for the upload. The film goes straight there, in pieces that can be resumed.\n2. A slip of paper: who, which robot, which task, checksum, *consent*. The same checksum a second time is taken over and not stored again.\n3. **Checks as a staircase**\n\n| Step | Costs | Finds |\n|---|---|---|\n| Can it be opened? Length, sampling rate? | Nothing | Broken files |\n| Do picture and movement fit in time? | Little | Shifted by half a second: *useless, but looks fine* |\n| Upside down, black, blurred | A small model | Camera mounted wrongly |\n| Nothing is happening, or only trembling | Little | Forgotten to switch off |\n| Seen before? | Comparison | Copies, slightly changed |\n| Does the film show what the label says? | A large model | Wrong labels |\n\n4. Result: accepted, rejected with a reason, or \"a person looks\". Fixed versions for training: *\"data set 41\" is the same tomorrow.*\n\n**Copies are the most interesting part.** Whoever is paid by number sends the same movement five times. Comparing files doesn't help there:\n\n```python\nimport math, random\ndef path(kind, r, n=40): p = {\"grasp\": lambda t: (t, math.sin(3 * t)), \"wipe\": lambda t: (math.cos(9 * t), t), \"pour\": lambda t: (t * t, 1 - t)}[kind]; return [tuple(c + r.gauss(0, .01) for c in p(i / n)) for i in range(n)]\ndef same(a, b):                                                               # compares two paths, no matter where they begin and how fast they are\n    f = lambda p: [(x - p[0][0], y - p[0][1]) for x, y in (p[round(i * (len(p) - 1) / 19)] for i in range(20))]; return sum(math.dist(u, v) for u, v in zip(f(a), f(b))) / 20\nr = random.Random(2); G = path(\"grasp\", r); shifted = [(x + .3, y - .2) for x, y in G]; slow = [p for p in G for _ in (0, 1)]; other = path(\"wipe\", r); again = path(\"grasp\", r)\nfor name, q in ((\"shifted copy\", shifted), (\"slowed-down copy\", slow), (\"honestly done a second time\", again), (\"another movement\", other)): print(f\"{name:28s} distance {same(G, q):.3f} -> {'copy?' if same(G, q) < .004 else 'similar' if same(G, q) < .1 else 'new'}\")\n# shifted copy                 distance 0.000 -> copy?\n# slowed-down copy             distance 0.000 -> copy?\n# honestly done a second time  distance 0.031 -> similar\n# another movement             distance 1.420 -> new\n```\n\n*An honest repetition is similar, but never the same.* It stays, but gets less weight. Only what is too much the same goes.\n\n**How do I notice that I'm throwing away the wrong things?**\n- Every week, 200 at random *from the drawer*, looked at by people. How many were good?\n- Rejection rate by group: robot, country, light, dark or light hands, left-handers. *If the model for \"blurred\" rejects 30% from dark kitchens and 5% from light ones, my robot will later fail in dark kitchens.*\n- The hard test: train once with and once without the rejected ones of a filter. If it gets better with them, the filter was wrong.\n\n**Failed attempts** aren't rubbish. They get the label \"failed\", and are precious.\n\n**What must not be forgotten:** people in the picture, children, letters on the table. Make unrecognisable before anybody looks. Whoever withdraws their consent: from the checksum, I find all versions in which the recording was included, and the next version is without it.\n\n**When something breaks down:** each step can be repeated without harm. A recording that three attempts fail on goes into a separate queue, and doesn't hold up the others.",
+      "followUps": [
+        "Overnight, the rejection rate rises from 10 to 40%. What are your first three looks?",
+        "How do you pay so that it isn't worth sending copies?",
+        "A filter costs 0.02 euros per recording. How do you decide whether it's worth it?"
+      ],
+      "mistakes": [
+        "Sending the films through your own servers.",
+        "Deleting what was rejected.",
+        "Never checking the filters by group."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/frontier/physical-ai/vla-models"
+      ],
+      "reported": [
+        {
+          "company": "Figure",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-multimodal-training-data-pipeline"
+        }
+      ]
+    },
+    {
+      "id": "which-model-do-we-buy",
+      "tier": "often",
+      "question": "Management wants to put a \"robot foundation model\" into the product. There are five candidates with values between 92 and 98% in a well-known test. How do you compare them in three weeks?",
+      "tests": "Benchmark saturation; own task suite; perturbation axes; same finetune data budget; blind, paired, randomised; human ceiling, simple baseline; latency, licence, robot support, retraining cost, data export; language follow; expected order changes; statistical; decision matrix w/ knockout; code rank flip.",
+      "answer": "**The values from 92 to 98 only tell me that all five can pass this test. It is saturated, and doesn't measure what goes wrong with our customers. I take ten of our own tasks, adapt all of the candidates with the same data in the same time, and then change something in every task. The order will be a different one.**\n\n**Why I don't believe the test:** models with over 90% there dropped to 0% in one investigation when the objects were slightly shifted. In others, they ignored a changed instruction.\n\n```python\ntest = {\"A\": (98, 41, 18, 31), \"B\": (97, 72, 66, 64), \"C\": (95, 38, 70, 52), \"D\": (94, 69, 25, 60), \"E\": (92, 70, 71, 23)}                                    # invented: well-known test | moved by 10 cm | other sentence | little light\nrank = lambda f: \"\".join(sorted(test, key=lambda k: -f(test[k])))\nprint(\"order in the well-known test: \", rank(lambda v: v[0])); print(\"order by our average:         \", rank(lambda v: sum(v[1:]))); print(\"order by our weakest point:   \", rank(lambda v: min(v[1:])))\nprint(\"candidates below 40% in one of our cases:\", [k for k, v in test.items() if min(v[1:]) < 40])\n# order in the well-known test:  ABCDE\n# order by our average:          BECDA\n# order by our weakest point:    BCDEA\n# candidates below 40% in one of our cases: ['A', 'C', 'D', 'E']\n```\n\n**Week 1: exclude.** On paper, without a robot:\n- May we sell with it? *Some licences only allow research.*\n- Does it run on our computer on the robot, in time?\n- May our data leave the building?\n- Is there a way of training it further ourselves, and does it still belong to us then?\n\nUsually, two or three are left.\n\n**Week 2: the same conditions.** The same 100 demonstrations, the same number of hours for adapting. Not: \"our favourite, for which we have already had two months\". In addition, two that are often forgotten:\n- **A small model that was only trained on our data.** If it wins, we save the licence.\n- **A person with a remote control.** What can this arm do at all?\n\n**Week 3: test.** Ten tasks, five changes each, mixed order, whoever judges doesn't know which model is running. I write down what it reached for, how long, and how it failed. *How* counts: does it stop, or does it push the glass off the table?\n\n**The decision isn't an average.** First knockout criteria: no candidate that does something dangerous, or ignores the sentence. Then our weakest point, and only then the average. *A customer doesn't experience the average. They experience their dark kitchen.*\n\n**What I'd also write down:** the model that is best today won't be in a year. So the most important thing we buy isn't the model, but the ability to change it: our own data in an open format, our own test, a clear interface. **The test stays. The models come and go.**\n\n**The answer to management,** half a page: \"B. Not the best in the well-known test, but the only one without a hole. If it's dark, all of them get worse, and we need our own recordings for this. We test again in six months, which takes one week, as everything is ready now.\"",
+      "followUps": [
+        "The provider says that your test is unfair, as its model needs more data. What do you answer?",
+        "Two candidates are equally good. What decides?",
+        "How do you keep your own test from being learned by heart?"
+      ],
+      "mistakes": [
+        "Deciding by published values.",
+        "Different amounts of effort for different candidates.",
+        "No small model as a comparison."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.18372",
+        "https://arxiv.org/abs/2612.16633",
+        "https://arxiv.org/abs/2612.32277",
+        "https://arxiv.org/abs/2610.06235",
+        "https://aiconceptory.vercel.app/learn/frontier/physical-ai/vla-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "ninety-five-becomes-sixty",
+      "tier": "senior",
+      "question": "Your model manages 95% in the evaluation. At the first five customers, it's 60%. Where did the 35 points go? How do you divide them up?",
+      "tests": "Decompose gap waterfall: eval distribution, selection of ckpt, resets/human help, task mix, hardware variance, calibration, lighting, language, latency, long tail; method: swap one factor at a time/ replay; log-based attribution; Shapley/ordering; fix by cost; add to eval; not retrain first; code waterfall w/ interaction.",
+      "answer": "**I treat the 35 points like a missing amount in a till: item by item, until the sum is right. I carry the conditions of the customer into the laboratory, one after the other, and measure each time. Usually, it turns out that a third had never been there, a third is due to hardware and setup, and only the last third belongs to the model.**\n\n**Before I look for causes: was the 95 real?**\n- The best of ten checkpoints, on the same test? Take away 5 to 8 points.\n- Did somebody straighten the cup between attempts? Was \"nearly\" counted?\n- Same week, same person, same table as in the training?\n\nA new, honest measurement in the laboratory often gives 87. *These eight points weren't lost at the customer's.*\n\n**Then the staircase.** From the laboratory to the customer, one change per step:\n\n```python\nsteps = [(\"reported in the evaluation\", 95), (\"measured anew, fresh attempts, no help\", 87), (\"+ the customer's arm instead of ours\", 81), (\"+ camera as mounted at the customer's\", 72), (\"+ their light and table\", 68), (\"+ their words\", 63), (\"+ their mixture of tasks\", 60)]\nlast = steps[0][1]\nfor n, v in steps: print(f\"{n:42s} {v}%  \" + (\"\" if v == last else f\"{v - last:+d} \" + \"#\" * (last - v))); last = v\nalone = {\"camera\": 9, \"light\": 2}; print(\"camera alone costs\", alone[\"camera\"], \"| light alone\", alone[\"light\"], \"| both together\", 9 + 4, \"<- together, they cost more than one by one, so also test the other order once\")\n# reported in the evaluation                 95%  \n# measured anew, fresh attempts, no help     87%  -8 ########\n# + the customer's arm instead of ours       81%  -6 ######\n# + camera as mounted at the customer's      72%  -9 #########\n# + their light and table                    68%  -4 ####\n# + their words                              63%  -5 #####\n# + their mixture of tasks                   60%  -3 ###\n# camera alone costs 9 | light alone 2 | both together 13 <- together, they cost more than one by one, so also test the other order once\n```\n\n*(Invented, but the shape is typical.)*\n\n**Where do I get the steps from without buying a second kitchen?** From the recordings of the 40% that went wrong. 100 films, one word each: not seen, wrong thing, grasped past it, slipped, didn't understand, stuck. In two hours, I know which step to look at first.\n\n**Then repair by price, not by size**\n\n| Lost | Remedy | Effort |\n|---|---|---|\n| 9: camera | Calibration routine on setting up | 3 days |\n| 6: arm | Tolerances, own scale per device | 1 week |\n| 5: words | Rewrite sentences beforehand, collect new ones | 2 days |\n| 4: light | Recordings in the dark | 2 weeks |\n| 3: mixture | Leave out two tasks | *1 talk* |\n\n*The first three don't need a single hour of training.* The reflex, \"we need more data\", would have begun with row four.\n\n**What do I tell the five customers?** The truth, and quickly: what works today (a list), what will work in two weeks, and that the robot asks from now on instead of trying. *A robot that says no in 30% of cases is easier to live with than one that breaks something in 40%.*\n\n**And so that it doesn't happen again**\n- The test gets the shape of the customers: 40% of the attempts under conditions that nobody in the team arranged.\n- Before a release: three days in a kitchen that nobody knows. That's cheaper than five customers.\n- **The gap itself becomes a number** that's looked at each month. If the laboratory says 88 and the customers 84, I believe our test again. If it says 97 and 60, it doesn't matter how beautiful the 97 is.",
+      "followUps": [
+        "The steps add up to 50 points instead of 35. What does this mean?",
+        "Four customers are at 75%, and one is at 0%. How does your procedure change?",
+        "You may only repair one thing by Monday. Which one?"
+      ],
+      "mistakes": [
+        "Collecting more data at once.",
+        "Not questioning the 95.",
+        "Changing several conditions at the same time."
+      ],
+      "sources": [
+        "https://www.techinterview.org/post/3233477140/physical-intelligence-interview-guide/",
+        "https://arxiv.org/abs/2606.30456",
+        "https://arxiv.org/abs/2612.16633",
+        "https://arxiv.org/abs/2612.32277",
+        "https://aiconceptory.vercel.app/learn/frontier/physical-ai/vla-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "think-first-then-grasp",
+      "tier": "senior",
+      "question": "\"Make me breakfast\" is not a movement, but thirty of them. Would you have one model do everything, or a slow one that plans and a quick one that moves? How do they talk to each other?",
+      "tests": "Hierarchical vs monolith; System1/2; interface: text subgoal vs latent vs subgoal image; error compounding; replanning, success detect; memory; latency; LLM zero-shot 81 but multi-step 37; verify step; what if subtask skill missing (affordance); logging/safety readable; train; code compounding with check+retry.",
+      "answer": "**Two levels. A slow one that thinks for one or two seconds and says what comes next, and a quick one that moves. I'd have them talk in short sentences as long as that's enough, since then I can read what went wrong. The most important part is neither of the two, but the question in between: did it work?**\n\n**Why not all in one?** One can train it, but a breakfast takes ten minutes, and the recordings that a model learns from are usually seconds long. It would have to remember that the coffee is already running. And if it goes wrong, nobody knows why.\n\n**Why checking decides**\n\n```python\ndef breakfast(p, steps=30, sees=0.0, tries=3, spoiled=.03):                    # p: chance per step; sees: chance of noticing a failure; spoiled: failure can't be repaired (egg on the floor)\n    ok = p; left = 1 - p\n    for _ in range(tries - 1): again = left * sees * (1 - spoiled); ok += again * p; left = again * (1 - p)\n    return ok ** steps\nfor p in (.95, .99): print(f\"{p:.0%} per step: \" + \", \".join(f\"{n} {breakfast(p, sees=s):4.0%}\" for n, s in ((\"never looks\", 0), (\"notices 60% of the failures\", .6), (\"notices 95%\", .95))))\n# 95% per step: never looks  21%, notices 60% of the failures  52%, notices 95%  88%\n# 99% per step: never looks  74%, notices 60% of the failures  88%, notices 95%  98%\n```\n\n*Better at noticing beats better at grasping.* And it's easier to get: \"Is the cup standing on the plate?\" is a question for a model that understands pictures, and it's already there.\n\n**How do they talk to each other?**\n\n| | Good | Bad |\n|---|---|---|\n| **A sentence:** \"put the bread into the toaster\" | Readable, testable, parts can be exchanged | \"A bit further to the left\" can hardly be said |\n| **A picture** of the goal | Exact | Expensive, can show something impossible |\n| **Inner signals** | Rich, quick | Nobody can read them |\n\nI'd begin with sentences, *with a fixed list of what the quick one can do*. Otherwise the slow one demands, \"crack the egg with one hand\". A plan consisting of things the arm can't do is worth nothing.\n\n**The conversation, in detail**\n1. The slow one sees the kitchen, the wish, and what's already been done. It says **one** next step, not thirty. *After the third step, the kitchen looks different anyway.*\n2. The quick one works, up to ten times per second, and also reports: \"stuck\".\n3. Check by picture: done? Not done → a second attempt, *differently*. Twice in vain → another step or ask.\n4. A note: \"coffee is running since 7:42\". That is the memory, outside of the models, and readable.\n\n**While the slow one thinks,** the quick one goes on working or stands still safely. It never waits with a knife in the air.\n\n**What does the state of things look like?** In a comparison from December 2026, an ordinary language model that had not been specially trained was the best at single tasks, with 81%. With several steps in a row, *nobody* managed more than 37%. So the planning isn't the bottleneck. **It is thirty times 95%.**\n\n**When one model after all?** If the steps flow into one another and mustn't stop: folding a shirt, kneading dough. There, a sentence in between tears apart what belongs together.\n\n**And safety** belongs to neither of the two. \"Don't pour hot water if a hand is there\" is checked by something that is neither slow nor learned.",
+      "followUps": [
+        "The slow one says \"done\", but the toast is still in the toaster. How do you deal with this?",
+        "How would you train the quick one so that it listens to the slow one?",
+        "The user calls out \"No, tea!\" in the middle. What happens?"
+      ],
+      "mistakes": [
+        "Having all thirty steps planned in advance.",
+        "No check between the steps.",
+        "Letting the planner demand things that the arm can't do."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2612.16633",
+        "https://arxiv.org/abs/2611.18372",
+        "https://www.youtube.com/watch?v=2mrGMMmrVNE",
+        "https://aiconceptory.vercel.app/learn/frontier/physical-ai/vla-models"
+      ],
+      "reported": []
+    },
+    {
+      "id": "it-learned-the-wrong-kitchen",
+      "tier": "senior",
+      "question": "A new version of your model is 4 points better on average. One customer writes: \"Since the update, it no longer opens my drawer.\" What do you do, and how do you build updates in such a way that this is rare?",
+      "tests": "Regression per customer; average hides; negative flips; canary; per-skill gates; replay logs offline proxies; rollback per device; version pin; distillation/ regression set from customer; weight averaging; forgetting due to mix; reproduce in sim; communication; A/B on robots limited; code negative flip analysis.",
+      "answer": "**First the customer gets the old version back, today. Then I check whether they are the only one, and I'm nearly certain that they aren't. An average of +4 can consist of ten customers with +10 and four with −11. With a robot, an update isn't progress if somebody's drawer no longer opens.**\n\n```python\nold = {\"stove\": 71, \"cup\": 88, \"drawer\": 93, \"fridge\": 62, \"bin\": 80, \"tray\": 75}; new = {\"stove\": 86, \"cup\": 90, \"drawer\": 71, \"fridge\": 85, \"bin\": 84, \"tray\": 77}; use = {\"stove\": 5, \"cup\": 30, \"drawer\": 25, \"fridge\": 10, \"bin\": 20, \"tray\": 10}\nprint(f\"average of the skills: {sum(old.values()) / 6:.0f}% -> {sum(new.values()) / 6:.0f}%\"); print(f\"weighted by how often they are used: {sum(old[k] * use[k] for k in old) / 100:.1f}% -> {sum(new[k] * use[k] for k in old) / 100:.1f}%\")\nprint(\"worse by more than 3 points:\", {k: new[k] - old[k] for k in old if new[k] < old[k] - 3})\nhomes = {\"A\": (\"cup\", \"bin\"), \"B\": (\"drawer\",), \"C\": (\"stove\", \"fridge\"), \"D\": (\"drawer\", \"cup\")}; print(\"customers for whom it got worse:\", [h for h, s in homes.items() if sum(new[k] - old[k] for k in s) < 0])\n# average of the skills: 78% -> 82%\n# weighted by how often they are used: 82.9% -> 82.0%\n# worse by more than 3 points: {'drawer': -22}\n# customers for whom it got worse: ['B', 'D']\n```\n\n*The average rises by 4, and for everyday use, it has even become slightly worse.*\n\n**Today**\n1. Back to the old version for this customer. *This has to be possible per device,* at the press of a button.\n2. Ask for the last ten recordings of the drawer, with consent.\n3. Search all robots: attempts with \"drawer\" before and after. How many are affected? If there are several: stop the update for everybody.\n\n**This week: why?** The usual reasons:\n- The new data contained many fridges, and the drawer became rare. It has been *forgotten*.\n- It now confuses \"open\" with the fridge, as this occurs a lot more often.\n- The scale of the movements was calculated anew, and a drawer needs a small, strong pull.\n- *It isn't the model:* the customer's camera was calibrated anew during the update.\n\nTest for the last one: old model with new setup, and the other way round.\n\n**So that it becomes rare**\n\n| Before the update | |\n|---|---|\n| Fixed set of old skills | *No skill may get worse by more than 3 points,* no matter how good the average is |\n| Recordings of customers | New model alongside, without moving anything: does it want something quite different from the old one? Look at these cases |\n| Mix in old things | 20% of the training always comes from what it can already do |\n\n| During the update | |\n|---|---|\n| 1% of the robots, then 10%, then all | Preferably at customers who have agreed, and with different kitchens |\n| Automatic stop | More interruptions, more \"No!\", more emergency stops |\n| Never at 6 pm on a Friday | And not while it's holding something |\n\n**A robot isn't an app.** If an app gets worse, one presses again. Here, somebody has arranged their kitchen according to it, and *has got used to its movements.* A new version that opens the drawer from the other side can hit somebody. So changes in behaviour are announced as well, and not only mistakes.\n\n**What do I write to the customer?** \"You are right. The update has made something worse. You've had the old version again since 2 pm. Your drawer is now part of our test, and no version leaves the building without opening it.\" *Such a letter is worth more than the 4 points.*\n\n**And what do I tell the team?** The average moves off the dashboard. At the top, from now on: \"number of skills that have got worse\", and it should say 0.",
+      "followUps": [
+        "The new version is safer, but opens the drawer less often. Do you roll it out?",
+        "You have 4,000 customers and 300 skills. How do you test this in time?",
+        "A customer doesn't want any more updates at all. Do you allow this?"
+      ],
+      "mistakes": [
+        "Pointing to the average.",
+        "Only repairing it for this one customer.",
+        "No quick way back."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.18372",
+        "https://arxiv.org/abs/2610.10526",
+        "https://arxiv.org/abs/2507.06219",
+        "https://aiconceptory.vercel.app/learn/frontier/physical-ai/vla-models"
+      ],
+      "reported": []
+    }
+  ]
+}
