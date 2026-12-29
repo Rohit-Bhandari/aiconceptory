@@ -3,7 +3,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { curriculum } from '@/scripts/curriculum';
 import { allLessonIds } from '@/lib/course-index';
-import { gitConfig } from '@/lib/shared';
+import { author, gitConfig } from '@/lib/shared';
 import { SiteFooter } from '@/components/home/SiteFooter';
 
 export const metadata: Metadata = {
@@ -83,11 +83,18 @@ export default function AboutPage() {
 
         <h2 className={h2}>Who made it</h2>
         <p className={p}>
-          Made by{' '}
-          <a href="https://github.com/Rohit-Bhandari" className={linkClass} rel="noopener noreferrer">
-            Rohit Bhandari
+          Made by {author.name}, an ML engineer in Bangalore working on LLM systems, GraphRAG and evaluation. See the{' '}
+          <a href={author.portfolio} className={linkClass} rel="noopener noreferrer author">
+            portfolio
+          </a>{' '}
+          or{' '}
+          <a href={author.github} className={linkClass} rel="noopener noreferrer author">
+            GitHub profile
           </a>
-          . The{' '}
+          .
+        </p>
+        <p className={p}>
+          The{' '}
           <a href={repo} className={linkClass} rel="noopener noreferrer">
             source code
           </a>{' '}

@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { gitConfig } from '@/lib/shared';
+import { author, gitConfig } from '@/lib/shared';
 
 const linkClass =
   'underline decoration-fd-muted-foreground/50 underline-offset-4 hover:text-fd-foreground hover:decoration-fd-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fd-ring';
@@ -12,6 +12,12 @@ export function SiteFooter({ licences = true }: { licences?: boolean }) {
         <div className="space-y-1">
           <p className="m-0 font-semibold text-fd-foreground">AIConceptory</p>
           <p className="m-0">From zero to AI engineer. Free, and open source.</p>
+          <p className="m-0">
+            Made by{' '}
+            <a href={author.portfolio} className={linkClass} rel="noopener noreferrer author">
+              {author.name}
+            </a>
+          </p>
         </div>
         <ul className="m-0 flex list-none flex-wrap gap-x-6 gap-y-2 p-0">
           <li>

@@ -3,7 +3,7 @@ import { Provider } from '@/components/search/Provider';
 import './global.css';
 import 'katex/dist/katex.min.css';
 import { Instrument_Sans, JetBrains_Mono } from 'next/font/google';
-import { appName, siteUrl } from '@/lib/shared';
+import { author, appName, siteUrl } from '@/lib/shared';
 
 const instrumentSans = Instrument_Sans({
   subsets: ['latin'],
@@ -24,6 +24,8 @@ export const metadata: Metadata = {
   metadataBase: new URL(siteUrl()),
   title: { default: `${appName}: ${tagline}`, template: `%s | ${appName}` },
   description,
+  authors: [{ name: author.name, url: author.portfolio }],
+  creator: author.name,
   openGraph: {
     type: 'website',
     siteName: appName, // title and text come from the page itself

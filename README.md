@@ -6,6 +6,8 @@ A structured journey to understand, build and master artificial intelligence.
 
 Live site: https://aiconceptory.vercel.app
 
+Made by [Rohit Bhandari](https://rohit-bhandari.github.io/Online-Portfolio/), an ML engineer in Bangalore working on LLM systems, GraphRAG and evaluation.
+
 ## What it is
 
 AIConceptory is a free course site covering machine learning and AI engineering. It has 27 modules and 202 lessons, from Python and maths through classical ML, deep learning, LLMs, RAG, agents and production, to interview preparation.

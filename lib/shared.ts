@@ -11,6 +11,12 @@ export const gitConfig = {
   branch: 'main',
 };
 
+export const author = {
+  name: 'Rohit Bhandari',
+  portfolio: 'https://rohit-bhandari.github.io/Online-Portfolio/',
+  github: 'https://github.com/Rohit-Bhandari',
+};
+
 // The site's public address, used for share previews. NEXT_PUBLIC_SITE_URL wins (set it for a
 // custom domain); on Vercel the production domain is provided automatically at build time.
 export function siteUrl(env: Record<string, string | undefined> = process.env): string {
