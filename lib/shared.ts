@@ -13,8 +13,10 @@ export const gitConfig = {
 
 export const author = {
   name: 'Rohit Bhandari',
+  role: 'ML engineer: LLM systems, GraphRAG and evaluation',
   portfolio: 'https://rohit-bhandari.github.io/Online-Portfolio/',
   github: 'https://github.com/Rohit-Bhandari',
+  linkedin: 'https://www.linkedin.com/in/bhandari-rohit/',
 };
 
 // The site's public address, used for share previews. NEXT_PUBLIC_SITE_URL wins (set it for a

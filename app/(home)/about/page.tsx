@@ -86,10 +86,14 @@ export default function AboutPage() {
           Made by {author.name}, an ML engineer in Bangalore working on LLM systems, GraphRAG and evaluation. See the{' '}
           <a href={author.portfolio} className={linkClass} rel="noopener noreferrer author">
             portfolio
+          </a>
+          ,{' '}
+          <a href={author.linkedin} className={linkClass} rel="noopener noreferrer author">
+            LinkedIn
           </a>{' '}
           or{' '}
           <a href={author.github} className={linkClass} rel="noopener noreferrer author">
-            GitHub profile
+            GitHub
           </a>
           .
         </p>

@@ -12,6 +12,7 @@ import { getMDXComponents } from '@/components/mdx';
 import type { Metadata } from 'next';
 import { createRelativeLink } from 'fumadocs-ui/mdx';
 import { getPageImageUrl, gitConfig, siteUrl } from '@/lib/shared';
+import { AuthorLine } from '@/components/home/AuthorLine';
 import { LessonHeader } from '@/components/lesson/LessonHeader';
 import { PlannedLesson } from '@/components/lesson/PlannedLesson';
 import { MarkDone } from '@/components/lesson/MarkDone';
@@ -28,7 +29,7 @@ export default async function Page(props: PageProps<'/learn/[[...slug]]'>) {
   const markdownUrl = `${page.url}.md`;
 
   return (
-    <DocsPage toc={toc} full={page.data.full}>
+    <DocsPage toc={toc} full={page.data.full} footer={{ children: <div className="mt-6"><AuthorLine /></div> }}>
       <TrackVisit url={page.url} />
       <DocsTitle>{page.data.title}</DocsTitle>
       <DocsDescription className="mb-0">{page.data.description}</DocsDescription>

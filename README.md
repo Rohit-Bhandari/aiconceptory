@@ -6,7 +6,7 @@ A structured journey to understand, build and master artificial intelligence.
 
 Live site: https://aiconceptory.vercel.app
 
-Made by [Rohit Bhandari](https://rohit-bhandari.github.io/Online-Portfolio/), an ML engineer in Bangalore working on LLM systems, GraphRAG and evaluation.
+Made by [Rohit Bhandari](https://rohit-bhandari.github.io/Online-Portfolio/), an ML engineer in Bangalore working on LLM systems, GraphRAG and evaluation. Also on [LinkedIn](https://www.linkedin.com/in/bhandari-rohit/).
 
 ## What it is
 

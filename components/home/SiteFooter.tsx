@@ -1,5 +1,6 @@
 import Link from 'next/link';
-import { author, gitConfig } from '@/lib/shared';
+import { gitConfig } from '@/lib/shared';
+import { AuthorLine } from './AuthorLine';
 
 const linkClass =
   'underline decoration-fd-muted-foreground/50 underline-offset-4 hover:text-fd-foreground hover:decoration-fd-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fd-ring';
@@ -7,18 +8,12 @@ const linkClass =
 /** `licences={false}` on a page that already explains the licences itself. */
 export function SiteFooter({ licences = true }: { licences?: boolean }) {
   return (
-    <footer className="border-t border-fd-border py-10 text-sm text-fd-muted-foreground">
-      <div className="flex flex-col gap-6 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-1">
-          <p className="m-0 font-semibold text-fd-foreground">AIConceptory</p>
-          <p className="m-0">From zero to AI engineer. Free, and open source.</p>
-          <p className="m-0">
-            Made by{' '}
-            <a href={author.portfolio} className={linkClass} rel="noopener noreferrer author">
-              {author.name}
-            </a>
-          </p>
-        </div>
+    <footer className="pb-10 pt-6 text-sm text-fd-muted-foreground">
+      <AuthorLine />
+      <div className="mt-8 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <p className="m-0">
+          <span className="font-semibold text-fd-foreground">AIConceptory</span>: from zero to AI engineer. Free, and open source.
+        </p>
         <ul className="m-0 flex list-none flex-wrap gap-x-6 gap-y-2 p-0">
           <li>
             <a
@@ -26,7 +21,7 @@ export function SiteFooter({ licences = true }: { licences?: boolean }) {
               className={linkClass}
               rel="noopener noreferrer"
             >
-              GitHub
+              Source code
             </a>
           </li>
           <li>
@@ -42,7 +37,7 @@ export function SiteFooter({ licences = true }: { licences?: boolean }) {
         </ul>
       </div>
       {licences ? (
-        <p className="m-0 mt-6 max-w-[75ch]">
+        <p className="m-0 mt-4 max-w-[75ch]">
           Code is under the{' '}
           <a href="https://opensource.org/license/mit" className={linkClass} rel="noopener noreferrer">
             MIT licence
