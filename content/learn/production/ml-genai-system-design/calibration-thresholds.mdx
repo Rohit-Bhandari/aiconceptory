@@ -3,10 +3,233 @@ title: "Calibration, thresholds, trade-offs"
 description: "Set thresholds and discuss trade-offs."
 id: "23-calibration-thresholds"
 number: "23.11"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 11
+minutes: 25
 difficulty: advanced
 topics: ["Calibrating scores","Thresholds and business rules","Latency, cost, quality","Freshness and safety"]
 ---
+
+Ten things a second rush past on belt 4. Yoghurt pots, shoes, a broken umbrella. In the recycling plant, everything is sorted that people have thrown away. And now and then, there is a battery in between. If the crusher catches it, it burns. Three times last year, the fire brigade had to come.
+
+Now a camera hangs above the belt. Its model has practised on 40,000 pictures, and it is good. If it sees a battery, it says "92%". The team sets the line at 90%: from there on, the belt stops.
+
+On the first day, the belt stops every 17 seconds. A drinks can: "94%". A black plug: "97%". At noon, somebody switches the camera off.
+
+"The model is rubbish," says the shift manager. Aino looks at the numbers. The model is not rubbish. It is excellent. **But in the practice pictures, every second one showed a battery. On the belt, it is one in 2,000.** Nobody told the model. When it says "90%", it means: *in a world in which every second thing is a battery*.
+
+By the end of this lesson you will be able to:
+
+- turn a score into a real probability, also when the world is different from training,
+- draw lines between "let through", "have a look" and "stop", and give reasons in euros,
+- say when a rule should override the model,
+- decide between quick, cheap and good, and what happens if no answer comes.
+
+*What calibration means and how to repair it is in [lesson 2.6](/learn/classical-ml/ml-fundamentals/classification-metrics). How to find one line from the costs of two mistakes is in [lesson 2.5](/learn/classical-ml/ml-fundamentals/imbalanced-data). Here you build a system with it. The plant is invented, the studies are as of December 2026.*
+
+## Calibrating scores
+
+A model gives you two things: an **order** (this is more likely a battery than that) and a **number** (92%). The order is often excellent when the number is nonsense.
+
+When do you need the number? Whenever somebody *calculates* with it:
+
+| You want to | Order is enough | Number has to be right |
+|---|---|---|
+| Show the ten best | Yes | |
+| Have a person check the 800 most suspicious | Yes | |
+| Weigh the costs: stop or not? | | Yes |
+| Add up two predictions ("click" and "purchase") | | Yes |
+| Compare the scores of two models | | Yes |
+
+What does "right" mean? The easiest comparison is the weather forecast:
+
+<VideoEmbed id="cTzByr4BNqs" title="How to judge somebody who is never certain" credit="Clickstruck" start={92} end={125} />
+
+### Batteries are rarer than in training
+
+In training, one often takes as many batteries as other things, so that the model learns something. This is fine. But afterwards, the score has to be converted:
+
+```python
+def real(score, share, trained=.5):                              # what a score means if batteries are rarer than in training
+    odds = score / (1 - score) * (share / (1 - share)) / (trained / (1 - trained))
+    return odds / (1 + odds)
+for score in (.5, .9, .99, .999):
+    print(f"the model says {score:.1%}: really {real(score, 1 / 2000):6.2%}, in January {real(score, 1 / 400):6.2%}")
+# the model says 50.0%: really  0.05%, in January  0.25%
+# the model says 90.0%: really  0.45%, in January  2.21%
+# the model says 99.0%: really  4.72%, in January 19.88%
+# the model says 99.9%: really 33.32%, in January 71.46%
+```
+
+So "90%" really means less than half a percent. That is why the belt stopped all the time. And note the last column: after Christmas, children throw away broken toys, and there are five times as many batteries. **The same picture, the same score, and another meaning.** If you know how often something occurs, you can simply change this one number, without training again.
+
+How do you find out the share of this month? Not from what the model finds, that would be circular. But by drawing 2,000 objects at random and having them sorted by hand. Or better: from the week's count at the end of the plant.
+
+### Right for whom?
+
+A model can be right on average and wrong everywhere. "2% on average" is correct if it says 1% for batteries in toys, where it is 3%, and 3% for those in tools, where it is 1%. So check **per group**: per belt, per shift, per type of rubbish.
+
+And check it **at the place where the number is used**. This is a finding from 2026 that surprises many people: a model can be perfectly calibrated, and its number is still wrong when it arrives. Because something has been selected in between.
+
+```python
+import random
+r = random.Random(3)
+pictures = [(p, r.random() < p) for p in (r.betavariate(.3, 6) for _ in range(300_000))]      # (what the model says, is it a battery?)
+def compare(name, some):
+    print(f"{name:32s} model says {sum(p for p, _ in some) / len(some):5.1%}, is {sum(b for _, b in some) / len(some):5.1%}")
+compare("all pictures", pictures)
+compare("above 20%", [x for x in pictures if x[0] > .2])
+passed = [(p, b) for p, b in pictures if not (b and r.random() < .7)]                        # a metal detector has taken out 70% of the batteries before
+compare("above 20%, after the detector", [x for x in passed if x[0] > .2])
+# all pictures                     model says  4.8%, is  4.7%
+# above 20%                        model says 29.7%, is 29.2%
+# above 20%, after the detector    model says 29.0%, is 10.9%
+```
+
+The model has not got any worse. But the detector *before* it has already taken out most of the batteries. What still arrives is mostly harmless. In the study, a company corrected the scores at the last station again, and the error there fell by 60 to 80%. *Measure where the decision is made, not where the model ends.*
+
+## Thresholds and business rules
+
+"From what score on do we act?" is not a question for the model. It is a question about money, people and rules. And there are nearly always **three** possibilities, not two:
+
+> let through · have somebody look · stop
+
+<VideoEmbed id="cTzByr4BNqs" title="Our choice, not the machine's" credit="Clickstruck" start={132} end={152} />
+
+So you need two lines. Where do they go? Put the costs next to each other. A battery that gets through costs 500 euros on average (most do not burn, a few burn for 100,000). A stop costs 60. A look at the picture costs 0.50, and the person overlooks one in twenty.
+
+| If the chance of a battery is | Let through | Have a look | Stop |
+|---|---|---|---|
+| 0.01% | **0.05** | 0.51 | 60 |
+| 0.2% | 1.00 | **0.66** | 60 |
+| 10% | 50 | **9** | 60 |
+| 90% | 450 | 74 | **60** |
+
+In each row, the cheapest one wins. So: from about 0.1% on, somebody looks. From about 70% on, the belt stops at once. Do you notice how low the first line is? 0.1%! With such unequal costs, "50%" would be absurd.
+
+**It only works like this if the numbers are right.** With uncorrected scores, the line of 0.1% means: a person looks at 13,600 pictures an hour.
+
+### If there are not enough people
+
+One person manages 800 pictures an hour. In January, with the same line, it would be 1,400. What now?
+
+Here, many people make a mistake: they leave the line, because it was "calculated correctly". Then a queue builds up, and *chance* decides what gets looked at. The most dangerous picture waits behind 600 harmless ones.
+
+So: **if people are scarce, it is no longer the price that sets the line, but the number of people.** Raise the first line until 800 are left. Then the most suspicious 800 are looked at. This costs a few batteries, but fewer than chance does. And it gives you a number for the management: "A second person in January would save us about 150 euros an hour."
+
+### When a rule beats the model
+
+Some things you do not want to leave to a probability:
+
+- **Always stop:** if the fire sensor reports heat. No matter what the camera says.
+- **Never decide alone:** below 20 pictures of a new kind of object, a person always looks.
+- **Upper limit:** the belt stops at most 200 times an hour because of the model. After that, somebody has to be called. A broken camera must not paralyse the plant.
+
+Keep such rules *outside* the model: readable, few, each with an owner and a reason. And count how often they apply. A rule that applies 200 times a day is no exception, but something that the model should learn.
+
+### Play with it
+
+Three switches: what the model believes, and the two lines. How cheap can you get?
+
+<TwoLines />
+
+What did you find?
+
+- **Uncorrected, everything is bad.** With the best two lines, it costs 7,100 euros an hour. Corrected: 1,900. Without a single new picture, only through one formula.
+- **In a normal month,** the two lines are where the table put them: 0.1% and 70%.
+- **In January, the correct numbers make it worse at first.** 1,406 pictures, nearly half of them nobody looks at. Only when you raise the first line to 0.3% does it become the cheapest.
+- **The upper line hardly matters.** Between 50% and 90%, almost nothing changes. The lower one decides. Say this in the interview: it shows that you know where it is worth arguing.
+
+## Latency, cost, quality
+
+Between the camera and the flap, there is one second. The large model needs 400 milliseconds per picture, the small one 20. Ten things a second come past. The large one is too slow for that, and four of them would be too expensive.
+
+You can have any two of these three: quick, cheap, good. Or you do it like this: **the small one looks at everything. The large one only at what the small one is unsure about.**
+
+<VideoEmbed id="-z7tR_ILFAY" title="First the small one, then the large one" credit="Get Nybble" start={42} end={76} />
+
+This is called a **cascade**. The video is about a chatbot, the idea is the same. What it costs depends on a single number: the share that is passed on.
+
+| Passed on | Time on average | Batteries overlooked |
+|---|---|---|
+| 0% (only the small one) | 20 ms | 9 of 100 |
+| 5% | 40 ms | 3 of 100 |
+| 20% | 100 ms | 2.6 of 100 |
+| 100% (only the large one) | 420 ms | 2.5 of 100 |
+
+*(Invented. How steep the curve is depends on how good the small one is.)*
+
+The first 5% bring nearly everything. And here is the connection with the beginning: a cascade only works if the small one *knows when it is unsure*. A small model that is wrong and says "99%" passes nothing on. **So the small one needs calibration more than the large one does.**
+
+And what does "unsure" mean? Not "near 50%", as most people think. A picture with 30% is looked at by a person anyway, whatever the large model says. **Unsure means: near the line where the decision changes.** On belt 4, this is 0.1%. Whoever passes on the pictures around 50% spends the time and gains nothing. You can try this out in the notebook.
+
+One more trap: the average is 40 milliseconds, but whatever goes through both takes 420. If ten uncertain things come at once, there is a queue. So plan for the slowest, and set an upper limit for how many may be passed on.
+
+In the interview, a trade-off is not "It depends". It is a sentence with a price:
+
+> "I'd take the cascade. It costs 40 instead of 20 milliseconds on average, and finds two thirds of the batteries that the small one overlooks. If we had only 100 milliseconds in total, I'd stay with the small one, and lower the line for the person instead."
+
+## Freshness and safety
+
+A line that is right today becomes wrong, without anybody touching it. Because the world moves, and the line does not.
+
+**What do you look at every day?** Not the accuracy, because you only find that out weeks later. But this:
+
+1. **Average of the scores against what is really there.** If the model says on average 0.05%, but at the end of the plant 0.2% are found, something is wrong. This is the quickest check, and it needs a single number.
+2. **How many are in each of the three groups?** If "have a look" suddenly doubles, either the world has changed, or the camera has.
+3. **How often do people disagree?** If they press "harmless" for nearly everything above the second line, it is too low.
+
+When something is off, there is an order from quick to slow: **first the share, then the calibration, then the lines, and only then a new model.** The first takes a minute. Most people begin with the last one.
+
+### And if no answer comes?
+
+The camera is dirty. The computer is restarting. The answer takes two seconds. What does the belt do?
+
+There are two possibilities, and you have to choose *beforehand*:
+
+- **When in doubt, let through** (fail open). The belt runs on. Right if a stop is expensive and a mistake harmless.
+- **When in doubt, stop** (fail closed). Right if a mistake is dangerous.
+
+At the plant: after two pictures without an answer, everything goes to the person. After ten, the belt runs at half speed. After a minute, it stops. Such a *staircase* is nearly always better than a switch.
+
+And do not forget the old model: a line belongs to **one** version. A new model with the same line is a different system. Its "70%" is not the 70% of the old one. So model, correction and lines are a package, are tested together, and go back together.
+
+### How it sounds in the interview
+
+> "The model gives an order. For the decision, I need real probabilities, as we weigh costs. So I'd convert for the real share, and check it per group, at the place where we decide.
+>
+> Then two lines: below 0.1% let through, above 70% stop, in between a person looks. I get this from the costs: 500 for a miss, 60 for a stop, 50 cents for a look. If there are too many for the team, I raise the lower line until it fits, and tell the management what that costs.
+>
+> The heat sensor overrides everything. And if no answer comes, somebody looks, and after a minute the belt stops.
+>
+> Every day I compare what the model says on average with what was really there. If that drifts apart, I adjust the share first. A new model comes last."
+
+**And at belt 4?** Aino wrote one line of code. On the next day, the belt stopped 18 times an hour instead of 211. On the screen next to it, small pictures appeared, about nine a minute, and somebody pressed "yes" or "no". In January, a second person came for three weeks. The management had asked why. "Because they save us 150 euros an hour," said the shift manager, "and because every hour, one battery less gets into the crusher." There has not been a fire since. He now calls the camera "our colleague". But on the wall, there is still a large red button, and nobody would ever think of connecting it to a model.
+
+## Notebook
+
+In the notebook, you build belt 4 yourself. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- train a small model with half batteries, and convert its scores,
+- find the two lines by trying them out, and compare them with the formula,
+- let January come, and see what repairs what,
+- build a cascade, and find out which pictures are worth passing on.
+
+<OpenInColab notebook="notebooks/system-design/calibration-thresholds.ipynb" />
+
+### Common mistakes
+
+- **Taking the score for a probability,** although the training was balanced.
+- **50% as the line,** because it is in the middle.
+- **Only two possibilities,** although a person could look.
+- **Passing on what is near 50%** instead of what is near the line.
+- **Leaving the line** when there are not enough people.
+- **Calibrating at the model** and not where the decision is made.
+- **A rule in the model** instead of next to it.
+- **A new model with the old line.**
+- **Not having decided** what happens if no answer comes.
+
+## Interview questions
+
+<InterviewQA lesson="23-calibration-thresholds" />

@@ -1,0 +1,331 @@
+{
+  "lesson": "23-calibration-thresholds",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "block-check-or-let-through",
+      "tier": "must",
+      "question": "Two million accounts a day, 1% of them fake. A model gives each one a probability, and it is right. You can block, have somebody check, or let through. Blocking a real person costs 5, a fake that gets through 20, a check 1. The checkers recognise 95% of the fakes, and manage 100,000 a day. Where do you draw the lines?",
+      "tests": "Three costs as functions of p; intersections; 1/19 and 2/3; then budget; shadow price; which binds; simulate; estimate from data; monitor; group.",
+      "answer": "**For each account, I calculate what each of the three possibilities costs, and take the cheapest. That gives two lines: 5.3% and 67%. Then I count whether the checkers can manage it. If not, the number of people sets the lower line, and no longer the price.**\n\n**What does an account with probability p cost?**\n\n| Possibility | Cost |\n|---|---|\n| Let through | 20 × p |\n| Have it checked | 1 + 5% × 20 × p = 1 + p |\n| Block | 5 × (1 - p) |\n\n- Checking beats letting through if 20p is more than 1 + p. So from **p = 1/19 = 5.3%** on.\n- Blocking beats checking if 5 - 5p is less than 1 + p. So from **p = 2/3** on.\n\nThis is all the mathematics. What matters: *it only works because the probabilities are right.* If they were not, I would convert them first.\n\n**Is it enough for the checkers?** This depends on how good the model is:\n\n```python\nfrom statistics import NormalDist\nfrom math import log\nN, accounts, fake = NormalDist(), 2_000_000, .01\ndef day(look, block, d):                                        # d: how well the model separates the two\n    z = lambda p: (log(p / (1 - p)) - log(fake / (1 - fake)) + d * d / 2) / d\n    bad = lambda a: accounts * fake * N.cdf(d - a); good = lambda a: accounts * (1 - fake) * N.cdf(-a)\n    a, b = z(look), z(block); checks = bad(a) + good(a) - bad(b) - good(b)\n    through = accounts * fake - bad(b) - .95 * (bad(a) - bad(b))\n    return checks, 20 * through + 5 * good(b) + checks\nfor name, d in ((\"good model\", 3.0), (\"weaker model\", 1.8)):\n    checks, cost = day(1 / 19, 2 / 3, d); print(f\"{name:12s} {checks:7,.0f} checks a day, {cost:7,.0f} in total\")\nprint(\"weaker model, and only 40,000 checks possible:\")\nlook = next(p / 1000 for p in range(53, 600) if day(p / 1000, 2 / 3, d)[0] <= 40_000); c = day(look, 2 / 3, d)\nprint(f\"look from {look:.1%} on: {c[0]:,.0f} checks, {c[1]:,.0f} in total, {c[1] - cost:,.0f} a day more\")\n# good model    45,696 checks a day, 130,009 in total\n# weaker model  73,174 checks a day, 290,507 in total\n# weaker model, and only 40,000 checks possible:\n# look from 8.5% on: 39,476 checks, 299,195 in total, 8,687 a day more\n```\n\nWith 100,000 checks a day, there are enough people, even with a weaker model. This is worth saying: *the limit in the task does not bind here.* But if half the team is ill, I have to raise the line. And the last number is a gift: it says **what the missing people are worth**. I take it to the management.\n\n**Do I then also move the upper line?** Yes, slightly. If a check is scarce, it is really worth more than 1. So I block a bit earlier. I would calculate both together, with the real distribution from last week, and simply try out all pairs.\n\n**What else has to be clarified?**\n- Is a blocked real person really only worth 5? If they tell others about it, or it is somebody with a business account, a different line applies there.\n- What happens to the \"blocked\" ones? With a way to complain, a mistake becomes cheaper.\n- I leave a few hundred above the upper line to the checkers *anyway*. Otherwise, I never find out whether blocking is right.",
+      "followUps": [
+        "The checkers are on strike tomorrow. What do you do with your lines?",
+        "The share of fakes rises to 3%. Which of the two lines moves?",
+        "How do you find out that the 20 is wrong?"
+      ],
+      "mistakes": [
+        "Only one line.",
+        "Ignoring the checkers' limit.",
+        "Not writing down the costs as a function of the probability."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2601.05974",
+        "https://arxiv.org/abs/2609.09235",
+        "https://towardsdatascience.com/the-threshold-is-a-price-not-a-percentage/",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/calibration-thresholds"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/tune-fraud-threshold-under-review-capacity-and-costs"
+        }
+      ]
+    },
+    {
+      "id": "which-of-the-three-lines",
+      "tier": "must",
+      "question": "A shop sends vouchers to people for whom a model says: will buy. 4% buy anyway, without a voucher. A purchase brings 50, a voucher that is sent for nothing costs 1. Three lines are possible: A finds 70% of the buyers with 12% false alarms, B 55% with 5%, C 80% with 20%. Which one do you take?",
+      "tests": "Compute per 100k; C best by formula; why; but uplift trap: buyers would buy anyway; cost of voucher on them; uncertainty of numbers; need experiment; budget; sensitivity.",
+      "answer": "**According to the calculation, C, the most generous one, because a found buyer is worth 50 times as much as a wasted voucher. But then I would say straight away that the calculation answers the wrong question: these people buy anyway.**\n\n**First the calculation, for 100,000 people:**\n\n```python\npeople, buyers, gain, waste = 100_000, .04, 50, 1\nfor name, found, false in ((\"A\", .70, .12), (\"B\", .55, .05), (\"C\", .80, .20)):\n    plus, minus = people * buyers * found * gain, people * (1 - buyers) * false * waste\n    print(f\"{name}: {plus:8,.0f} - {minus:6,.0f} = {plus - minus:8,.0f}\")\nprint(\"from C on, more people are only worth it if at least 1 in\", round(1 + gain / waste), \"of the additional ones buys\")\n# A:  140,000 - 11,520 =  128,480\n# B:  110,000 -  4,800 =  105,200\n# C:  160,000 - 19,200 =  140,800\n# from C on, more people are only worth it if at least 1 in 51 of the additional ones buys\n```\n\nThe rule behind it: write to everybody whose chance is above 1 in 51, that is about 2%. As 4% already buy *on average*, nearly everybody is worth it. So one should even test a line more generous than C.\n\n**Now the catch.** The task says: 4% buy without a voucher. The model looks for exactly those. So we give a voucher to somebody who was going to buy anyway. That does not bring 50, but *costs* the voucher.\n\n| Person | Without | With | Brings |\n|---|---|---|---|\n| Regular | Buys | Buys | Costs 1 |\n| Undecided | No | **Buys** | 50 |\n| Not interested | No | No | Costs 1 |\n| Annoyed | Buys | Leaves | Harms |\n\nThe model finds the first row. We want the second.\n\n**What would I do?** Draw lots: half of the chosen people get no voucher. After four weeks, I compare. *Only the difference* counts. My guess is that perhaps a tenth of the calculated amount remains. With this data, I can train a model that predicts the difference instead of the purchase.\n\n**How certain is the calculation itself?** The 70%, 55% and 80% come from a sample. With 400 buyers in it, \"80%\" wobbles by about 2 points. A and C are 12,000 apart. I would draw the sample 1,000 times with replacement, and count how often C wins. If it is 95 of 100, it is enough for this decision.\n\n**My answer:** \"C, if I believe the formula. But I don't believe it before I've seen a group without a voucher.\"",
+      "followUps": [
+        "The voucher budget is only enough for 10,000 people. What changes?",
+        "How do you train a model that predicts the difference?",
+        "The 50 is an average. Some buy for 5, others for 500. And now?"
+      ],
+      "mistakes": [
+        "Only naming the largest number.",
+        "Not noticing that these people buy anyway.",
+        "Choosing the line with the fewest false alarms."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2608.26804",
+        "https://towardsdatascience.com/the-threshold-is-a-price-not-a-percentage/",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/calibration-thresholds"
+      ],
+      "reported": [
+        {
+          "company": "Stripe",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/choose-threshold-under-costs-and-uncertainty"
+        }
+      ]
+    },
+    {
+      "id": "a-better-model-and-chaos",
+      "tier": "must",
+      "question": "The new model is clearly better in the test: AUC 0.93 instead of 0.90. You swap it in, and leave everything else as it was. The next day, three times as many cases are stopped. What has happened?",
+      "tests": "AUC blind to scale; threshold belongs to version; distribution of scores; checks: share above line, calibration; fix: match rate or recompute; process: package; shadow; downstream consumers.",
+      "answer": "**The new model sorts better, but its numbers mean something different. The line \"0.8\" belonged to the old model. AUC only looks at the order. It does not notice if all the numbers have moved up.**\n\n**An example:**\n\n```python\nold = [.10, .30, .55, .70, .85, .90]; new = [.40, .82, .60, .85, .95, .97]; bad = [0, 0, 1, 0, 1, 1]\ndef auc(s): pairs = [(a, b) for a, x in zip(s, bad) for b, y in zip(s, bad) if x and not y]; return sum(a > b for a, b in pairs) / len(pairs)\nstretched = [.6 + .4 * s for s in old]\nfor name, s in ((\"old\", old), (\"old, but stretched\", stretched)):\n    print(f\"{name:20s} AUC {auc(s):.2f}, average {sum(s) / 6:.2f}, above 0.8: {sum(x >= .8 for x in s)}\")\n# old                  AUC 0.89, average 0.57, above 0.8: 2\n# old, but stretched   AUC 0.89, average 0.83, above 0.8: 4\n```\n\nThe same order, the same AUC, and yet twice as many above the line.\n\n**Why does something like this happen?** Usually for a harmless reason: the new one was trained with a different share of bad cases, with other weights for the classes, or it is a network instead of trees, and those like to be too sure of themselves.\n\n**What I do straight away:** back to the old one. As a *pair*: old model with old line. Then have a look:\n\n| Question | How |\n|---|---|\n| How many are above the line, old and new, for the same cases? | Both on yesterday's data |\n| If the new one says 0.8, how often is it true? | On cases with a known result |\n| Is it like this everywhere, or only in one group? | The same per country, per product |\n\n**Two ways to repair it**\n1. **The honest one:** calibrate the new one, that is, convert its numbers so that 0.8 means 80%. Then recalculate the line from the costs. It then also holds for the *next* model.\n2. **The quick one:** choose the new line so that just as many are stopped as before. This is safe for the team that checks. With a better model, there are more right ones among them. I would begin with this, and then move the line slowly.\n\n**So that it does not happen again**\n- Model, conversion and line are **one package** with one number. It is not possible to swap only one of them.\n- Before each change, both run side by side for a week. An alarm comes if the share above the line changes by more than a tenth.\n- I ask who *else* uses the number. Often there is a report or another team that has \"above 0.8\" somewhere in its code. Nobody knows about it, until it breaks.",
+      "followUps": [
+        "The new one stops just as many, but different ones. Is that all right?",
+        "How do you calibrate if the right answers only come after 60 days?",
+        "Another team uses your number. How do you inform them?"
+      ],
+      "mistakes": [
+        "Looking for a mistake in the model.",
+        "Shifting the line by feel.",
+        "Concluding from the AUC that everything can stay as it is."
+      ],
+      "sources": [
+        "https://medium.com/data-science-collective/calibration-in-production-ml-why-confidence-scores-lie-03f646796a35",
+        "https://prachub.com/interview-questions/why-can-a-model-have-excellent-discrimination-but-terrible-calibration",
+        "https://prachub.com/interview-questions/what-is-the-difference-between-an-uncalibrated-decision-score-from-a-classifier-and-a-true-posterior-probability",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/calibration-thresholds"
+      ],
+      "reported": []
+    },
+    {
+      "id": "top-ten-percent-or-from-0-6",
+      "tier": "must",
+      "question": "A new function is to be recommended to people. There is an interest score between 0 and 1 for each one, most of them are low. You may write to at most 200,000 people a week, and each message costs something. Do you take \"the top 10%\" or \"everybody above 0.6\"?",
+      "tests": "Two constraints: worth it (b(s)*m>c) and capacity; min of both; percentile vs absolute behaviours over time; estimate b(s) isotonic; incremental; stability; backtest; fatigue.",
+      "answer": "**Neither by itself. \"The top 10%\" always finds 10%, even if nobody is interested. \"Above 0.6\" always finds the interested ones, even if there are two million. I need both: it has to be worth it, and it has to be feasible.**\n\n**What does each of them do when the world changes?**\n\n| What happens | \"Top 10%\" | \"Above 0.6\" |\n|---|---|---|\n| Interest drops, the summer holidays | Writes to people who do not want it | Writes to fewer. Good |\n| A lot of new people | Writes to more | Writes to more, perhaps too many |\n| New model with other numbers | Goes on as before | Breaks |\n\n**So first: from which score on is it worth it?** For this, I need to know what a score *brings*. I look at past messages: in groups of 0.05, how many people used the function, *more than without a message*? This gives a staircase. I smooth it so that it only goes up, because a higher score should not bring less.\n\nThen: worth it if **additional users × value > cost of the message**. And in the cost, I put not only the 0.01 for sending, but also that one in 500 switches off notifications. *That is the expensive part.*\n\n**Then the limit:** sort everybody above this line by what they bring, and take at most 200,000.\n\n```python\ndef choose(people, brings, value, cost, limit):                    # people: score -> how many; brings: score -> additional users per message\n    worth = [s for s in sorted(people, reverse=True) if brings[s] * value > cost]; left, plan = limit, []\n    for s in worth:\n        n = min(left, people[s]); left -= n; plan += [(s, n)] if n else []\n    return plan\nbrings = {.9: .080, .7: .050, .5: .020, .3: .006, .1: .001}\nnormal = {.9: 20_000, .7: 90_000, .5: 400_000, .3: 900_000, .1: 1_500_000}; summer = {s: n // 5 for s, n in normal.items()}\nprint(\"normal:\", choose(normal, brings, 5, .06, 200_000)); print(\"summer:\", choose(summer, brings, 5, .06, 200_000))\n# normal: [(0.9, 20000), (0.7, 90000), (0.5, 90000)]\n# summer: [(0.9, 4000), (0.7, 18000), (0.5, 80000)]\n```\n\nIn a normal week, the *limit* decides. In summer, what it brings does. A single rule would have been wrong in one of the two weeks.\n\n**So that the line does not jump from week to week:** I calculate it from the last six weeks, not from one. If the change is smaller than the wobble, I leave it.\n\n**And I check whether it is right.** Every week, 2% of the messages go to people *just below* the line, and 2% just above it get none. If those below bring just as much, my line is in the wrong place. This costs hardly anything, and is the only way to find out.",
+      "followUps": [
+        "The same person is at the top every week. What do you do?",
+        "What changes if the scores are mostly high instead of low?",
+        "How do you measure \"additional\" users?"
+      ],
+      "mistakes": [
+        "Choosing one of the two and defending it.",
+        "Only counting the cost of sending.",
+        "Never writing to anybody below the line."
+      ],
+      "sources": [
+        "https://towardsdatascience.com/the-threshold-is-a-price-not-a-percentage/",
+        "https://prachub.com/interview-questions/how-would-you-set-a-threshold-to-hit-a-95percent-recall-floor-or-a-1-000-alert-daily-review-capacity",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/calibration-thresholds"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/select-interest-thresholds-under-skewness-and-cost"
+        }
+      ]
+    },
+    {
+      "id": "one-number-against-overconfidence",
+      "tier": "often",
+      "question": "A network that sorts into classes is too sure of itself. You may only change a single number to repair it. Derive the method and write it. What can it repair, and what not?",
+      "tests": "Temperature scaling: softmax(z/T); NLL; gradient; convex in 1/T; val set; argmax unchanged; code; ECE before/after; limits: groups, shift, ordering; don't fit on train.",
+      "answer": "**I divide all outputs by a number T before they are turned into probabilities. If T is greater than 1, everything becomes more cautious. T is chosen so that the probabilities fit the right answers as well as possible, on data that the network has not trained with. The order stays the same, and so does the accuracy.**\n\n**The derivation.** With b = 1/T, the probability of class i is: exp(b × output i), divided by the sum over all classes. For one example with the right class y, the loss is:\n\n*loss = -b × output(y) + log(sum of exp(b × output))*\n\nDerived with respect to b:\n\n*slope = (average output, weighted by the probabilities) - output(y)*\n\nThis can be read: if the network trusts itself too much, the weighted average is higher than the output of the right class. So b has to go down. And since the loss is curved like a bowl in b, there is only *one* lowest point. It is found quickly.\n\n```python\nimport math, random\ndef soft(z, b):\n    m = max(z); e = [math.exp(b * (v - m)) for v in z]; s = sum(e); return [v / s for v in e]\ndef fit(data, steps=300, rate=.05):                                   # data: (outputs, right class). Not from training!\n    b = 1.0\n    for _ in range(steps):\n        slope = sum(sum(p * v for p, v in zip(soft(z, b), z)) - z[y] for z, y in data) / len(data)\n        b = max(1e-3, b - rate * slope)\n    return 1 / b\ndef report(data, T):\n    sure = [max(soft(z, 1 / T)) for z, _ in data]; right = [z.index(max(z)) == y for z, y in data]\n    return f\"on average {sum(sure) / len(sure):.0%} sure, {sum(right) / len(right):.0%} right\"\n\nr = random.Random(1); data = []\nfor _ in range(3000):\n    true = [r.gauss(0, 1.2) for _ in range(5)]; y = r.choices(range(5), soft(true, 1))[0]; data.append(([2.5 * v for v in true], y))      # 2.5 times too loud\nT = fit(data[:1500]); print(f\"T = {T:.2f}\"); print(\"before:\", report(data[1500:], 1)); print(\"after: \", report(data[1500:], T))\n# T = 2.44\n# before: on average 74% sure, 49% right\n# after:  on average 51% sure, 49% right\n```\n\nIt nearly finds the 2.5 that I had built in. The accuracy is the same, only the certainty now fits.\n\n**What can it repair?** The typical case: a large network, trained for a long time, is *too sure everywhere, by the same factor*. For this, one number is enough. And because it is only one, a few hundred examples suffice, and hardly anything can go wrong.\n\n**What can it not repair?**\n- *Too sure in one group, too unsure in another.* One T for all makes it right on average and wrong for both. Then one T per group, if there is enough data.\n- *Wrong order.* If the network confuses cats with dogs, it still does so afterwards, only more modestly.\n- *Something completely new.* A picture of a toaster still gets \"cat, 70%\". T was only learned on cats and dogs.\n- *A changed world.* If the share of the classes changes, that needs another correction.\n\n**The most frequent mistake:** choosing T with the training data. There, the network is nearly always right, so T becomes about 1, and nothing is repaired.",
+      "followUps": [
+        "Why is it curved like a bowl in 1/T, but not necessarily in T?",
+        "How does this work with a yes/no model?",
+        "What do you do with a language model whose outputs you cannot see?"
+      ],
+      "mistakes": [
+        "Fitting T on the training data.",
+        "Claiming that it improves the accuracy.",
+        "One T for groups that are different."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/implement-temperature-scaling-and-ece-for-logit-calibration",
+        "https://arxiv.org/abs/2601.08345",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/calibration-thresholds"
+      ],
+      "reported": [
+        {
+          "company": "NewsBreak",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/derive-and-implement-calibration-via-temperature-scaling"
+        }
+      ]
+    },
+    {
+      "id": "ten-machines-one-number",
+      "tier": "often",
+      "question": "The predictions of a model are spread over ten machines. You want to know how well calibrated it is overall, without collecting everything in one place. What does each machine send, and how do you put it together?",
+      "tests": "Mergeable sums per bin: n, sum conf, sum correct; not average of ECEs; edge bins; empty; weighted; code; exactness ints; also quantile bins harder; per group.",
+      "answer": "**Each machine sends three numbers per drawer: how many, the sum of the certainties, and how many were right. These can simply be added up. What does not work: calculating the finished result on each machine and taking the average.**\n\n**What is being measured?** Sort all predictions by certainty into drawers, for example ten: 0 to 10%, 10 to 20% and so on. In each drawer, compare: how sure was the model on average, and how often was it right? The differences, weighted by the size of the drawer, are the *calibration error*.\n\n```python\nfrom math import fsum\ndef drawer(p, drawers=10): return min(drawers - 1, int(p * drawers))            # 1.0 belongs to the last one\ndef machine(rows, drawers=10):                                                 # rows: (certainty, right?)\n    out = [[0, 0.0, 0] for _ in range(drawers)]\n    for p, ok in rows:\n        if not 0 <= p <= 1: raise ValueError(p)\n        d = out[drawer(p, drawers)]; d[0] += 1; d[1] += p; d[2] += ok\n    return out\ndef together(parts): return [[sum(p[i][0] for p in parts), fsum(p[i][1] for p in parts), sum(p[i][2] for p in parts)] for i in range(len(parts[0]))]\ndef error(sums):\n    n = sum(d[0] for d in sums); return sum(abs(d[1] - d[2]) for d in sums) / n if n else None\n\nA = [(.85, True)] * 4; B = [(.85, True)] * 2 + [(.85, False)] * 2                # the first machine was lucky, the second was not\nprint(\"each on its own:\", round(error(machine(A)), 3), round(error(machine(B)), 3), \"  average:\", round((error(machine(A)) + error(machine(B))) / 2, 3))\nprint(\"put together properly:\", round(error(together([machine(A), machine(B)])), 3))\nprint(\"empty machine changes nothing:\", error(together([machine(A), machine([])])) == error(machine(A)), \"  nothing at all:\", error(machine([])))\n# each on its own: 0.15 0.35   average: 0.25\n# put together properly: 0.1\n# empty machine changes nothing: True   nothing at all: None\n```\n\n**Why is the average wrong?** On machine 1, the model was too modest, on machine 2 too sure. Together, the two nearly cancel each other out. The average of the errors does not see this, because \"too much\" and \"too little\" have both become positive. *So first add up, then take the difference.*\n\n**What I would pay attention to**\n- **The same drawers everywhere.** Agree on them beforehand, not on each machine \"by its own data\".\n- **The edges.** Does 0.8 belong to the lower or the upper one? It does not matter, as long as it is the same everywhere. And 1.0 must not end up in an eleventh drawer.\n- **Machines that answer twice.** After a failure, something is sent again. So each part gets a number, and counts once.\n- **Rounding.** The numbers of pieces are whole numbers, and exact. With the certainties, the order of adding makes a tiny difference. If the result has to be the same to the last digit, I send them as whole numbers in millionths.\n\n**How large is it?** 30 numbers per machine, no matter whether it has a thousand or a billion predictions. That is why I would *always* send them along, per country and per kind of customer. An overall error of 1% often hides a group with 15%.\n\n**And is the number itself any good?** It depends on the number of drawers. With few examples, it is never zero, even with a perfect model. So I also state how many were in each drawer, and show the curve instead of only the one number.",
+      "followUps": [
+        "Now each drawer is to contain the same number of examples. What does this change?",
+        "How do you calculate a range of uncertainty from these sums?",
+        "Can you calculate the AUC in the same way?"
+      ],
+      "mistakes": [
+        "Averaging the finished errors.",
+        "Different drawers on each machine.",
+        "Not handling an empty drawer."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/implement-expected-calibration-error-with-equal-width-bins-and-per-bin-statistics",
+        "https://medium.com/data-science-collective/calibration-in-production-ml-why-confidence-scores-lie-03f646796a35",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/calibration-thresholds"
+      ],
+      "reported": [
+        {
+          "company": "Inception",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/compute-expected-calibration-error-across-data-shards"
+        }
+      ]
+    },
+    {
+      "id": "this-order-will-be-late",
+      "tier": "often",
+      "question": "At the moment of ordering, a delivery service wants to know whether the meal will arrive late. You have a model that says \"70%\". What does the company do with it, and where is the line?",
+      "tests": "Action first: several actions with different costs/effects; each own threshold; intervention effect; displayed ETA; capacity; feedback changes label; evaluate by experiment; calibration by hour; time split.",
+      "answer": "**There is no line before somebody has said what happens then. \"Late\" is not a decision. Usually there are several possible actions, and each has its own line. So I begin with the actions, not with the model.**\n\n**What could one do?**\n\n| Action | Costs | Helps in | Worth it from |\n|---|---|---|---|\n| Show a later time | A few people do not order | Nearly all cases | Low |\n| Send a second courier | 4 euros | Half of the cases | High |\n| Tell the kitchen \"please first\" | Another order gets later | A third | Medium |\n| Send a voucher straight away | 5 euros | Not against lateness, but against anger | Very high |\n\n**The line for each one:** worth it if *chance × what a delay costs × how often the action helps* is greater than its price.\n\n```python\ndelay = 12                                                              # what a late order costs on average: refund, complaint, a lost customer\nfor name, price, helps in ((\"later time\", .30, .80), (\"kitchen first\", 1.00, .33), (\"second courier\", 4.00, .50), (\"voucher\", 5.00, .25)):\n    line = price / (delay * helps); print(f\"{name:15s} from {line:4.0%} on\" if line < 1 else f\"{name:15s} never\")\n# later time      from   3% on\n# kitchen first   from  25% on\n# second courier  from  67% on\n# voucher         never\n```\n\nThe last line is often a surprise. \"Never\" is a result as well.\n\n**And now the third column, \"helps in\".** Nobody knows this number, and everybody forgets it. The model says who *will be* late. It does not say whom one *can help*. An order that is late because the restaurant is on fire is late with two couriers as well. So I would try out each action on a small random part, and measure how much it brings, separately for \"kitchen is slow\" and \"nobody is there to drive\".\n\n**What do the couriers allow?** On Friday at 7 pm, 30% of all orders are above the line for the second courier. There are not enough for that. So then not a line, but: the 200 for whom it brings most.\n\n**What can go wrong with the 70%?**\n- *Friday evening and Tuesday noon.* On average it is right, but on Fridays it says 40% where it is 60%. So I check per hour and per area.\n- *The model changes its own data.* If the second courier helps, the order arrives in time. The next training learns: \"Such orders arrive in time.\" And no longer warns. So I note the action, and give it to the model as an input.\n\n**How do I know whether it is any good?** Not by whether 70% are really late. But by an experiment with whole areas: with the system and without. What counts is *late orders and money*, not the quality of the prediction.",
+      "followUps": [
+        "Both the later time and the second courier are worth it. Do you do both?",
+        "People order less if they see a longer time. How do you include this?",
+        "The restaurant sees \"please first\" ten times an evening. What happens?"
+      ],
+      "mistakes": [
+        "Beginning with a line of 50%.",
+        "Forgetting that an action does not always help.",
+        "Measuring the prediction instead of the benefit."
+      ],
+      "sources": [
+        "https://towardsdatascience.com/the-threshold-is-a-price-not-a-percentage/",
+        "https://arxiv.org/abs/2610.02259",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/calibration-thresholds"
+      ],
+      "reported": [
+        {
+          "company": "DoorDash",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/build-a-late-delivery-risk-model"
+        }
+      ]
+    },
+    {
+      "id": "which-advertisement-goes-first",
+      "tier": "often",
+      "question": "In a grocery app, advertisements are sorted by \"what is offered per click × chance of a click\". Why does the chance have to be right here, and why is it not enough that it is right on average?",
+      "tests": "Expected value; order depends on ratios; example flip; over-average hides; per advertiser/category; price paid; selection after ranking = winner's curse; relevance floor; budget pacing; correction layer; monitor ratio predicted/actual.",
+      "answer": "**Because two numbers are multiplied here. If one of them is wrong, the wrong advertisement wins, and the wrong price is charged. And \"right on average\" does not help, because two particular advertisements are competing against each other, not two averages.**\n\n**An example:**\n\n```python\nads = {\"oat milk\": (.50, .040, 1.0), \"coffee\": (.90, .020, 1.0), \"nappies\": (.70, .030, 1.0)}           # offer per click, true chance, mistake of the model\ndef first(mistakes): return sorted(ads, key=lambda a: -ads[a][0] * ads[a][1] * mistakes.get(a, 1))\ndef earns(order): a = ads[order[0]]; return 1000 * a[0] * a[1]\nfor name, m in ((\"right\", {}), (\"all 30% too high\", {a: 1.3 for a in ads}), (\"one +20%, one -20%\", {\"oat milk\": 1.2, \"nappies\": .8})):\n    o = first(m); print(f\"{name:20s} {o[0]:9s} is first, brings {earns(o):.1f} per 1,000 views\")\n# right                nappies   is first, brings 21.0 per 1,000 views\n# all 30% too high     nappies   is first, brings 21.0 per 1,000 views\n# one +20%, one -20%   oat milk  is first, brings 20.0 per 1,000 views\n```\n\nIf *everything* is 30% too high, the order stays right. Only the forecast of the income is wrong. But if one is too high and another too low, the order tips. On average, the third line is perfectly calibrated.\n\n**So where do I check?** By everything that competes with each other: per kind of product, per advertiser, per place, new against old. The number is simple: *predicted clicks divided by real clicks*. It should be 1.0 everywhere, and I draw an alarm at 0.9 and 1.1.\n\n**A trap that hardly anybody knows:** even if everything is right *before* sorting, the *winners* are estimated too high afterwards. Who wins? Whoever is good, or whoever happened to be overestimated. The more candidates there are, the stronger this gets. So I measure once more *among the advertisements that were really shown*, and correct there again. A company described exactly this in 2026: the error at the point of decision fell by 60 to 80%.\n\n**What else belongs to it, apart from the multiplication?**\n1. **A minimum of fit.** Somebody searches for \"gluten-free bread\". An advertisement for normal bread may offer as much as it likes.\n2. **The budget.** An advertiser with 100 a day must not have spent everything by 9 am. So their offer is multiplied by a factor that rises and falls over the day.\n3. **What does a bad advertisement cost us?** People who no longer look at any. I would deduct something for this.\n\n**How is it corrected?** A small layer behind the large model, which is learned again every hour from the last clicks. It is quick, understandable, and can be switched off. The large model is only trained once a day.\n\n**And if there are two chances** (click *and* then purchase)? Then the mistakes multiply. 10% too high in each makes 21%.",
+      "followUps": [
+        "An advertiser is new and has no clicks. What chance do you take?",
+        "The factor is 1.0 overall and 1.4 for one advertiser. Who is harmed?",
+        "Why not simply learn the order directly?"
+      ],
+      "mistakes": [
+        "\"It's right on average, so it's all right.\"",
+        "Only checking before sorting.",
+        "Forgetting that the advertisement must fit."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.22595",
+        "https://arxiv.org/abs/2612.05056",
+        "https://arxiv.org/abs/2601.08345",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/calibration-thresholds"
+      ],
+      "reported": [
+        {
+          "company": "Instacart",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-advertising-ranking-pipeline-beyond-calibration"
+        }
+      ]
+    },
+    {
+      "id": "small-model-first",
+      "tier": "often",
+      "question": "An assistant answers customers. A large language model costs 40 times as much as a small one, and is better. You want to use the small one whenever it is enough. How do you decide this for each question, and how do you find the line?",
+      "tests": "Router vs cascade; scorer; golden set; cost of both; asymmetric by topic; latency; calibrate self-estimate poor; curve; break-even share; thread-level cache; drift; gaming.",
+      "answer": "**Two ways: decide beforehand by the question (a router), or let the small one try first, and afterwards check whether the answer is any good (a cascade). I take both: difficult topics go straight to the large one, the rest is tried by the small one. I find the line with a few hundred checked questions.**\n\n**When is which one worth it?** The cascade pays for both if it passes something on. So a sum:\n\n```python\nlarge, small, checker = 40, 1, .5                                      # prices per answer\nprint(\"passed on   price per answer   compared with always large\")\nfor share in (.05, .25, .50, .80, 1.0):\n    price = small + checker + share * large; print(f\"{share:6.0%} {price:14.1f} {price / large:18.0%}\")\nprint(f\"it is only worth it below {1 - (small + checker) / large:.0%}\")\n# passed on   price per answer   compared with always large\n#     5%            3.5                 9%\n#    25%           11.5                29%\n#    50%           21.5                54%\n#    80%           33.5                84%\n#   100%           41.5               104%\n# it is only worth it below 96%\n```\n\nSo the money is hardly the problem. What costs something is *time*: whoever is passed on waits twice. And wrong answers that were not passed on.\n\n**How does one know whether the small answer is any good?**\n- *Ask the model how sure it is:* unreliable. In a study from 2026, different models judged themselves wrongly, each in its own way.\n- *A small checker* that has learned from past answers marked as right or wrong: better.\n- *Simple signs:* did it find something in the documents? Do two attempts agree? Does the answer contain a number that is not in the sources?\n\n**The line, step by step**\n1. 500 real questions. Both models answer, people mark \"good enough\" or not.\n2. For each possible line: how many are passed on, how many bad answers get through?\n3. Draw the curve. Usually, it falls steeply and then becomes flat. I take the point where it becomes flat.\n4. **A separate line for each topic.** \"Where is my parcel?\" may be wrong now and then. \"Can I take this with my medicine?\" may not. This never goes to the small one.\n\n**What happens in operation?**\n- *Do not change in the middle of a conversation.* The large model would have to read everything again. So decide per conversation, and only pass on upwards.\n- *A new version of the small one:* draw the line again. The old one belonged to the old one.\n- *Every day, 50 answers that were not passed on* are checked by a person. Those are the ones that nobody would otherwise see.\n\n**When do I leave it?** If there are 200 questions a day. Then the large one costs less than the working time for all of this.",
+      "followUps": [
+        "The checker itself costs time. When is it not worth it?",
+        "Customers find out that \"complaint\" brings the better model. What do you do?",
+        "The large one becomes ten times cheaper. What do you change?"
+      ],
+      "mistakes": [
+        "Trusting the model's own certainty.",
+        "One line for all topics.",
+        "Only checking what was passed on."
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=-z7tR_ILFAY",
+        "https://arxiv.org/abs/2604.08588",
+        "https://prachub.com/interview-questions/how-does-assigning-an-explicit-cost-to-abstaining-determine-the-threshold-for-making-a-classification",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/calibration-thresholds"
+      ],
+      "reported": []
+    },
+    {
+      "id": "right-in-the-lab-wrong-at-the-desk",
+      "tier": "senior",
+      "question": "Your model for insurance claims is well calibrated, you check it every week. But the people who work with it say: \"When it says 80%, it's at most half.\" Both are right. How can this be, and what do you do?",
+      "tests": "Selection between model & desk: rules remove obvious, routing, time; base rate changed; conditional calibration; diagnose stage by stage; fix: recalibrate at decision point with selection features; caution loops; process.",
+      "answer": "**Both are looking at different cases. The model is right for all claims. But only a part arrives on the desk, and it was not chosen at random: what is obvious has been taken out before. What remains are the difficult ones, and there the number is no longer right.**\n\n**How does this happen?** Between the model and the desk, there are usually several stations:\n\n1. Fixed rules: \"Same bank account as a known case\" goes straight to the special department.\n2. Small amounts are paid without a check.\n3. A second system has already sorted out duplicates.\n\nRule 1 takes out nearly only *real* fraud. So of the claims with 80%, those that are really fraud are missing. What is left over is mainly harmless.\n\n**The proof takes an hour.** I take last month's claims with \"75 to 85%\", and count at each station:\n\n| Station | Claims | Really fraud |\n|---|---|---|\n| Straight from the model | 1,000 | 80% |\n| After the fixed rules | 480 | 58% |\n| After the amount limit | 410 | 55% |\n| On the desk | 390 | **54%** |\n\n*(Invented, but this is what it looks like.)* The jump is at the rules. So nobody has made a mistake. *We only measured at the wrong place.*\n\n**What do I do?**\n\n**Straight away:** convert the number once more, *with the cases that arrive on the desk*. A small layer: \"80% from the model, after the rules, means 54%\". This needs a few hundred completed cases per month.\n\n**Better:** give the model what the stations before it know. \"None of the rules applied\" is a piece of information! With that, it can lower its number itself.\n\n**In any case:** measure where the decision is made. From now on, the weekly check has two curves: at the model and on the desk.\n\n**What I would be careful with**\n- *If somebody changes a rule,* the conversion is wrong. So the two belong together. Whoever changes a rule triggers a new conversion.\n- *Does the desk really know the truth?* Perhaps people see 80%, get suspicious, find nothing and write \"harmless\". With 50 cases, I have a second person look, without a number.\n- *The lines.* If they were set with \"80%\", they are wrong for the desk. Too many are being checked. I recalculate them.\n\n**And to the people at the desk I say thank you.** They saw something that my curve did not show. I would write this down as a fixed question for every month: *\"Does the number still feel right?\"* It costs nothing, and is quicker than any alarm.\n\nThis is a common problem, by the way. A company that examined it in 2026 found the same thing: the model was right, and the number got worse from station to station.",
+      "followUps": [
+        "The rules are changed every week. How do you keep up?",
+        "What if only 20 cases a month arrive on the desk?",
+        "Would it be better to remove the rules and let the model do everything?"
+      ],
+      "mistakes": [
+        "Explaining to the people that the model is calibrated.",
+        "Training the model again.",
+        "Not looking at each station."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.22595",
+        "https://medium.com/data-science-collective/calibration-in-production-ml-why-confidence-scores-lie-03f646796a35",
+        "https://prachub.com/interview-questions/reliability-bins-for-calibration-with-sklearn-calibration-curve",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/calibration-thresholds"
+      ],
+      "reported": []
+    },
+    {
+      "id": "ninety-percent-automatic",
+      "tier": "senior",
+      "question": "Today, people decide on all applications for a parking permit for residents. The management wants: \"90% automatic by summer.\" You have a model. How do you find out what share is possible, and what do you answer?",
+      "tests": "Curve automation vs error; two thresholds; error budget; diminishing returns; label human error; audit sample; asymmetric: auto-yes only; explain/legal; difficult rest slower; ramp; people's time not proportional.",
+      "answer": "**I turn the question round: not \"How do we get 90%?\", but \"How many mistakes may we make, and what share follows from that?\" That is a curve, and the management chooses a point on it. My guess: 60 to 70% come easily, the last 20 are expensive.**\n\n**First: how good are the people?** This is always forgotten. I have 500 old applications decided again by two people, without them seeing the old decision. If they differ in 4%, \"no mistakes\" cannot be the target for the model.\n\n**Then the curve.** The model decides by itself if it is *very* sure, in both directions. In between, a person decides:\n\n```python\nimport random\nr = random.Random(8)\ncases = [(p, r.random() < p) for p in (r.betavariate(1.5, .15) for _ in range(60_000))]        # (chance that the application is justified, is it?)\nprint(\"allowed mistakes   automatic   of those yes / no\")\nfor allowed in (.001, .005, .01, .03):\n    best = (0, 0, 0)\n    for no in (0, .01, .02, .05, .1, .15):\n        for yes in (.999, .995, .99, .98, .95, .9, .85, .8, .7):\n            y, n = [ok for p, ok in cases if p >= yes], [ok for p, ok in cases if p < no]\n            if y or n:\n                wrong = (len(y) - sum(y) + sum(n)) / (len(y) + len(n)); best = max(best, ((len(y) + len(n)) / len(cases), len(y), len(n))) if wrong <= allowed else best\n    print(f\"{allowed:14.1%} {best[0]:12.0%}   {best[1] / len(cases):8.0%} / {best[2] / len(cases):.0%}\")\n# allowed mistakes   automatic   of those yes / no\n#           0.1%          50%        49% / 0%\n#           0.5%          61%        61% / 1%\n#           1.0%          70%        70% / 1%\n#           3.0%          85%        85% / 1%\n```\n\nHalf of them are practically free. The steps from there to 85% are bought with thirty times as many mistakes. And hardly any of it is a \"no\".\n\n**What I would then suggest: only say \"yes\" automatically.** A \"no\" has consequences for somebody, and they have a right to a reason. If a person looks at every \"no\", the most serious mistake is excluded, and the curve shows how little this costs.\n\n**What must not be forgotten**\n- **Of the automatic ones, 2% go to a person anyway,** at random. Otherwise nobody will ever find out if the model has got worse. And they are the only fair data for the next training.\n- **What remains is more difficult.** If 70% are automatic, 70% of the *work* has not gone. The simple ones took two minutes, the rest take ten. I calculate this beforehand, or there will be a nasty surprise with the staff plan.\n- **People get used to it.** Whoever only sees difficult cases with a suggestion next to it soon agrees with everything. So the suggestion only appears after they have decided themselves.\n- **Somebody finds out how to get a \"yes\".** So the exact line is not public, and the 2% are watched.\n\n**How do I begin?** For a month, the model runs along, and nobody sees it. Then \"yes\" from 99.5% on: perhaps 40%. Then lower the line every month, as long as the 2% are fine.\n\n**My answer to the management:** \"90% are possible, with about this many wrong permits a year. 65% are possible with fewer mistakes than today. I'd begin with that, and in summer I'll show you what the next ten points cost.\"",
+      "followUps": [
+        "Two groups of applicants get \"yes\" at different rates. What do you check?",
+        "The management still insists on 90%. What do you do?",
+        "How large does the 2% sample have to be?"
+      ],
+      "mistakes": [
+        "Taking 90% as a given target.",
+        "Assuming that people make no mistakes.",
+        "Forgetting that the remaining cases take longer."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2601.05974",
+        "https://arxiv.org/abs/2609.09235",
+        "https://arxiv.org/abs/2604.08588",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/calibration-thresholds"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-line-hides-the-truth",
+      "tier": "senior",
+      "question": "A bank lends money if the risk is estimated at below 8%. Now the economy is getting worse. Do you lower the line, and how do you know whether the 8% is right at all, if you never find out what those above it would have done?",
+      "tests": "Threshold by profit; downturn shifts calibration not threshold; recalibrate w/ early signals; rejected outcomes unseen; small random approvals near the line; reject inference caution; fairness; procyclical; policy cap; vintage; stress.",
+      "answer": "**Two different questions. The line follows from money: from which risk on does a loan lose money? This hardly changes. What changes is what the model means by 8%. And for people above the line, there is only one honest way to know: lend to a few of them anyway, on purpose and with a limit.**\n\n**Where does the 8% come from?** A loan brings 60 in interest if it is paid back, and costs 700 if not:\n\n```python\ninterest, loss = 60, 700\nprint(f\"worth it up to a risk of {interest / (interest + loss):.1%}\")\nprint(\"model says   normal   downturn: 1.6 times the risk\")\nfor says in (.02, .04, .05, .06, .08):\n    real = min(1, 1.6 * says); e = lambda p: (1 - p) * interest - p * loss\n    print(f\"{says:8.0%} {e(says):10.1f} {e(real):10.1f}\")\n# worth it up to a risk of 7.9%\n# model says   normal   downturn: 1.6 times the risk\n#       2%       44.8       35.7\n#       4%       29.6       11.4\n#       5%       22.0       -0.8\n#       6%       14.4      -13.0\n#       8%       -0.8      -37.3\n```\n\nThe real line stays at 7.9%. But if in the downturn everything becomes 1.6 times as risky, and the model does not know it, somebody with \"6%\" is really at nearly 10%, and the bank loses money.\n\n**So do I lower the line to 5%?** This has the same effect at first. But I would do it differently: *correct the number, leave the line.* Why? Because the 6% is used elsewhere too, for reserves and prices. If only the line is moved, they stay wrong.\n\n**How do I know the factor before the losses arrive?** Loans only fail after a year. So I look at early signs: who misses the *first* payment? This is known after a month, and rises along with it. I compare the loans from this spring with those from last spring at the same age.\n\n**Now to those above the line.** The model has only learned from people who got a loan. About the others, it can only guess. Perhaps some of them are quite safe, and nobody will ever notice. The money lost there is invisible.\n\n| Way | What I think of it |\n|---|---|\n| Treat the rejected ones as \"failed\" | Wrong. The model only confirms itself |\n| Ask what they did at other banks | Good, if allowed and available |\n| **Accept a few at random**, 1% of those between 8 and 12%, small sums | Costs something, and is the only truth |\n\nI would calculate the price beforehand: 1,000 loans of 500, with perhaps 10% failing, cost about so and so much. For this, I learn whether the line could be at 9%. If yes, that is worth many times more. In a downturn, I would make this smaller, but *not zero*. Especially then, everything changes.\n\n**Three things that a senior person mentions**\n- **Whoever is rejected has a right to a reason.** \"The computer said 8.3%\" is not one.\n- **Different groups.** If the correction factor is applied to everybody, it may be too strict for a group that is not affected. So check per region and industry.\n- **If all banks do this at once,** nobody gets a loan any more, and the downturn gets worse. This is not my decision, but I would mention it.",
+      "followUps": [
+        "The early signs rise, but only in one industry. What do you do?",
+        "The law forbids random loans. How do you learn anyway?",
+        "After a year, the economy is recovering. How do you notice that you are too strict?"
+      ],
+      "mistakes": [
+        "Simply lowering the line.",
+        "Treating rejected people as failures.",
+        "Waiting for the losses."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/optimizing-threshold-adjustment-in-default-risk-models",
+        "https://prachub.com/interview-questions/evaluate-and-monitor-a-credit-risk-model",
+        "https://arxiv.org/abs/2611.12713",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/calibration-thresholds"
+      ],
+      "reported": []
+    }
+  ]
+}
