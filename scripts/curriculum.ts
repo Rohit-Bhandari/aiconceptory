@@ -1,4 +1,4 @@
-// The course structure: 9 tabs, 27 modules, 199 lessons. Source: spec appendix
+// The course structure: 9 tabs, 27 modules, 202 lessons. Source: spec appendix
 // (docs/design/2026-12-13-site-shell.md) and the module notes. `npm run seed` turns this into
 // content/learn/. Lesson text lives in the .mdx files once written; this file only plans them.
 
@@ -379,6 +379,9 @@ export const curriculum: Tab[] = [
         ['multilingual-semantic-search', 'Multilingual semantic search', 'c', 'Design a multilingual semantic search system.', ['Multilingual embeddings', 'Indexing and ranking', 'Evaluation per language', 'Latency and cost'], 30],
         ['shared-llm-serving-platform', 'Shared LLM serving platform', 'c', 'Design a multi-tenant LLM serving platform.', ['Tenancy and quotas', 'Scheduling and batching', 'Routing and adapters', 'Cost attribution'], 30],
         ['llm-eval-observability-platform', 'LLM eval and observability platform', 'c', 'Design an LLM evaluation and observability platform.', ['Trace collection', 'Eval pipelines', 'Dashboards and alerts', 'Scale and privacy'], 30],
+        ['fintech-agent', 'Fintech agent that moves money', 'ch', 'Design an AI agent that may pay bills for small businesses.', ['What it may move', 'Limits and approvals', 'Ledger and reconciliation', 'Evals and rollout'], 30],
+        ['refund-agent', 'Refund agent', 'ch', 'Design an AI agent that decides on refunds and pays them out.', ['Policy in code', 'Evidence and fraud', 'Paying exactly once', 'Evals and metrics'], 30],
+        ['voice-ai', 'Voice AI for a phone line', 'ch', 'Design a voice AI that answers thousands of phone calls.', ['Pipeline or one model', 'Capacity and cost', 'Safety on the phone', 'Testing and rollout'], 30],
       ]),
     ],
   },

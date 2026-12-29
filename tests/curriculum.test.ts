@@ -16,9 +16,9 @@ describe('curriculum', () => {
   it('has 27 modules numbered 0-26 with no gaps', () => {
     expect(modules.map((m) => m.number)).toEqual(Array.from({ length: 27 }, (_, i) => i));
   });
-  it('has 199 lessons with unique ids', () => {
-    expect(lessons).toHaveLength(199);
-    expect(new Set(lessons.map(({ l }) => l.id)).size).toBe(199);
+  it('has 202 lessons with unique ids', () => {
+    expect(lessons).toHaveLength(202);
+    expect(new Set(lessons.map(({ l }) => l.id)).size).toBe(202);
   });
   it('has unique slugs within a module', () => {
     for (const m of modules) {
@@ -39,7 +39,7 @@ describe('curriculum', () => {
 });
 
 describe('seed', () => {
-  it('writes meta.json and 199 stubs that parse with the schema', () => {
+  it('writes meta.json and 202 stubs that parse with the schema', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'seed-'));
     seed(dir);
     const tabMeta = JSON.parse(readFileSync(path.join(dir, 'rag', 'meta.json'), 'utf8'));
@@ -52,7 +52,7 @@ describe('seed', () => {
     const count = ['foundations', 'classical-ml', 'deep-learning', 'llms', 'rag', 'agents', 'production', 'frontier', 'interview-prep']
       .flatMap((t) => readdirSync(path.join(dir, t), { recursive: true }) as string[])
       .filter((f) => f.endsWith('.mdx')).length;
-    expect(count).toBe(199);
+    expect(count).toBe(202);
     expect(lessonFrontmatter.safeParse({ title: 'x', id: 'a', number: '1.1', minutes: 5, difficulty: 'beginner' }).success).toBe(true);
   });
   it('never overwrites an existing lesson but rewrites meta.json', () => {
@@ -83,8 +83,8 @@ const expected = [...appendix.matchAll(/^(\d+\.\d+) (.+?)(?: ·)?$/gm)].map((m) 
 });
 
 describe('curriculum matches the spec appendix', () => {
-  it('parses 199 lessons from the appendix', () => {
-    expect(expected).toHaveLength(199);
+  it('parses 202 lessons from the appendix', () => {
+    expect(expected).toHaveLength(202);
   });
   it('has the same number, title, hot and lab for every lesson', () => {
     const actual = lessons.map(({ l }) => ({ number: l.number, title: l.title, hot: !!l.hot, lab: !!l.lab }));

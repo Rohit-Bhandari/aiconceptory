@@ -18,7 +18,7 @@ content comes later, one module at a time, so each lesson gets full attention.
 At the end of this step:
 
 - The site is live on a free Vercel address and the code is in a public GitHub repo.
-- A visitor can see the whole course: 9 tabs, 27 modules, 199 lessons.
+- A visitor can see the whole course: 9 tabs, 27 modules, 202 lessons.
 - Every lesson has its own page. Until it's written, the page shows what the lesson
   will cover and a "Not written yet" note, and the lesson is greyed out in the menu.
 - Everything a written lesson needs already works (video embed, interview questions,
@@ -88,7 +88,7 @@ At the end of this step:
    what a lesson looks like, a "continue where you left off" card for returning
    visitors, a short FAQ, and a footer with the GitHub link.
 2. **Course map.** All parts and modules on one page with the learner's progress for each.
-3. **Lesson pages** (199). Same template for all, so learners always know where things are:
+3. **Lesson pages** (202). Same template for all, so learners always know where things are:
    1. Header: module, title, reading time, difficulty, 🔥 if interview-hot
    2. The explanation
    3. A video (click to load) or an interactive demo
@@ -168,7 +168,7 @@ and the home page demo's maths.
 
 ---
 
-## Appendix: lesson list (199 lessons)
+## Appendix: lesson list (202 lessons)
 
 🔥 = asked very often in interviews · 🛠️ = build-it-from-scratch lab
 
@@ -421,7 +421,10 @@ GenAI case studies:
 23.23 Document extraction ·
 23.24 Multilingual semantic search ·
 23.25 Shared LLM serving platform ·
-23.26 LLM eval and observability platform
+23.26 LLM eval and observability platform ·
+23.27 Fintech agent that moves money 🔥 ·
+23.28 Refund agent 🔥 ·
+23.29 Voice AI for a phone line 🔥
 
 ### Tab 8 · Frontier
 

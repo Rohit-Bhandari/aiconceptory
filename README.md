@@ -8,7 +8,7 @@ Live site: https://aiconceptory.vercel.app
 
 ## What it is
 
-AIConceptory is a free course site covering machine learning and AI engineering. It has 27 modules and 199 lessons, from Python and maths through classical ML, deep learning, LLMs, RAG, agents and production, to interview preparation.
+AIConceptory is a free course site covering machine learning and AI engineering. It has 27 modules and 202 lessons, from Python and maths through classical ML, deep learning, LLMs, RAG, agents and production, to interview preparation.
 
 ## Features
 

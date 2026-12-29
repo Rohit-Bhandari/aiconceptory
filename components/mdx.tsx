@@ -184,6 +184,9 @@ import { DriftOff } from '@/components/lesson/DriftOff';
 import { TurnTimer } from '@/components/lesson/TurnTimer';
 import { WordErrors } from '@/components/lesson/WordErrors';
 import { WaitingRoom } from '@/components/lesson/WaitingRoom';
+import { SpendGate } from '@/components/lesson/SpendGate';
+import { RefundDesk } from '@/components/lesson/RefundDesk';
+import { MondayCalls } from '@/components/lesson/MondayCalls';
 import { WhoReadsAlong } from '@/components/lesson/WhoReadsAlong';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
@@ -403,6 +406,9 @@ export function getMDXComponents(components?: MDXComponents) {
     TurnTimer,
     WordErrors,
     WaitingRoom,
+    SpendGate,
+    RefundDesk,
+    MondayCalls,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,
