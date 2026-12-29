@@ -19,9 +19,9 @@ export function KeepWhich() {
     ? ['Nothing is kept.', 'Either draw blindly, or say what is suspicious.']
     : random === 0
       ? ['You see a lot, and don’t know what you don’t see.', weights ? 'Weights do not help here: nothing was drawn from the inconspicuous ones. The wrong price stays invisible.' : 'And the dashboard says that everything is on fire.']
-      : !any
+      : !any || random === 100
         ? random === 100
-          ? ['The share is right, and hardly any failures are found.', `${n(r.found)} of 2,500. Most of what you kept is boring.`]
+          ? ['The share is right, and hardly any failures are found.', `${n(r.found)} of 2,500. ${any ? 'Your signs are not used yet: the whole budget is drawn blindly.' : 'Most of what you kept is boring.'}`]
           : ['Part of the budget is unused.', 'What else is to be kept?']
         : !weights
           ? [`The dashboard says ${pc(r.raw)}. The truth is 2.5%.`, 'You looked where it burns, and then counted as if you had looked everywhere.']

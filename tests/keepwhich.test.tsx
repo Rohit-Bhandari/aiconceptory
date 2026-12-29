@@ -26,6 +26,7 @@ describe('KeepWhich', () => {
     expect(verdict()).toContain('50 of 2,500');
     const [error, thumb, dear, weights] = screen.getAllByRole('checkbox');
     [error, thumb, dear].forEach((c) => fireEvent.click(c));
+    expect(verdict()).toContain('signs are not used yet');
     fireEvent.change(screen.getByRole('slider'), { target: { value: '50' } });
     expect(verdict()).toContain('The dashboard says 21.2%');
     fireEvent.click(weights);
