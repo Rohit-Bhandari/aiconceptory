@@ -399,7 +399,7 @@ export const curriculum: Tab[] = [
         ['imitation-learning-rl', 'Imitation learning and RL for robots', '', 'Compare imitation learning and reinforcement learning for robots.', ['Behaviour cloning', 'RL for control', 'Data collection', 'Strengths and weaknesses'], 30],
         ['vla-models', 'Vision-Language-Action models', '', 'Explain VLA models like RT-2, OpenVLA and pi0.', ['What a VLA does', 'RT-2 and OpenVLA', 'pi0-style models', 'Open problems'], 30],
         ['world-models-sim-to-real', 'World models and sim-to-real', '', 'Explain world models and how simulation transfers to reality.', ['World models', 'Simulation', 'Sim-to-real gap', 'Domain randomisation'], 30],
-        ['embodied-agents', 'Embodied agents', '', 'See where embodied AI is heading.', ['Embodied agents', 'Language as an interface', 'Current limits', 'What to watch']],
+        ['embodied-agents', 'Embodied agents', '', 'See where embodied AI is heading.', ['Embodied agents', 'Language as an interface', 'Current limits', 'What to watch'], 30],
       ]),
     ],
   },

@@ -173,6 +173,7 @@ import { OutOfNoise } from '@/components/lesson/OutOfNoise';
 import { WhoLooks } from '@/components/lesson/WhoLooks';
 import { BarSlide } from '@/components/lesson/BarSlide';
 import { WhoListens } from '@/components/lesson/WhoListens';
+import { NightPorter } from '@/components/lesson/NightPorter';
 import { BeltCup } from '@/components/lesson/BeltCup';
 import { DriftOff } from '@/components/lesson/DriftOff';
 import { TurnTimer } from '@/components/lesson/TurnTimer';
@@ -386,6 +387,7 @@ export function getMDXComponents(components?: MDXComponents) {
     WhoLooks,
     BarSlide,
     WhoListens,
+    NightPorter,
     BeltCup,
     DriftOff,
     TurnTimer,
