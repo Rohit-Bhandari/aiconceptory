@@ -111,7 +111,7 @@ export default function AboutPage() {
           : you can share and adapt it with credit, not for commercial use, and under the same terms.
         </p>
       </article>
-      <SiteFooter />
+      <SiteFooter licences={false} />
     </div>
   );
 }
