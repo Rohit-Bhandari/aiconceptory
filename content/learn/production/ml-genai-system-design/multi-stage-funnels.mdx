@@ -3,10 +3,210 @@ title: "Multi-stage funnels"
 description: "Explain candidate generation, ranking and re-ranking."
 id: "23-multi-stage-funnels"
 number: "23.6"
-status: planned
+status: published
 hot: true
 lab: false
-minutes: 10
+minutes: 25
 difficulty: advanced
 topics: ["Candidate generation","Ranking","Re-ranking","Latency across stages"]
 ---
+
+Masche is an app for people who knit. It has three million patterns: jumpers, socks, hats for eggs. On the first page, there are ten of them. They have to be there after 150 milliseconds.
+
+The team has spent half a year improving its ranking model. In the test, it is better than ever. It goes live. Nothing happens. Nobody knits more, nobody saves more.
+
+Wanja looks at the problem from the other end. They take 1,000 patterns that people *really* knitted in the end, found by searching, through friends, or by chance. For each one, they ask: at the moment when the first page was put together, where was this pattern?
+
+For 620 of them, the answer is the same: it was never among the candidates. The wonderful ranking model never saw them. It had sorted 200 patterns in the best possible order, and the right ones were not there.
+
+By the end of this lesson you will be able to:
+
+- explain why there are stages, with a sum that fits on a napkin,
+- say what each stage is for, and what it is measured by,
+- find the stage at which the good ones get lost,
+- divide up 150 milliseconds, and say what goes first when it gets tight.
+
+*What two-tower models are, and how recommendations work at all, is in [lesson 4.4](/learn/classical-ml/unsupervised-recsys-timeseries/recommender-systems). Here it is about how the stages work together. Masche is invented. The studies are as of December 2026.*
+
+## Candidate generation
+
+Why not simply let the best model look at everything? Because it needs 0.3 milliseconds per pattern. For three million, that is 15 minutes. For one page.
+
+So the first stage gets a different task. It does not have to find the *best ones*. It has to **not lose any good ones**. This is a much easier question, and it may be answered roughly:
+
+<VideoEmbed id="VAZRNrxhK-8" title="Wide at the top, and a little careless" credit="The Backend of Everything" start={82} end={122} />
+
+The first stage is therefore measured by only one number: **recall**. Of 100 patterns that this person would love, how many are among the candidates? Whether they are in place 3 or in place 800 does not matter. The next stage sorts them.
+
+And here is the sentence that you should say in every interview:
+
+> **What the first stage throws out, no later stage can bring back.**
+
+<VideoEmbed id="22eeCifuc1g" title="Say that ceiling out loud" credit="Built By Evolution" start={167} end={180} />
+
+### Several searches instead of a better one
+
+At Masche, there was *one* search: patterns similar to those that somebody has already knitted. It is good at finding more socks for somebody who knits socks. It never finds the first jumper.
+
+Three simple searches next to each other see more than one very good one, because they overlook *different* things:
+
+| Search | Finds | Never finds |
+|---|---|---|
+| Similar to what you knitted | More of the same | Something new |
+| Saved by people like you | The surprise | Patterns that are three days old |
+| New, from people you follow | What is fresh | Anything by strangers |
+
+How do you decide whether a fourth one is worth it? Not by how good it is on its own. Ask: **how many good ones does it bring that none of the others has?** A search with 60% recall that only repeats the others is worth nothing. One with 5% can be worth gold.
+
+And everything that is *not allowed* belongs right here at the front: sold out, blocked, wrong language. If you only throw these out at the end, you are left with four patterns instead of ten.
+
+## Ranking
+
+Now there are perhaps 200 left. For these few, one may be generous. The large model looks at each one *together with the person*: has somebody knitted anything by this designer before? Do they own the right needles? Is the wool at home enough?
+
+The first stage could not ask questions like these. It has worked out a position on a map for each pattern *beforehand*, overnight, without knowing who is going to ask. That is why it is so quick. And that is why it cannot know anything about the wool.
+
+| | First stage | Ranking |
+|---|---|---|
+| Task | Lose nothing | Find the best ones |
+| Sees | Person and pattern *separately* | Both *together* |
+| Measured by | Recall among the candidates | NDCG at the top places |
+| Time per pattern | Practically none | 0.3 ms |
+| Learns from | Knitted against *everything* else | Knitted against *seen, and not knitted* |
+
+The last line is a favourite question. The first stage has to tell a sock from a tablecloth. So it needs easy examples of "no", drawn from everything. The ranking only ever sees patterns that already fit quite well. It needs the hard ones. If you train both on the same data, one of them gets the wrong lesson.
+
+### Usually, it predicts several things
+
+Will somebody open the pattern? Save it? Knit it to the end? Say "less of this"? From this, one number is calculated, with weights. Where they come from is in [lesson 23.3](/learn/production/ml-genai-system-design/metrics).
+
+Be careful with one thing here. Say the model is right on average, over all patterns. But you only ever show the ones with the *highest* numbers. And among the highest, there are especially many that were overestimated by chance. So the model says "20% will knit this", and on the page it is only 14%. The model has not become worse. You have *selected*. In a study from November 2026, this was put right by checking the numbers again *after* the selection, at the point where somebody calculates with them. The error became 60 to 80% smaller there.
+
+## Re-ranking
+
+The ranking has given a mark to each pattern *on its own*. But people see a *page*. If the ten best ones are ten nearly identical sock patterns, each one is excellent, and the page is terrible.
+
+<VideoEmbed id="VAZRNrxhK-8" title="Ten times the same" credit="The Backend of Everything" start={259} end={286} />
+
+The last stage looks at the ten together. The simplest way needs six lines: take the best one. Then again and again the one that is good *and* not too similar to those already chosen.
+
+```python
+def page(items, size=4, variety=0.5):                              # items: (name, mark, kind)
+    chosen, left = [], list(items)
+    while left and len(chosen) < size:
+        best = max(left, key=lambda x: x[1] - variety * sum(x[2] == c[2] for c in chosen))
+        chosen.append(best); left.remove(best)
+    return [name for name, _, _ in chosen]
+
+items = [("Socks, striped", .91, "socks"), ("Socks, plain", .90, "socks"), ("Socks, dotted", .88, "socks"),
+         ("Bobble hat", .62, "hat"), ("First jumper", .55, "jumper"), ("Egg cosy", .20, "egg")]
+print(page(items, variety=0)); print(page(items, variety=.3)); print(page(items, variety=1))
+# ['Socks, striped', 'Socks, plain', 'Socks, dotted', 'Bobble hat']
+# ['Socks, striped', 'Bobble hat', 'Socks, plain', 'First jumper']
+# ['Socks, striped', 'Bobble hat', 'First jumper', 'Egg cosy']
+```
+
+With `variety=0`, there are three pairs of socks at the top. With 1, somebody who loves socks gets an egg cosy. The right value is in between, and *no* offline test tells you what it is. For this, you have to ask people.
+
+These belong in the last stage too: at most two by the same designer, one place for something quite new, nothing that somebody has already seen three times. Many of these are rules that somebody has decided. That is fine. They only have to be visible in *one* place, and not hidden in three models.
+
+## Latency across stages
+
+150 milliseconds. Say the numbers out loud, with each box that you draw. In this clip, you can hear how quickly that can be done:
+
+<VideoEmbed id="v1Vd2DN5EBo" title="A number in every box" credit="CalibreOS" start={143} end={184} />
+
+At Masche, it looks like this:
+
+| Stage | How many | Time |
+|---|---|---|
+| Network, person, history | | 25 ms |
+| Three searches, *at the same time* | 3,000,000 → 5,000 | 35 ms |
+| Small model | 5,000 → 200 | 20 ms |
+| Large model | 200 → 200 marks | 60 ms |
+| Tidy up the page | 200 → 10 | 8 ms |
+| **Together** | | **148 ms** |
+
+There is a stage in it that we have not talked about yet: the **small model** in between. 5,000 candidates are too many for the large one. It would need 1,500 ms. But only 200 candidates lose too much. So a quick model with few features throws out the 4,800 that are clearly unsuitable.
+
+The most common mistake with it: people train it to be good. It should not be good. **It should have the same taste as the large one.** If it throws out what the large one would have liked, the best large model is of no use. So it learns directly from the marks of the large one. Its own number is: of the ten that the large model would have chosen from all 5,000, how many has it let through?
+
+### What if it gets tight?
+
+One evening, everybody knits. What goes first?
+
+1. **Fewer for the large model.** 100 instead of 200. This saves 30 ms, and hardly anybody notices.
+2. **Do not wait for the slowest search.** After 35 ms, go on with whatever is there.
+3. **Without the large model.** The order of the small one.
+4. **The page from an hour ago.** It is still better than an empty one.
+
+Whoever has this list ready before anything happens is at least one level more senior than somebody who says "then we add servers".
+
+### Is the funnel dying out?
+
+If you follow what large platforms publish, you can see that the stages are growing together. In September 2026, a company reported *one* large model that does the search, the small and the large ranking, and reads the history of the person only once. Sales rose by 9.7%, and it managed three times as many requests on the same machines. In November 2026, another company chose a middle way: 16,000 → 2,000 → 400, but the second step *continues* the first one's calculation instead of beginning again. It got 91% of the gain that would have been possible if everything had been calculated in full.
+
+For the interview, this means: **draw the stages, and then say that they can share their work.** The *questions* remain the same. What may I lose? What do I have time for? What does the page look like as a whole?
+
+### Play with it
+
+Build the funnel. How many of 100 patterns that somebody would love reach the page?
+
+<FunnelBuilder />
+
+What did you find?
+
+- **More candidates bring more than anything else.** From 200 to 1,000, and suddenly half as much again is possible.
+- **Three searches beat one,** for only 5 ms.
+- **Without the small model, more candidates are not affordable.** This is its only purpose.
+- **Of 100, at most 61 arrive.** 7 get lost in the search, 16 with the small model, 16 with the large one. Now you know where to work next.
+
+### Finding the leak
+
+Wanja's method works for every funnel: search, advertising, question answering, people sorting job applications. Take things that were *really* good in the end, and follow each one back:
+
+| Stage | In March | After the change |
+|---|---|---|
+| Among the candidates | 380 of 1,000 | 930 |
+| Passed on by the small model | (380) | 770 |
+| Among the ten | 300 | 610 |
+
+One line shows where it is leaking. In March, 620 were lost at the very first stage, and only 80 in the ranking, on which the team had worked for half a year.
+
+But there is a catch, and it is good if you mention it yourself: where do the 1,000 good ones come from? If you only take those that people clicked on the first page, all of them were among the candidates, of course. Then the first stage looks perfect. So you need good ones that were found *in another way*: by searching, through friends, or because a small share of the page is filled at random.
+
+### How it sounds in the interview
+
+> "Three million patterns, ten places, 150 milliseconds. A good model needs about 0.3 milliseconds each, so it can look at a few hundred. That's why I need stages.
+>
+> First three searches at the same time, together 5,000. I measure recall there. Then a small model that copies the large one, down to 200. Then the large one, which sees the person and the pattern together. At the end the page as a whole: at most two by one designer, one place for something new.
+>
+> What I'd build first are the searches. What gets lost there never comes back. I'd check this with patterns that people found in another way."
+
+**And at Masche?** The team wrote two more searches. It took nine days. The second one was only four lines: "What did people save who also saved your last three?" Then the small model. The ranking model remained exactly as it was, the one from the half year. Only now did it have something to sort. In autumn, a message arrived from somebody who had knitted nothing but socks for eleven years. It was a photo of a jumper. One sleeve was longer than the other.
+
+## Notebook
+
+In the notebook, you build a funnel yourself. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- measure how much each stage loses, and find the leak,
+- combine three weak searches, and see what each one brings that the others do not,
+- train a small model on two targets: "good", and "the same taste as the large one",
+- tidy up a page, and see what variety costs.
+
+<OpenInColab notebook="notebooks/system-design/multi-stage-funnels.ipynb" />
+
+### Common mistakes
+
+- **Improving the ranking** although the good ones are not among the candidates.
+- **Measuring the first stage by the order,** instead of by recall.
+- **The same training data for every stage.**
+- **A small model with its own taste.**
+- **Throwing out what is not allowed only at the end.**
+- **Boxes without numbers:** how many go in, how many come out, how many milliseconds?
+- **Calculating with the probabilities** as if nothing had been selected.
+- **Marking each item on its own,** and never looking at the page.
+
+## Interview questions
+
+<InterviewQA lesson="23-multi-stage-funnels" />
