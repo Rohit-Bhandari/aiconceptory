@@ -1,0 +1,313 @@
+{
+  "lesson": "23-multilingual-semantic-search",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "twelve-languages-one-company",
+      "tier": "must",
+      "question": "Design the search for a company with offices in twelve countries: documents from many sources and in many languages, employees who may only see some of them. A question in Portuguese should also find the German manual.",
+      "tests": "Hybrid; connectors+ACL sync; permission filter inside search not after; language field per chunk; common embedding + lexical per lang; fusion; reranker; dedupe translations group; freshness; per-language eval; show original+translation; leak via counts/snippets; latency budget; code ACL prefilter.",
+      "answer": "**Three things have to be true at the same time: nobody sees anything they are not allowed to see, the right document is found although it is in another language, and the same manual does not appear twelve times. I begin with the first one, as it is the only one that cannot be repaired later.**\n\n**When stored**\n1. Fetch from each source: text, *rights*, date, link. Changes in rights come on a fast lane of their own (minutes), new texts may take an hour.\n2. Recognise the language, per section and not per document. A Swiss contract has three.\n3. Cut, one vector per section from a multilingual model, plus words with the rules of this language.\n4. **Recognise translations of the same document** and give them a common number. The names of files often help: `manual_de.pdf`, `manual_pt.pdf`.\n\n**When searching:** by meaning in all languages, by words in the language of the question. *Both only among the documents that this person may see.* Then put them together by place, a more precise model for the first 50, and of each group only one: the version in the person's own language, otherwise the original.\n\n**Why is the filter in the search, and not behind it?**\n\n```python\nimport random\nr = random.Random(1); docs = [dict(score=r.random(), team=r.choice([\"sales\"] * 19 + [\"legal\"])) for _ in range(20_000)]\nranked = sorted(docs, key=lambda d: -d[\"score\"])\nfor name, first in ((\"search 50, then remove\", 50), (\"search 500, then remove\", 500)): print(f\"{name:26s} {sum(d['team'] == 'legal' for d in ranked[:first]):3d} hits left for somebody who only sees 'legal'\")\nprint(f\"{'filter inside the search':26s} {sum(1 for d in [d for d in ranked if d['team'] == 'legal'][:50]):3d} hits left\")\n# search 50, then remove       4 hits left for somebody who only sees 'legal'\n# search 500, then remove     25 hits left for somebody who only sees 'legal'\n# filter inside the search    50 hits left\n```\n\n*Whoever removes afterwards is safe, but useless for people with few rights.* And the remark \"47 more hits hidden\" would already be a leak. Before the text is shown, the rights are checked once more, fresh from the source. The index may be a few minutes old.\n\n**What is shown:** title in the person's language, marked \"translated from German\", a click leads to the original. For contracts, only the original counts, and it says so.\n\n| Part | Time |\n|---|---|\n| Rights and question into a vector | 30 ms |\n| Both searches | 60 ms |\n| More precise model | 120 ms |\n| Check rights again, show | 60 ms |\n\n**How do I know whether it is good?** 100 real questions per language, each with the documents that somebody from this office found right. For each of them separately: is it in the first five? And a second table: question in language A, document in language B. *There one sees that Portuguese to English works and Polish to Italian does not.*\n\n**For rights, there is a test of its own:** 500 pairs \"person X must not find document Y\", after each change. Permitted number of mistakes: zero.\n\n**First version:** two sources, three languages, all with rights. Not twelve sources without.",
+      "followUps": [
+        "Somebody loses access to a project. After how many minutes is it no longer found, and how do you prove this?",
+        "The French translation is two versions older than the original. What does a Frenchwoman see?",
+        "A clever answer is to be written from the hits. What changes with the rights?"
+      ],
+      "mistakes": [
+        "Removing hits only afterwards.",
+        "One language per document.",
+        "Twelve times the same manual."
+      ],
+      "sources": [
+        "https://www.masterdexter.io/learn/career-and-interviews/questions/design-multilingual-assistant",
+        "https://arxiv.org/abs/2604.05684",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/multilingual-semantic-search"
+      ],
+      "reported": [
+        {
+          "company": "OpenAI",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-an-ml-search-system"
+        }
+      ]
+    },
+    {
+      "id": "everybody-talks-at-once",
+      "tier": "must",
+      "question": "Players on different servers write to each other in a chat, each in their own language. A translation model exists. Design the system around it.",
+      "tests": "Fan-out by language not by recipient; detect once; cache phrases; safety before and after; original shown first then swap; ordering; slang/names glossary; latency; degrade; kids; cost code; pubsub; short messages; feedback.",
+      "answer": "**One translates per language and not per person. In a room with 200 players there are perhaps nine languages, so nine translations and not 200. And the message appears at once in the original. The translation replaces it when it is there. Then nobody waits for a model.**\n\n**The way of a message**\n1. Player writes. The server checks: too much, too long, forbidden?\n2. Guess the language, *with the help of what this person has written so far*. \"lol\" has none.\n3. Send the original to all the servers on which somebody from this chat is playing.\n4. At the same time: which languages are needed? For each one, look in the memory, otherwise ask the model.\n5. **Check the translation as well.** Something harmless can become an insult, or the other way round.\n6. Send the translation afterwards, with the number of the message. The screen exchanges the text, with a small sign \"translated\". A tap shows the original.\n\n**What does it cost?**\n\n```python\nrooms, people, langs, per_minute, tokens, price = 50_000, 200, 9, 30, 25, .20                                       # price in euros per million tokens\nmsgs = rooms * per_minute * 60 * 24\nfor name, calls in ((\"for each person\", people - 1), (\"for each language\", langs - 1), (\"+ short ones from memory (55%)\", (langs - 1) * .45), (\"+ only if the chat is open (40%)\", (langs - 1) * .45 * .4)):\n    print(f\"{name:34s} {msgs * calls / 86400:12,.0f} translations a second, {msgs * calls * tokens * 2 / 1e6 * price:10,.0f} euros a day\")\n# for each person                       4,975,000 translations a second,  4,298,400 euros a day\n# for each language                       200,000 translations a second,    172,800 euros a day\n# + short ones from memory (55%)           90,000 translations a second,     77,760 euros a day\n# + only if the chat is open (40%)         36,000 translations a second,     31,104 euros a day\n```\n\n*From impossible to a number that one can talk about, without a better model.* In this example, ten million people are playing at the same time. Chat is short, and very often the same: \"gg\", \"wait\", \"where are you\". These are not translated by a model, but taken from a list that players have checked.\n\n**What is special about games**\n\n| | Solution |\n|---|---|\n| Names, places, items | A word list per game. \"Boss Bay\" stays |\n| Slang, missing vowels | Training examples from real chats |\n| Order gets mixed up | Each message has a number, the screen sorts |\n| Children | Strict check in the original *and* in the translation |\n\nAbout the last row: the filters are often good in English and weak in other languages. If one translates everything into English first and checks there, one misses a lot. So both, and in each language I count what gets through.\n\n**If the model is slow or fails:** the original stays, with the button \"translate\". *Playing goes on.* After two seconds, a translation is no longer sent at all. It would only disturb a conversation that has already moved on.\n\n**Is it any good?** Not \"similar to a reference translation\". But: do people from different countries answer each other more often? How often is the original opened? *That means: the translation looked strange.* How often is it reported? Each of them per pair of languages.\n\n**The test:** drawn by group of friends or room, never by person. A chat in which only half of the people understand anything tests nothing at all.",
+      "followUps": [
+        "Two players speak the same language and mix it with English. What does each of them see?",
+        "A new meme word appears this evening. When does your system know it?",
+        "How do you store the chats, and for how long?"
+      ],
+      "mistakes": [
+        "Translating per person.",
+        "Waiting for the translation.",
+        "Only checking the original for insults."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/multilingual-semantic-search"
+      ],
+      "reported": [
+        {
+          "company": "Roblox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-cross-server-real-time-chat-translation-for-roblox-players"
+        }
+      ]
+    },
+    {
+      "id": "butter-or-donkey",
+      "tier": "must",
+      "question": "People search with one or two words. The same word means different things in different languages. How does your search decide what is meant?",
+      "tests": "No text LID on 1 word; priors: app language, country, history; soft mixture; both; results diversity; click learning; when LID needed; cost of wrong; code Bayes; Adobe query LID; not hard filter; accents.",
+      "answer": "**It does not decide. It estimates how likely each language is, searches in those that are likely enough, and mixes the results accordingly. Recognising the language from the text only helps with longer questions. With one word, the person knows more than the word.**\n\n**What I know, although only \"burro\" is written there**\n\n| Hint | How good |\n|---|---|\n| Language of the app | Good, but many have it in English |\n| Last ten searches | Very good |\n| Country | Fair. Switzerland, India, travellers |\n| Keyboard | Good, if one may have it |\n| The word itself | Sometimes: *ß*, *ñ*, Cyrillic |\n| What others clicked | Very good, *as soon as there is enough of it* |\n\n**Putting the hints together** is a multiplication:\n\n```python\nseen = {\"it\": .0030, \"es\": .0004, \"en\": .0006}                                                                     # how often this word is searched for in each language\ndef guess(person):\n    p = {l: person.get(l, .01) * seen[l] for l in seen}; s = sum(p.values()); return {l: v / s for l, v in p.items()}\nfor who, person in ((\"app Italian, in Italy\", {\"it\": .95, \"en\": .04}), (\"app English, in Mexico\", {\"en\": .45, \"es\": .50}), (\"app Spanish, in Mexico\", {\"es\": .93, \"en\": .06}), (\"nothing known\", {\"it\": .1, \"es\": .3, \"en\": .6})):\n    g = guess(person); order = sorted(g, key=lambda l: -g[l]); print(f\"{who:24s}\", \" \".join(f\"{l} {g[l]:4.0%}\" for l in order), \"| search in:\", \", \".join(l for l in order if g[l] >= .15))\n# app Italian, in Italy    it  99% en   1% es   0% | search in: it\n# app English, in Mexico   en  54% es  40% it   6% | search in: en, es\n# app Spanish, in Mexico   es  85% en   8% it   7% | search in: es\n# nothing known            en  46% it  38% es  15% | search in: en, it, es\n```\n\n*Look at the third and fourth rows.* With the third person, everything is clear, although the word is much more frequent in Italian. With the last one, it is not: we search in three languages.\n\n**How are the results mixed?** If one language has 90%, it gets everything. With 55 to 45, both appear on the first page, near the top, and *recognisable*: \"Butter\" with a small picture, \"Burritos\" with another one. Then one tap is enough, and we have learned something about this person.\n\n**When a wrong guess is expensive.** In a word search, the language decides how words are taken apart. Cut up in the wrong language, one finds nothing. So if there is no hit in the most likely language, it goes to the next one automatically. *Zero hits is the only answer that is always wrong.*\n\n**What the search by meaning brings here:** less than one thinks. \"Burro\" lies somewhere between butter and donkey, usually near to where the model has read more. With \"burro per dolci\", it is clear at once. So with one word, the hints about the person and the clicks have a high weight, with a sentence, the meaning has.\n\n**Do I need an exact program for recognising languages at all?** Adobe described in 2021 how much work this is for search queries: about 65,000 queries were judged by people for it. And they only switched it on for those languages in which it really improved something. I would do the same: *look first whether the hints about the person are enough.*\n\n**I measure** with 200 ambiguous words per pair of languages. And in operation: how often does somebody search again within 20 seconds, with an additional word? \"Burro\" and then \"butter\" is a complaint.",
+      "followUps": [
+        "Two people share a device. She searches in Italian, he in Spanish. What happens?",
+        "May you use the keyboard and the location? What if somebody says no?",
+        "An English word is a brand name in Poland. How does your table learn this?"
+      ],
+      "mistakes": [
+        "Recognising the language from five letters.",
+        "A hard filter by language.",
+        "Showing zero hits."
+      ],
+      "sources": [
+        "https://sigir-ecom.github.io/ecom21Papers/paper13.pdf",
+        "https://www.youtube.com/watch?v=MVDi0bSo-FM",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/multilingual-semantic-search"
+      ],
+      "reported": []
+    },
+    {
+      "id": "green-for-a-year",
+      "tier": "must",
+      "question": "The average quality of your search is good, but complaints are coming from single countries. How do you set up the measurement, which languages do you look at first, and how many judged searches do you need per language?",
+      "tests": "Slice; weighted avg hides; sample size per language w/ code; noninferiority; priority= users × gap × fixability; causes; gate; weekly noise multiple languages false alarms; dashboards; judges; not translation.",
+      "answer": "**The average is not wrong. It just answers a different question: \"How is the average search doing?\" With 70% English, this means \"How is English doing?\" I measure each language by itself, and sort by people who suffer, not by the worst number.**\n\n**How invisible is a disaster?** A language with 3% of the searches falls from 80 to 40. The average falls by 1.2 points. This happens every week by chance.\n\n**How many judged searches per language?**\n\n```python\nimport random\ndef sure(n, gap, spread=.35, tries=1500, r=random.Random(2)):                                                     # quality per search varies a lot: spread .35\n    se = spread * (2 / n) ** .5; return sum(r.gauss(gap, se) > 1.96 * se for _ in range(tries)) / tries\nprint(\"searches   a gap of 5 points is noticed   10 points   20 points\")\nfor n in (50, 150, 400, 1000): print(f\"{n:8d} {sure(n, .05):28.0%} {sure(n, .10):11.0%} {sure(n, .20):11.0%}\")\nlangs = 34; print(f\"34 languages, nothing has changed, each looked at by itself: false alarm in {1 - .95 ** langs:.0%} of weeks\")\n# searches   a gap of 5 points is noticed   10 points   20 points\n#       50                          11%         29%         82%\n#      150                          23%         71%        100%\n#      400                          52%         98%        100%\n#     1000                          89%        100%        100%\n# 34 languages, nothing has changed, each looked at by itself: false alarm in 83% of weeks\n```\n\n*150 are enough for a disaster, not for fine tuning.* For comparing two versions, I use the *same* searches for both. Then the spread is much smaller, and 150 go much further. And with 34 languages, some lamp is almost always red. So an alarm only comes if a language is bad twice in a row, or very bad once.\n\n**Which language first?** People affected × gap × chance of repairing it:\n\n| | Share / gap | Cause | I do |\n|---|---|---|---|\n| Portugal | 5% / 8 | No accents typed | **First**, one day |\n| Finland | 6% / 11 | English on top | **Second**, a week |\n| Khmer | 0.2% / 45 | Model is lost | Words now, train later |\n| Iceland | 0.1% / 30 | 900 recipes | More recipes |\n\nKhmer has the largest gap and few searches. *But careful: few searches can also be a result.* Whoever never finds anything stops searching. So I also look at how many people from this country install the app and never come back.\n\n**Finding the cause** takes one hour per language, together with somebody who speaks it. Read 30 bad searches. Is the right recipe there at all? Is it found but too far down? Not found? Written in a different way? The answer decides who has work to do.\n\n**From then on:** the board sees the *three weakest languages*, not the average. Nothing goes live if a language loses more than two points. And each language has a person with a name who may say stop.",
+      "followUps": [
+        "Two languages get worse, 32 better. Do you go live?",
+        "There is one judge for Finnish, and she is ill. What do you do?",
+        "How do you tell a bad search from bad recipes?"
+      ],
+      "mistakes": [
+        "Reporting only the average.",
+        "The same alarm limit for 34 languages.",
+        "Fixing the worst number first."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.33307",
+        "https://www.masterdexter.io/learn/career-and-interviews/questions/design-multilingual-assistant",
+        "https://arxiv.org/abs/2605.24556",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/multilingual-semantic-search"
+      ],
+      "reported": []
+    },
+    {
+      "id": "they-are-boys",
+      "tier": "often",
+      "question": "You get an existing program with a deeply nested object: a sentence, its words, and for each word a list of possible translations. Return the candidates per word in alphabetical order. After that: by how often they are used, and only if equal by the alphabet.",
+      "tests": "Read code first; return new, don't mutate; accents locale sort key; duplicates; None/missing; stable tuple key; casefold; same word twice in a sentence → list not dict; Unicode normalisation; tests; code.",
+      "answer": "**First I read, and say aloud what I see: where is the sentence, where the order of the words, who else uses these lists? Then the function is short. It returns new lists and changes nothing that belongs to others.**\n\n**Three questions before the first line**\n- Can a word appear twice in the sentence? (\"They are what they are.\") *Then the result must not be a dictionary by word*, otherwise one disappears.\n- What about upper case and accents? In Spanish, *árbol* belongs with a, and *ñ* comes after n.\n- Can the list be empty or missing?\n\n```python\nimport unicodedata\nfrom dataclasses import dataclass, field\n@dataclass\nclass Option: text: str; used: int = 0\n@dataclass\nclass Word: text: str; place: int; options: list = field(default_factory=list)\n@dataclass\nclass Sentence: words: list\ndef spanish(s):                                                                                                     # n < ñ < o, all other accents only decide a tie\n    s = unicodedata.normalize(\"NFC\", s.casefold()); plain = \"\".join(\"n~\" if c == \"ñ\" else unicodedata.normalize(\"NFD\", c)[0] for c in s); return plain, s\ndef ordered(sentence, key=lambda o: spanish(o.text)):\n    return [(w.text, [o.text for o in sorted(w.options or [], key=key)]) for w in sorted(sentence.words, key=lambda w: w.place)]\nby_use = lambda o: (-o.used, spanish(o.text))\ns = Sentence([Word(\"trees\", 2, [Option(\"Zarza\", 1), Option(\"árbol\", 9), Option(\"arbusto\", 9), Option(\"ñandú\"), Option(\"nube\"), Option(\"oso\")]), Word(\"They\", 0, [Option(\"ellos\", 5), Option(\"ellas\", 5)]), Word(\"are\", 1, None)])\nprint(\"plain sort: \", sorted(o.text for o in s.words[0].options)); print(\"alphabet:   \", ordered(s)); print(\"by use:     \", ordered(s, by_use)); print(\"untouched:  \", [o.text for o in s.words[0].options][:3])\n# plain sort:  ['Zarza', 'arbusto', 'nube', 'oso', 'árbol', 'ñandú']\n# alphabet:    [('They', ['ellas', 'ellos']), ('are', []), ('trees', ['árbol', 'arbusto', 'nube', 'ñandú', 'oso', 'Zarza'])]\n# by use:      [('They', ['ellas', 'ellos']), ('are', []), ('trees', ['árbol', 'arbusto', 'Zarza', 'nube', 'ñandú', 'oso'])]\n# untouched:   ['Zarza', 'árbol', 'arbusto']\n```\n\n*Look at the first line:* normal sorting puts upper case first and accents last. For somebody learning Spanish, *árbol* at the end is a mistake.\n\n**Part 2 is only a different key.** Minus the number of uses, then the alphabet. That is why I passed the key in from the beginning. If the interviewer had not asked for part 2, I would have left it out.\n\n**What I decided, and would say**\n- `None` and an empty list both give an empty list. The word stays, so that places still fit.\n- By `place` and not by the order in the list. If both exist, one of them will be wrong some day.\n- Two equal candidates: I leave them both in. Removing them would be a decision about content. I would ask.\n\n**For real use** I would not write `spanish` myself, but take a library with the rules of all languages (ICU). In Swedish, *ä* is behind z, in German with a. *There is no alphabetical order as such, only one per language.* In an interview, I say this and write the short version.\n\n**Tests:** word twice in the sentence, no candidates, accents, upper case, and one that checks that the original is unchanged. The last one finds the most frequent mistake: `.sort()` instead of `sorted()`.\n\n**A task like this mainly tests how I deal with somebody else's code.** So: look for an existing sorting function first, use the names that are there, change as little as possible. *Ten minutes of reading are not wasted time here. They are the task.*",
+      "followUps": [
+        "The numbers of uses come from another service and are slow. How do you get them in?",
+        "A learner has often got a word wrong. Where should it be in the list?",
+        "Why did you not sort in place?"
+      ],
+      "mistakes": [
+        "Changing the original list.",
+        "A dictionary by word.",
+        "Sorting accents to the end."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/multilingual-semantic-search"
+      ],
+      "reported": [
+        {
+          "company": "Duolingo",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/order-per-word-translation-candidates-in-a-nested-sentence-data-model"
+        }
+      ]
+    },
+    {
+      "id": "three-hundred-million-in-words",
+      "tier": "often",
+      "question": "Write a program that turns written-out numbers into a value, for English, Chinese and Japanese. The grouping (thousands or ten thousands) is not to be hard-wired into the calculation.",
+      "tests": "Lexicon per language; evaluator: units multiply smaller things on the stack; validation; 'and','hundred'; zh 十 leading; 一万 man/oku; invalid order; code; ambiguity 两/二, 三百五(350 colloquial); tests; LLM alternative.",
+      "answer": "**Two parts: a word list per language, and a calculation that knows no language. The calculation has one rule: a unit takes everything on the stack that is smaller than itself, adds it up, and multiplies it. Whether the units are called thousand and million or 万 and 億 does not matter to it.**\n\n```python\nEN = {w: i for i, w in enumerate(\"zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen\".split())}\nEN |= {w: 10 * i for i, w in enumerate(\"twenty thirty forty fifty sixty seventy eighty ninety\".split(), 2)}; EN_U = {\"hundred\": 100, \"thousand\": 10**3, \"million\": 10**6, \"billion\": 10**9}\nCJ = {c: i for i, c in enumerate(\"零一二三四五六七八九\")} | {\"〇\": 0, \"两\": 2, \"兩\": 2}; CJ_U = {\"十\": 10, \"百\": 100, \"千\": 1000, \"万\": 10**4, \"萬\": 10**4, \"亿\": 10**8, \"億\": 10**8}\ndef tokens(text):\n    if text.isascii(): return [w for w in text.lower().replace(\"-\", \" \").replace(\",\", \" \").split() if w != \"and\"], EN, EN_U\n    return list(text), CJ, CJ_U\ndef value(text):\n    words, small, units = tokens(text); stack = []\n    if not words: raise ValueError(\"empty\")\n    for w in words:\n        if w in small: stack.append(small[w])\n        elif w in units:\n            u, below = units[w], 0\n            while stack and stack[-1] < u: below += stack.pop()\n            stack.append((below or 1) * u)                                                                              # 十五 begins with a unit: one ten\n        else: raise ValueError(f\"I don't know '{w}'\")\n    return sum(stack)\nfor t in (\"three hundred twenty-one million, five thousand and seven\", \"二十三\", \"十五\", \"三億二千百万五千七\", \"一万二千\", \"两亿\"): print(f\"{value(t):>13,}  {t}\")\n#   321,005,007  three hundred twenty-one million, five thousand and seven\n#            23  二十三\n#            15  十五\n#   321,005,007  三億二千百万五千七\n#        12,000  一万二千\n#   200,000,000  两亿\n```\n\n**Going through \"three hundred twenty-one million\":** 3, then *hundred* takes the 3 → 300. 20 and 1 are put on top. *Million* takes everything smaller: 321 → 321,000,000. In the Japanese one, 億 and 万 do exactly the same.\n\n**Why a stack?** The obvious solution collects a section of three digits, multiplies and begins again. In Chinese, the section has four digits. Then one either has two programs or a number 3 or 4 somewhere in the middle. *With the stack, the grouping comes out of the word list by itself.*\n\n**What the stack does not do: check.** \"three three\" gives 6, and \"million hundred\" gives nonsense as well. So before the calculation comes a check, and this one *does* need knowledge about the language:\n\n| Rule | Example that is refused |\n|---|---|\n| No two digits next to each other | \"three three\" |\n| Large units go down from left to right | \"five thousand two million\" |\n| Zero only by itself, or as a filler in Chinese | \"twenty zero\" |\n\nOne can also check backwards: write the value out again in words, and compare. *If something else comes out, ask.*\n\n**Ambiguous:** 三百五 is 350 in everyday Chinese, not 305 (*that would be 三百零五*). The program above says 305. I would know this from somebody who speaks the language, and make it a rule of the word list, not of the calculation.\n\n**What is to be supported?** I say it before I begin: whole numbers, no fractions, no minus, one language per input. Mixed ones (\"3万\") later: digits as a token of their own.\n\n**Tests:** 1,000 random numbers, written out by a library and read back again. Plus the special cases: 10, 11, 100,000, exactly one 億.",
+      "followUps": [
+        "French says \"four twenties\" for 80. What does your calculation do with it?",
+        "\"1.5 million\" and \"3万\". What do you change?",
+        "When would you rather use a language model for this?"
+      ],
+      "mistakes": [
+        "Hard-wiring groups of three.",
+        "Claiming that the stack checks the input.",
+        "Swallowing unknown words silently."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/multilingual-semantic-search"
+      ],
+      "reported": [
+        {
+          "company": "Microsoft",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-multilingual-written-number-parser-with-a-stack"
+        }
+      ]
+    },
+    {
+      "id": "one-file-in-thirty-countries",
+      "tier": "often",
+      "question": "A product is available in dozens of countries. Each text on the screen has to come in the right language, with numbers, plural forms and a fallback if a translation is missing. Texts are to be changed without a new version of the app. Design it.",
+      "tests": "Keys; ICU message plural categories; fallback chain; bundles versioned immutable + pointer; bundled default offline; missing detection CI + runtime; legal strings block; pseudo-locale length; review workflow; LLM draft; security of placeholders; metrics; code.",
+      "answer": "**Each text has a key that never changes. For each language, there is a package of texts with a version number, which never changes either. What changes is only a small pointer: \"de is now version 418\". Then an update is quick, and going back is even quicker.**\n\n**What is in a text?** Not \"You have \" + n + \" messages\". Whoever glues sentences together has English grammar built into the program. Instead, the whole sentence with its forms:\n\n```python\ndef form(lang, n):                                                                                                   # shortened rules; for real use, a library knows them all\n    if lang == \"pl\": return \"one\" if n == 1 else \"few\" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else \"many\"\n    if lang == \"ja\": return \"other\"\n    return \"one\" if n == 1 else \"other\"\nT = {\"en\": {\"inbox\": {\"one\": \"{n} message\", \"other\": \"{n} messages\"}, \"bye\": \"Goodbye\", \"contract\": \"You can cancel at any time\"}, \"pl\": {\"inbox\": {\"one\": \"{n} wiadomość\", \"few\": \"{n} wiadomości\", \"many\": \"{n} wiadomości\"}},\n     \"ja\": {\"inbox\": {\"other\": \"{n}件のメッセージ\"}}, \"de\": {\"inbox\": {\"one\": \"{n} Nachricht\", \"other\": \"{n} Nachrichten\"}, \"bye\": \"Auf Wiedersehen\"}, \"de-CH\": {\"bye\": \"Uf Widerluege\"}}\nMUST, missing = {\"contract\"}, []\ndef text(lang, key, **v):\n    chain = [lang] + ([lang.split(\"-\")[0]] if \"-\" in lang else []) + [\"en\"]\n    for l in chain:\n        t = T.get(l, {}).get(key)\n        if t is None: continue\n        if l == \"en\" and lang != \"en\":\n            missing.append((lang, key))\n            if key in MUST: return \"[not available in your language yet]\"\n        if isinstance(t, dict): t = t[form(l.split(\"-\")[0], v[\"n\"])]                                                  # the rule of the language that the text is in\n        return t.format(**v)\n    return key\nfor l, n in ((\"en\", 1), (\"pl\", 3), (\"pl\", 12), (\"ja\", 3), (\"de-CH\", 2)): print(l, \"|\", text(l, \"inbox\", n=n))\nprint(\"de-CH |\", text(\"de-CH\", \"bye\")); print(\"pl    |\", text(\"pl\", \"bye\"), \"|\", text(\"pl\", \"contract\")); print(\"missing:\", missing)\n# en | 1 message\n# pl | 3 wiadomości\n# pl | 12 wiadomości\n# ja | 3件のメッセージ\n# de-CH | 2 Nachrichten\n# de-CH | Uf Widerluege\n# pl    | Goodbye | [not available in your language yet]\n# missing: [('pl', 'bye'), ('pl', 'contract')]\n```\n\n*Polish has three forms, Japanese one.* If the text falls back to English, the English rule for plurals counts as well. And a legal text does *not* fall back: a contract that somebody cannot read is not a contract.\n\n**How do the texts get to the phone?**\n- One package is built into the app. So it works without a network from the first second.\n- At the start, the app asks: \"Is there anything newer than 417?\" If so, it loads it in the background, checks the signature, *and uses it from the next start on*. Texts that change while one is reading are unpleasant.\n- The key belongs to an app version. A new text with a new placeholder must not reach an old app that does not know it.\n\n**From the idea to the text**\n\n| Step | Who | Check by machine |\n|---|---|---|\n| New key with picture and explanation | Developer | No text directly in the code |\n| Draft | Translation model, word list | Placeholders complete? |\n| Release | Person who speaks it | Length, forbidden words |\n| 5% of users, then all | Automatic | Crashes, clicks |\n\n**Too long?** German is often a third longer than English. So the tests also run with an invented language in which each text is 40% longer and has accents: [Ŝéttîñgŝ ~~~]. Whatever is cut off there is seen before the translator has begun. In addition, right to left for Arabic.\n\n**What I watch:** share of texts shown that fell back, *weighted by how often they are seen*. 98% translated sounds good. If the missing 2% are in the checkout, it is a disaster.",
+      "followUps": [
+        "Marketing wants to test two texts against each other, but only in France. Where does this fit in?",
+        "A translator writes `{name}` as `{nom}`. When is it noticed?",
+        "Somebody switches the language in the middle of a form. What happens to their input?"
+      ],
+      "mistakes": [
+        "Gluing sentences together.",
+        "The English sentence as the key.",
+        "Letting legal texts silently fall back to English."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/multilingual-semantic-search"
+      ],
+      "reported": [
+        {
+          "company": "Adobe",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-runtime-localization-system"
+        }
+      ]
+    },
+    {
+      "id": "at-the-pharmacy",
+      "tier": "often",
+      "question": "How would you improve Google Translate? Choose for whom, find out where it fails today, and decide what comes first.",
+      "tests": "PM: goal; segments; journey; pain; ideas; prioritise; metric; risk; ML angle: uncertainty shown; test; tie to not just BLEU; code small RICE maybe. Not claim on current features -> ask.",
+      "answer": "**A translation is never the goal. Somebody wants medicine, a flat, an answer. So I choose a situation and look for the step at which they are left alone. My choice: people who have moved to a country and do not speak its language yet. They need it every day, and for serious things.**\n\n**Why not travellers?** There are more of them. But they need help for two weeks, and a wrong menu is a funny story. Somebody who has moved needs help at the doctor's, at school, with the landlord. *A mistake costs them something, and nobody is next to them who notices it.*\n\n**One day of Amira, three months in the country**\n\n| Moment | What happens today, probably | What is missing |\n|---|---|---|\n| Letter from the authority | Takes a photo, reads the translation | \"And what do I have to do now?\" |\n| At the pharmacy | Speaks into the phone | *Did it come across correctly?* |\n| Message from the school | Copies, translates, copies back | Too many steps |\n| Phone call | Impossible | Everything |\n\n\"Probably\", because I would first watch ten people doing it. Perhaps some of it already exists and nobody finds it. *Then the solution would be a different one.*\n\n**The most painful point** is the second one. The person sees a translation into a language that they cannot read. They cannot know whether it is right. Anybody who has ever explained an illness this way knows the feeling.\n\n**My first proposal: say how certain it is, and translate back.**\n- \"3 times a day\" → below it, in their own language: *\"The pharmacist reads: three times a day.\"*\n- If a word is ambiguous, it asks *before* it speaks: \"Cold: do you mean the illness or the temperature?\"\n- Amounts, times and negations are compared by a second method. If they do not fit, there is a warning.\n\n```python\nideas = {\"translate back, ask if unclear\": (30, .8, 3, .8), \"letter: what must I do by when?\": (22, .9, 4, .6), \"answer school messages directly\": (15, .5, 3, .8), \"phone calls live\": (12, 1.0, 12, .4), \"nicer voices\": (60, .1, 4, .9)}   # people in millions, how much it helps, months, how sure am I\nfor k, (reach, helps, months, sure) in sorted(ideas.items(), key=lambda i: -i[1][0] * i[1][1] * i[1][3] / i[1][2]): print(f\"{k:34s} {reach * helps * sure / months:5.1f}\")\n# translate back, ask if unclear       6.4\n# letter: what must I do by when?      3.0\n# answer school messages directly      2.0\n# nicer voices                         1.4\n# phone calls live                     0.4\n```\n\nAll of these numbers are guesses. The table does not decide. It shows me what I have to find out: *does translating back really help 30 million people?*\n\n**How do I know that it has worked?** Not by \"more translations\": whoever has to ask three times also translates three times. But by: **conversations that end without starting again.** In addition, asked once in twenty times: \"Did you get what you needed?\"\n\n**What must not get worse:** the time until the first word is spoken. An additional question that comes with *every* sentence makes people switch it off. So at most in one of ten.\n\n**First test:** five pharmacies in one city, two pairs of languages, one of them a weak one. For four weeks. A person who speaks both listens to a sample *with consent*. If it does not even help there, it will not help anywhere.\n\n**What I leave out on purpose:** new languages, better voices, learning vocabulary. All good. Not for Amira, not now.",
+      "followUps": [
+        "Your boss says: travellers bring more users. What do you answer?",
+        "Translating back can be right although the translation is wrong. How?",
+        "In which languages would you start?"
+      ],
+      "mistakes": [
+        "Listing ten functions.",
+        "\"More translations\" as success.",
+        "Claiming something about the product instead of checking it."
+      ],
+      "sources": [
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/multilingual-semantic-search"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2024,
+          "source": "https://prachub.com/interview-questions/google-translate-choosing-a-user-segment-and-prioritizing-product-improvements"
+        }
+      ]
+    },
+    {
+      "id": "apfelkuchen-has-no-kuchen",
+      "tier": "often",
+      "question": "Your search by words works well in English. Now German, Finnish, Japanese and Thai are added. What breaks, and how do you repair it without writing 34 programs?",
+      "tests": "Analyzer: normalisation, segmentation, compounds, stemming, stop words, n-grams fallback; index & query same analyser; accents; precision trade; code char n-grams recall/precision; subfields multi; LLM no; test per language.",
+      "answer": "**In English, \"cut at spaces, cut off the s\" is nearly enough. This works in few other languages. For large languages, I take the ready-made rules of the search engine. For all others, I cut the words into small overlapping pieces. This is crude, but it works everywhere, even for a language that nobody in the team knows.**\n\n**What breaks?**\n\n| Language | Problem | Example |\n|---|---|---|\n| German | Words glued together | *Apfelkuchen* is not found under *Kuchen* |\n| Finnish | Many endings, the word changes | *leipä, leivän, leipää* |\n| Japanese, Thai | No spaces | One word is as long as the sentence |\n| Turkish | Capital *I* is not *i* | *ILIK* becomes something else |\n| Nearly all | Accents left out | *creme brulee* |\n\n**Pieces of three letters, tried out:**\n\n```python\nimport re, unicodedata\ndocs = [\"Apfelkuchen mit Streuseln\", \"Kuchenblech reinigen\", \"Kochen für Kinder\", \"ruisleivän taikina\", \"leipää uunista\", \"leikkeleet\", \"りんごケーキの作り方\", \"ケーキ屋さん\", \"crème brûlée\"]\nplain = lambda s: \"\".join(c for c in unicodedata.normalize(\"NFD\", s.lower()) if unicodedata.category(c) != \"Mn\" or c in \"\\u3099\\u309a\")\ndef words(s): return set(re.findall(r\"\\w+\", plain(s)))\ndef pieces(s, n=3): return {w[i:i + n] for w in words(s) for i in range(max(1, len(w) - n + 1))}\nfor q in (\"Kuchen\", \"leipä\", \"ケーキ\", \"creme brulee\"):\n    w = [d for d in docs if words(q) <= words(d)]; p = [(len(pieces(q) & pieces(d)) / len(pieces(q)), d) for d in docs]\n    print(f\"{q}: whole words {w or 'nothing'}\"); print(\"   pieces:\", \", \".join(f\"{d} {s:.0%}\" for s, d in sorted(p, reverse=True) if s >= .3))\n# Kuchen: whole words nothing\n#    pieces: Kuchenblech reinigen 100%, Apfelkuchen mit Streuseln 100%, Kochen für Kinder 50%\n# leipä: whole words nothing\n#    pieces: leipää uunista 100%, ruisleivän taikina 33%, leikkeleet 33%\n# ケーキ: whole words nothing\n#    pieces: ケーキ屋さん 100%, りんごケーキの作り方 100%\n# creme brulee: whole words ['crème brûlée']\n#    pieces: crème brûlée 100%\n```\n\n*Whole words find almost nothing, and pieces find most of it.* But look closely: the tin for baking also contains \"Kuchen\". And *ruisleivän* (rye bread) shares only one piece with *leipä* (bread), exactly as many as *leikkeleet*, which is cold meat. The word has changed in the middle. For this, one needs real rules, or the search by meaning.\n\n**So both, in fields of their own:**\n1. The exact word (*accents and all*): counts most.\n2. The basic form according to the rules of the language: counts well.\n3. Pieces of three letters: count little, and prevent an empty page.\n\nWhoever hits in 1 is automatically above those who only hit in 3.\n\n**The most frequent mistake is a boring one:** documents are cut up with one set of rules, and the question with another. Then nothing fits, and there is no error message. So the language with which a document was cut up is stored with it, *and the question is cut up in the same way for each field*. If the language of the question is uncertain, in two ways.\n\n**Not to be removed everywhere: accents.** In French, people leave them out, and it does no harm. In Swedish, *å, ä, ö* are letters of their own. In Turkish, a different word results. So index both, and let the exact one count more.\n\n**What it costs:** pieces make the index about three to five times as large. For recipe titles, this does not matter. For whole books, I would only do it with titles.\n\n**And how do I check it, without speaking the language?** From each language, take 50 searches without a hit. For each one, ask a person who does speak it, just once: \"Should there have been something?\" After an afternoon, one knows which three rules are missing.",
+      "followUps": [
+        "The search by meaning finds \"Apfelkuchen\" under \"cake\" anyway. Why do all this?",
+        "Your pieces find \"Buchen\" under \"Kuchen\". What do you do?",
+        "A new language comes along. What is the first thing you switch on?"
+      ],
+      "mistakes": [
+        "Cutting at spaces everywhere.",
+        "Different rules for documents and questions.",
+        "Throwing all accents away."
+      ],
+      "sources": [
+        "https://blog.vespa.ai/simplify-search-with-multilingual-embeddings/",
+        "https://www.youtube.com/watch?v=MVDi0bSo-FM",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/multilingual-semantic-search"
+      ],
+      "reported": []
+    },
+    {
+      "id": "three-points-up-five-down",
+      "tier": "senior",
+      "question": "A new multilingual model is three points better on average. In five of 34 languages it is worse, and all the vectors would have to be calculated again. Do you switch, and how do you do it?",
+      "tests": "Per-language decision; paired CI; mix: per-language index/routing vs cross-lingual comparability; both models vectors not comparable; dual index, fused by rank; reembed cost; shadow; canary by country; rollback; adapters; why worse: tokeniser, truncated; deprecation date.",
+      "answer": "**I don't have to choose between \"everything new\" and \"everything old\". But one thing is fixed: vectors of the two models do not fit together. So either both indexes run side by side, or nobody switches. I first check whether the five are really worse, then why. Usually it is not the model.**\n\n**Are they really worse?** 34 comparisons with 150 searches each. Some of them look bad by pure chance:\n\n```python\nimport random\nr = random.Random(5); change = [r.gauss(0, 1) for _ in range(34)]                                                    # nothing has changed anywhere, measured with noise of 1 point\nprint(\"nothing changed at all, and yet: worse by more than 1.5 points in\", sum(c < -1.5 for c in change), \"languages; worst\", f\"{min(change):.1f}\")\ntrue = [3.4] * 29 + [-4, -3, -3, 0, .5]; seen = [t + r.gauss(0, 1) for t in true]; share = [.94 / 29] * 29 + [.02, .015, .015, .005, .005]\nsuspects = [i for i, s in enumerate(seen) if s < 1]; again = {i: true[i] + r.gauss(0, .35) for i in suspects}                      # judge 8 times as many searches, only for these\nprint(f\"average {sum(s * w for s, w in zip(seen, share)):+.1f}; suspicious: {len(suspects)}; after judging these again:\", \" \".join(f\"{v:+.1f}\" for v in sorted(again.values())))\n# nothing changed at all, and yet: worse by more than 1.5 points in 2 languages; worst -2.3\n# average +3.1; suspicious: 6; after judging these again: -3.2 -2.8 -2.4 +0.1 +0.8 +3.8\n```\n\n*So: judge the suspicious ones again, with more searches, and only then talk about them.* Three of the six turn out to be harmless, and one of these is even clearly better.\n\n**Why are the others worse?** I go through this list, it takes a day:\n\n| Cause | How I see it | Repair |\n|---|---|---|\n| Texts are cut off, more tokens per word | Long recipes worse, short ones not | Ingredients first, larger limit |\n| Different way of asking (\"query:\" in front) | All a little worse | Read the instructions |\n| Accent of the language stronger | More English on top | Subtract it |\n| Model has seen less of it | Word search now better than the model | More weight for words; train |\n\nThe first three are our mistakes, and are repaired in the evening.\n\n**If three languages really stay worse, there are two ways.**\n- **New model for all, more word search for these three.** One index, simple. My favourite, if they then lose less than two points.\n- **Both models at the same time.** Whoever searches in one of the three gets the old index. The results are put together by place and never by points. It costs twice the storage *and all the work for two systems*, so only with an end date.\n\n**The change itself**\n1. Calculate all 8 million anew, in the background. With one graphics card at 500 a second, that is under five hours. *The calculation is the smallest part.*\n2. From now on, each new recipe goes into both indexes.\n3. The new index gets real searches without showing the results. Time and gaps are compared, per language.\n4. Country by country: first one with a clear gain, then the large one, the weak ones last.\n5. The old index stays for four weeks. Going back is a switch, not a project.\n\n**Everything that depends on the vectors changes as well,** and this is often forgotten: limits (\"from 0.62 on, it is a hit\"), the training data of the model that ranks, stored questions, \"similar recipes\". A new space, new numbers.\n\n**What do I say to the boss?** \"Yes, we are switching. In 29 languages at once. In three, we wait until the word search makes up for it, about two weeks. *And we are not calling it plus three. We are calling it 29 better, two the same, three being repaired.*\"",
+      "followUps": [
+        "The old provider switches the model off in six weeks. What changes in your plan?",
+        "Could one convert old vectors into new ones, instead of calculating them again?",
+        "One of the three languages belongs to your largest market in five years. Does this change anything?"
+      ],
+      "mistakes": [
+        "Mixing vectors of two models.",
+        "Deciding by the average.",
+        "Keeping the old limits for the points."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2606.18801",
+        "https://arxiv.org/abs/2610.02875",
+        "https://blog.vespa.ai/simplify-search-with-multilingual-embeddings/",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/multilingual-semantic-search"
+      ],
+      "reported": []
+    },
+    {
+      "id": "translate-or-understand",
+      "tier": "senior",
+      "question": "Your documents are in 40 languages. You can translate everything into English, translate every question, or use one common vector space. Compare the three, and say when you choose which.",
+      "tests": "Quality, cost, latency, freshness, failure modes, explainability, compliance; dense beats MT on average, low-resource; hybrid; per-language routing; legal; long tail names; code decision by cost per month over corpus/queries ratio; recommend.",
+      "answer": "**My normal choice: a common vector space, plus the word search in the original, and translate only what somebody opens. But there are two cases in which I translate all the documents: if few of them are searched very often, or if people have to read them in one language anyway.**\n\n**The three ways**\n\n| | Texts | Question | One space |\n|---|---|---|---|\n| Work | Once per text | Every time | Once, small |\n| Slower? | No | 100–300 ms | No |\n| Typical slip | Names, tone | *One word, all wrong* | Prefers some |\n| Visible? | Yes | Yes | Hardly |\n| Weak languages | Weak | Weak | Weak too |\n\n*Texts* and *question* mean: translated into English.\n\nThe third row is the most important one for me. In a question of two words, a translation has nothing to hold on to. \"Gift\" becomes \"gift\". In a document of 700 words, it recovers.\n\n**What do studies say?** In a comparison from 2025, searching with vectors was better than translating, and most of all for languages with few resources and with different scripts. But this is an average, too. *So I measure per language, and allow different answers.*\n\n**What does the searching cost?** That depends on how many questions there are per document:\n\n```python\ndef month(docs, new, queries, tokens=700, price=.30):                                                        # price per million tokens, documents calculated over 24 months\n    texts = docs / 24 + new; return {\"all documents\": texts * tokens * 2 / 1e6 * price, \"each question\": queries * 40 / 1e6 * price, \"common space\": texts * tokens / 1e6 * .02}\nfor name, a in ((\"recipes, 8 million\", (8e6, 1e5, 1.8e9)), (\"help pages, 5,000\", (5e3, 200, 6e6)), (\"patents, 100 million\", (1e8, 3e5, 2e6))):\n    m = month(*a); print(f\"{name:22s}\", \" | \".join(f\"{k} {v:9,.0f}\" for k, v in m.items()))\n# recipes, 8 million     all documents       182 | each question    21,600 | common space         6\n# help pages, 5,000      all documents         0 | each question        72 | common space         0\n# patents, 100 million   all documents     1,876 | each question        24 | common space        63\n```\n\n*Euros a month, prices assumed.* Money only speaks against one thing: translating each question, if there are very many of them. Between the first and the third way, it hardly decides. **There, it is about quality, and about what people want to read afterwards.**\n\n**With the help pages,** I translate everything, not only into English, but into each language, *and people check it*. There are only 5,000 of them, and everybody reads them. Then they are also searched in their own language, and the whole problem has gone away.\n\n**With patents,** something else counts: nobody wants to miss anything. So all the ways at once, put together by place. The price of an additional search is small compared with a patent that was overlooked.\n\n**With medicine and law,** the original always counts. The translation is an aid, it says so, and important terms come from a word list checked by people.\n\n**The mixture that I would build**\n1. Common space and word search for everything.\n2. For the frequent short questions: translations checked by hand, as additional words. 5,000 per language cover a large part.\n3. For each language in which measuring shows that translating the question helps: switch it on *there*.\n4. Translate when opened, and keep it.\n\n**And a question that nobody likes to ask:** may the texts go to a translation service at all? With staff files, the answer is often no. Then a model of one's own is chosen, and the calculation above has different prices.",
+      "followUps": [
+        "The question is in a language in which there is not a single document. Which way is best?",
+        "A better translation model appears every six months. What does this mean for the first way?",
+        "How do you explain to somebody why a certain Japanese document was found?"
+      ],
+      "mistakes": [
+        "One way for all languages.",
+        "Translating short questions word by word.",
+        "Forgetting what people read afterwards."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2511.19324",
+        "https://arxiv.org/abs/2604.05684",
+        "https://arxiv.org/abs/2604.20199",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/multilingual-semantic-search"
+      ],
+      "reported": []
+    },
+    {
+      "id": "nobody-here-speaks-khmer",
+      "tier": "senior",
+      "question": "Your search goes live in a language that nobody in the team speaks. There is no test set, there are 900 documents and hardly any clicks. How do you find out whether it is good, and how do you make it better?",
+      "tests": "Bootstrapping: known-item from docs w/ native check; roundtrip; LLM judge calibrated; native speakers paid 2 days; behavioural signals; invariants (metamorphic) tests language agnostic; compare with word search; launch label; feedback; pitfalls translated; code metamorphic/known-item estimate; fairness.",
+      "answer": "**I can check a lot without understanding a word. But one thing cannot be replaced: two days with two people who speak this language. I prepare everything else in such a way that these two days are not wasted on something that a program could have found.**\n\n**Step 1: tests without language skills**\n\n| Test | What it shows |\n|---|---|\n| Search for the title of a document: is it on top? | Whether the language is processed at all |\n| The same without accents, with a space too many | Whether it is robust |\n| Half of a sentence from the document | Search by meaning |\n| Do the letters survive? Compare what goes in with what is stored | Broken characters |\n| Number of tokens per word, share cut off | Whether the model sees whole texts |\n| Similarity of two texts chosen at random | *If nearly everything is 0.9, the model understands nothing* |\n\nThe last one is my favourite. It takes one minute:\n\n```python\nimport random\ndef model(knows, r=random.Random(8), D=32):                                                                           # knows: share of the vector that depends on the content\n    base = [r.gauss(0, 1) for _ in range(D)]; return lambda content: [(1 - knows) * b + knows * c for b, c in zip(base, content)]\ndef cos(a, b): return sum(x * y for x, y in zip(a, b)) / (sum(x * x for x in a) * sum(y * y for y in b)) ** .5\nr = random.Random(9); rnd = lambda s=1: [r.gauss(0, s) for _ in range(32)]\nfor name, knows in ((\"English\", .85), (\"the new language\", .25)):\n    m = model(knows); docs = [rnd() for _ in range(300)]; v = [m(d) for d in docs]; hit = 0\n    other = sum(cos(v[i], v[i + 1]) for i in range(0, 300, 2)) / 150\n    for i in range(100): q = [x + n for x, n in zip(m([c + e for c, e in zip(docs[i], rnd(.8))]), rnd(.35))]; hit += max(range(300), key=lambda j: cos(q, v[j])) == i\n    print(f\"{name:18s} two unrelated texts: {other:.2f} similar; own document found again: {hit}%\")\n# English            two unrelated texts: 0.04 similar; own document found again: 97%\n# the new language   two unrelated texts: 0.92 similar; own document found again: 62%\n```\n\n*Without speaking the language, I know: for this model, all texts here look nearly the same.* It finds the own document much less often than in English. So the word search leads, and the model only helps along.\n\n**Step 2: two people, two days.** Not translators, but people who know the subject.\n- Morning 1: they write down 100 questions, *as they would really type them*. On the phone, quickly.\n- Afternoon 1: for each one, the first five hits from three variants, mixed, without saying which is which. \"Good, so-so, rubbish.\"\n- Day 2: both judge the same 40, so that I know how much they agree. Then we read the worst 20 together, and they explain to me why. *These two hours are worth the most.*\n\n100 questions do not give a precise number. They do give a clear winner, if one of three variants is much better. And from then on, it is a test set.\n\n**Step 3: a language model as a judge?** Only after comparing it with the 100 judgements. Judges like these are often weaker in small languages, and it does not show in the average over all. If it agrees with the two people almost as often as they agree with each other, it may go on judging. Otherwise not.\n\n**Translating English test questions?** As a smoke test, yes. As proof, no: such tests systematically look too good. And nobody in Cambodia asks what people in Ohio ask.\n\n**Step 4: go live, honestly.** Marked as \"new\", with a button \"Nothing suitable?\" and a field in which one can write. Hits from other languages, translated, below the own ones. With 900 documents, *there is often nothing to find*, and no search will change that. I report the searches without a hit to those who write the documents. This list is the most valuable thing of the first month.\n\n**What I would not do:** wait until the numbers are good. Without users, there is no data, and without data, no good numbers. But I would also not leave it running unattended. After four weeks, the two people come back for one day. The appointment is made *before* going live.",
+      "followUps": [
+        "The two people disagree on a third of the hits. What does this tell you?",
+        "There are 3 days of time and no money. What remains of the plan?",
+        "How would you train the model for this language, with 900 documents?"
+      ],
+      "mistakes": [
+        "Only testing with translated questions.",
+        "A language model as a judge without comparison.",
+        "Launching and never looking again."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2605.24556",
+        "https://arxiv.org/abs/2611.33307",
+        "https://arxiv.org/abs/2610.38788",
+        "https://arxiv.org/abs/2610.31172",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/multilingual-semantic-search"
+      ],
+      "reported": []
+    }
+  ]
+}

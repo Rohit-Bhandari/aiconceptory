@@ -3,10 +3,258 @@ title: "Document extraction"
 description: "Design a document extraction pipeline for invoices and KYC."
 id: "23-document-extraction"
 number: "23.23"
-status: planned
+status: published
 hot: false
 lab: false
 minutes: 30
 difficulty: advanced
 topics: ["Parsing and layout","Structured extraction","Validation and review","Accuracy monitoring"]
 ---
+
+The interviewer puts a sheet of paper on the table. An invoice from a cleaning company, 18,600 euros. "We paid this in March," she says. "*Every single character on it was read correctly.* Name, number, tax, account. Our software was 99% certain." She turns the sheet over. On the back, somebody has written with a red pen: *this is not their account.*
+
+"We get 40,000 invoices a month from 3,000 suppliers. And whoever wants to become a supplier sends us an ID card and a company register extract. **Design a system that reads all of this.**"
+
+Joris had wanted to begin with the reading. Now he puts the pen down again.
+
+"I think you don't have a reading problem," he says. "You have a *believing* problem."
+
+Most answers to this question are about getting characters off a page. This part has become good, and it is getting better every month. The difficult part comes afterwards. **A wrong value looks exactly like a right one. So the system needs somebody or something that knows better than the paper.** That can be arithmetic, the past, or a telephone call.
+
+By the end of this lesson you will be able to:
+
+- choose the cheapest way of reading for each kind of document,
+- ask a model for values in such a way that it may also say "there is nothing here",
+- build checks that find what the model itself does not notice,
+- keep the person at the end awake, and notice when the quality falls.
+
+*The basics have their own lessons: reading PDFs and tables in [12.2](/learn/rag/rag-foundations/ingesting-parsing), models that see pictures in [8.4](/learn/llms/how-llms-are-built/multimodal-llms), fixed output formats in [11.3](/learn/llms/prompting-context/structured-outputs-tools), and the tool for the person who checks in [16.5](/learn/agents/context-harness-engineering/human-in-the-loop). The building company and its numbers are invented, the studies are as of December 2026.*
+
+## Parsing and layout
+
+### Minute 0 to 9
+
+> **Joris:** "How do the invoices reach you?"
+>
+> **Interviewer:** "By e-mail, mostly. Some by post. One supplier sends photos of paper that is lying on his dashboard."
+>
+> **Joris:** "And what happens with a wrong one? Not on average. *Field by field.*"
+
+This second question decides about everything that comes later. They make a list together:
+
+| Field | If it is wrong |
+|---|---|
+| Account number | The money is gone |
+| Total | Paid too much, or a reminder comes |
+| Invoice number | Paid twice |
+| Due date | A small fee |
+| Description of the goods | Somebody asks |
+
+"So I don't need one accuracy," says Joris. "I need five."
+
+Then he sorts by how the document arrives. *The best reading is the one that does not happen:*
+
+| Arrives as | Share | How it is read |
+|---|---|---|
+| Electronic invoice, with a data file | 15% | Not at all. The values are in it |
+| PDF with real text | 55% | Take the text and its position on the page |
+| Scan, photo | 28% | Text recognition, or a model that sees pictures |
+| Broken, empty, holiday photo | 2% | Back to the sender, with a reason |
+
+The first row will grow, as more and more countries are making electronic invoices compulsory between companies. A PDF with real text is also not to be photographed first and then recognised. It happens more often than one thinks.
+
+### The scanner that made up numbers
+
+"With scans, at least the picture is right," says the interviewer. "Isn't it?"
+
+In 2013, a company in Germany scanned a building plan. In three rooms, the size was written: 14.13, 21.11 and 17.42 square metres. On the copy, *all three rooms had 14.13*. No text recognition was involved. The copier had saved space: whatever looked similar was stored once and stamped in several times. The numbers were perfectly sharp. It was in many office copiers, and had been for eight years.
+
+<VideoEmbed id="c0O6UXrOZJo" title="David Kriesel: how a copier exchanged the numbers" credit="FrOSCon" start={463} end={655} />
+
+Remember how it came out. A larger room had a smaller number than its neighbour. In a cost table, a number did not fit the order. *Nobody saw the mistake. Somebody saw that it could not be true.* The rest of this lesson is built on this one idea.
+
+So Joris stores the original file as it came, unchangeable, with a fingerprint. Everything else can be calculated again later.
+
+## Structured extraction
+
+### Minute 9 to 17
+
+The form in which the model is to answer has not one, but four things per field:
+
+```json
+{"total": {"value": 1248.00, "as_printed": "1.248,00", "where": [1, 412, 688, 497, 702], "state": "found"}}
+```
+
+- **As printed.** So "1.248,00" stays visible, and the program converts it, not the model. Whether the point separates thousands or cents is decided by a rule per supplier and country.
+- **Where.** Page and box. Then the person who checks later sees the place at once. And a value without a place is suspicious.
+- **State.** Found, *empty*, or *unreadable*.
+
+The last one looks like a detail. It is the most important thing on the board.
+
+### The empty box
+
+A study from December 2026 had models read a form on which many boxes had been left empty. **Filled boxes: 99.8% correct. Empty boxes: only 26 to 39%.** The models wrote down something, for example the label next to the box. Afterwards, rules decided whether the form was in order. With three models, out of 240 forms, 7, 96 and 24 were judged correctly.
+
+Then one sentence was added to the task: if a box is empty, say so. *Then it was 102, 208 and 210.* The same models, the same pages. "They were never bad at reading," says Joris. "Nobody had told them that nothing is an answer."
+
+### The helpful model
+
+The second danger is the opposite: a model that is too clever. If net and tax do not add up to the total, a good model quietly corrects the total. It wants to help. And the only clue that something is wrong has disappeared. Listen to somebody whose company does this with billions of documents:
+
+<VideoEmbed id="0I07YAuF8xA" title="When the model repairs what was really on the page" credit="AI Engineer" start={549} end={645} />
+
+It is worst where the page says the same thing twice. On cheques, the amount is written in digits and in words, so that one can compare them. In a test from 2026, two well-known models got cheques on which the two really differed. In 4 to 10% of cases, they still reported *two matching amounts*. When the digits were covered up, it was up to 74%. The certainty often stayed high. So a comparison that was meant to find mistakes finds none, *because the model has already tidied up*.
+
+So the instruction is: *write what is there, even if it is wrong.* Fields that are meant to check each other are read separately, in two calls that do not know about each other.
+
+## Validation and review
+
+### Minute 17 to 32
+
+> **Interviewer:** "The model gives a certainty for each value. Below 95%, a person looks. Isn't that enough?"
+
+It is what most people suggest. In December 2026, somebody measured what comes out of it, with seven systems and exactly this limit. **With one, 24% of all words went to a person, and 14% of the mistakes still got through. With another, it was 0.4% of the words, and 86% of the mistakes got through.** The same number, 95%, means something else for each system. And your invoice from March?
+
+> **Joris:** "The certainty says how well something was *read*. The thief printed it very clearly."
+
+So he needs witnesses that do not come from the model. Four kinds:
+
+1. **Arithmetic.** Net plus tax is the total. The lines add up to the net.
+2. **Built-in check digits.** Account numbers and passports contain digits that are calculated from the others.
+3. **The past.** This supplier has had the same account for six years. This invoice number has been here before.
+4. **The world outside.** The order: did we want this? The delivery note: did it arrive? The company register: does this company exist?
+
+What can check digits do? Let's try it out with a German example account number:
+
+```python
+def ok(iban): s = iban[4:] + iban[:4]; return int("".join(str(int(c, 36)) for c in s)) % 97 == 1               # letters become numbers, the rest of dividing by 97 must be 1
+real = "DE89370400440532013000"; digits = range(2, 22)
+one = [real[:i] + d + real[i + 1:] for i in digits for d in "0123456789" if d != real[i]]
+swap = [real[:i] + real[i + 1] + real[i] + real[i + 2:] for i in range(2, 21) if real[i] != real[i + 1]]
+print("the real one:", ok(real)); print(f"one digit misread: {len(one)} ways, {sum(map(ok, one))} get through"); print(f"two neighbours swapped: {len(swap)} ways, {sum(map(ok, swap))} get through")
+def make(bban): return next(f"DE{k:02d}{bban}" for k in range(2, 99) if ok(f"DE{k:02d}{bban}"))                 # anybody can calculate the check digits for any account
+print("the account of a thief:", ok(make("100100100987654321")))
+# the real one: True
+# one digit misread: 180 ways, 0 get through
+# two neighbours swapped: 15 ways, 0 get through
+# the account of a thief: True
+```
+
+*Every single misread digit is found. And every thief gets through.* A check digit protects against sloppiness, not against intention. These are two different opponents, and they need two different checks.
+
+### Play with it
+
+Eight invoices are lying on the desk this morning. Five of them are wrong, each in its own way. Decide what is checked, and from when on a person looks.
+
+<InvoiceDesk />
+
+What did you find?
+
+- **The model's own certainty finds the wrong one first.** With 90%, it asks about the kiosk with the terrible handwriting. That one was right.
+- **It never finds the thief,** unless everything goes to a person. His invoice has the *highest* certainty of all.
+- **"Same account as last time" is worth more than all the others together.** It has a price: Olsen Gardens really has a new bank, and somebody has to make a phone call.
+- **The check digits find nothing that the known account does not find as well.** They are needed for new suppliers, who do not have a "last time" yet.
+- **Nothing finds the American date.** Every rule is satisfied. There will always be one like this, and we will come back to it.
+
+### The changed account
+
+This trick is called business e-mail compromise. Somebody gets into the mailbox of a supplier, takes a real invoice, and changes one line. In its report on 2025, the FBI counts a little over 3 billion dollars of reported losses from it.
+
+> **Joris:** "A new account is never entered from an invoice. Not even if a person approves the invoice. It goes a different way: *somebody calls the number that we have known for years.* Not the one on the invoice."
+
+Since October 2025, banks in the euro area have also had to compare whether the name and the account fit together before a transfer. That helps. It does not replace the call: the thief can open an account in a similar name.
+
+### And the ID card?
+
+With new suppliers, there is no past. So here one looks for things that have to match *within* the document. A passport says nearly everything twice: once for people and once in the two lines at the bottom, where the number and the dates have check digits. Some ID cards show the name in two scripts. In a study from December 2026, simply comparing whether the two fit found over 98% of the forgeries made with AI, better than methods that search the picture for traces. *It fails if the forger has changed both.*
+
+Such searches for traces are not to be relied on alone. Of 14 methods tested in 2026, none worked reliably on new kinds of documents without being adjusted. So Joris takes the other way wherever there is one: read the chip in the passport, and ask the company register directly. **Data from the source is better than a photo of data.** And a rejection is never decided by the machine alone. ID pictures are deleted as soon as the law allows.
+
+### The person at the end
+
+> **Interviewer:** "So the suspicious ones go to my people."
+
+"Yes," says Joris. "And this is where it usually fails." On the left, the invoice, on the right, the fields, already filled in, below, a green button. After two hundred correct ones, the hand clicks faster than the eye looks.
+
+```python
+wrong = 40_000 * .05                                                         # 5% of the invoices have a mistake in an important field
+print("                                     finds   of these, the person sees   wrong ones paid   hours a month")
+for name, finds, needless, sees, minutes in (("only the model's certainty, OK button", .55, .08, .6, 1.5), ("plus the four witnesses, OK button", .92, .09, .6, 1.5), ("the same, one field typed blind", .92, .09, .95, 2.0)):
+    paid = wrong * (1 - finds) + wrong * finds * (1 - sees); hours = (wrong * finds + 38_000 * needless) * minutes / 60; print(f"{name:37s} {finds:4.0%} {sees:18.0%} {paid:23.0f} {hours:14.0f}")
+#                                      finds   of these, the person sees   wrong ones paid   hours a month
+# only the model's certainty, OK button  55%                60%                    1340            104
+# plus the four witnesses, OK button     92%                60%                     896            132
+# the same, one field typed blind        92%                95%                     252            175
+```
+
+*The better checks alone don't even halve the damage. It is the awake person who does it.* The numbers are invented, but the lever is real. So:
+
+- **Say what is suspicious.** "Total does not fit the lines, difference 180.00", and not "please check".
+- **Have the suspicious field typed, without showing the machine's value.** Only one, the rest stays filled in.
+- **Mix in known mistakes,** two in a hundred. Whoever overlooks them is not told off. *They are given a break, or a better tool.*
+
+Help from the machine is worth it for the person. With handwritten land registers in Bengali, clerks were three times as fast checking drafts as typing everything themselves, and they made no more mistakes: 59 of 60 pages were right, compared with 56 when typing. One small thing in that study is worth remembering: the certainty of the *first* piece of a number said almost nothing. The *lowest* certainty anywhere in the number was a good warning sign. *A misread digit is rarely the first one.*
+
+## Accuracy monitoring
+
+### Minute 32 to 38
+
+"What's on the dashboard?" asks the interviewer.
+
+"First of all, what isn't: '99% accuracy'." If each of 20 fields is right in 99% of cases, 82% of the invoices are completely right. *Both numbers are true.* One sells the system, the other fills the desk.
+
+| Number | Why |
+|---|---|
+| Wrong and paid, *per field* | What it is all about |
+| Paid without a person | The benefit. Never without the row above |
+| Share that people change, per check | A check that is never right is switched off |
+| Mistakes mixed in and found | Are people still awake? |
+| All of it *per supplier* | See below |
+
+**How does one know the first row?** What nobody has looked at, nobody knows. So each day, 20 invoices that have *already* gone through are drawn at random and checked thoroughly by somebody. This is the only way to find the American date. Whoever only looks at the suspicious ones learns only about what they already suspect.
+
+**And why per supplier?** On the first of the month, a supplier with 300 invoices a month introduces a new layout. The delivery date is now where the due date used to be. On average, accuracy falls from 98.9% to 98.4%. Nobody notices. For this one supplier, it falls from 99% to 31%. Therefore: whoever suddenly looks different goes to a person for the first ten invoices. Uber, which reads invoices in more than 25 languages, describes something similar: suppliers with many invoices whose accuracy falls below a limit are the first ones to be labelled again.
+
+### Minute 38 to 45: the four follow-up questions
+
+Cover up the right-hand column first:
+
+| Question | Joris's answer in brief |
+|---|---|
+| "A better model comes out. Do we switch?" | "It reads 500 old invoices again first, *including the 60 nastiest*. I compare field by field. And the limits for its certainty are measured again, they don't carry over." |
+| "Can't the model also decide whether we pay?" | "No. It reads. Rules and people decide. Otherwise, somebody writes 'approved by management' in white letters on white paper." |
+| "What does it cost?" | "The machine a few cents per invoice, a person who looks for two minutes over a euro. So I save on the needless questions, not on the model." |
+| "We want to start next week." | "Then the first month, the system reads and *your people go on typing*. We compare every day. After that, the ten easiest suppliers go live." |
+
+The whole board at the end:
+
+> **First** what does each field cost if it is wrong? · **Arrives as** data file, real text, picture · **Original** kept, unchangeable · **Per field** value, as printed, where, state · **Empty** is an answer · **Don't repair** write what is there; read twice what is meant to check itself · **Certainty** only a small sign, measured per system · **Witnesses** arithmetic, check digits, the past, the world outside · **New account** never from the invoice; call the old number · **ID** matches within itself, chip, register · **Person** sees the reason, types one field blind, known mistakes mixed in · **Numbers** wrong and paid, per field, per supplier; 20 a day at random
+
+**And the sheet with the red writing?** In June, another one came. Same company, same layout, new account, read with 99% certainty. It did not go to anybody's desk with a green button. A line appeared: *"Account differs from the last 71 payments. Call 0431 and the number from 2019."* A clerk called. The owner of the cleaning company was silent for a moment. Then he said: "New account? No. *But I think I should change my password.*"
+
+## Notebook
+
+In the notebook, you are the accounts department of a small theatre and build the checks yourself. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- let a reader make mistakes on 3,000 invoices, and see which check finds which kind,
+- find out why the same limit for certainty means something else after a change of model,
+- repair a misread digit with arithmetic, and see when this is dangerous,
+- look for a supplier whose layout has changed, on average and one by one.
+
+<OpenInColab notebook="notebooks/system-design/document-extraction.ipynb" />
+
+### Common mistakes
+
+- **Beginning with the text recognition,** and stopping there.
+- **Photographing a PDF** that already contains the text.
+- **No way of saying "empty".**
+- **Letting the model repair what does not add up.**
+- **Trusting its certainty,** and taking over the limit from somebody else.
+- **Entering a new account from an invoice.**
+- **A green button** below fields that are already filled in.
+- **"99%",** without saying of what.
+- **Only looking at what was suspicious.** The rest is where the surprises are.
+
+## Interview questions
+
+<InterviewQA lesson="23-document-extraction" />

@@ -3,10 +3,268 @@ title: "Multilingual semantic search"
 description: "Design a multilingual semantic search system."
 id: "23-multilingual-semantic-search"
 number: "23.24"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 20
+minutes: 30
 difficulty: advanced
 topics: ["Multilingual embeddings","Indexing and ranking","Evaluation per language","Latency and cost"]
 ---
+
+"Our search quality is 88 out of 100," says the interviewer. "It has been green on the dashboard for a year." He puts his phone on the table. "On Sunday, my grandmother in Tampere called. She wanted to bake *rieska*, a flat bread that every child there knows. She got pancakes from Texas."
+
+"We have 8 million recipes in 34 languages, and 60 million searches a day. **Design a search that also works for my grandmother.**"
+
+Naledi looks at the number 88. "How many of the 60 million are in Finnish?"
+
+"About six percent."
+
+"Then your dashboard would still show 83 if *nobody in Finland found anything at all*," she says. "I think we should begin there."
+
+Models that understand a hundred languages have made this task look easy. All texts go into one common space, whatever their language, and the nearest ones are found. It really works like this, and it is a wonderful idea. But "understands a hundred languages" does not mean "understands them equally well". **Whoever builds for many languages does not build one search. They build thirty-four, which happen to share a machine.**
+
+By the end of this lesson you will be able to:
+
+- explain why such models prefer certain languages, and what can be done against it,
+- combine search by meaning and by words, so that weak languages are not lost,
+- measure each language by itself, without fooling yourself with translated tests,
+- decide what is translated, when, and what it costs.
+
+*The basics have their own lessons: embeddings and several languages in [12.4](/learn/rag/rag-foundations/embedding-models), combining two searches in [13.1](/learn/rag/advanced-retrieval/hybrid-search-rrf), the ranking of a large search in [23.13](/learn/production/ml-genai-system-design/search-ranking), and why some languages need more tokens in [7.1](/learn/deep-learning/nlp-transformers/tokenisation). The recipe platform and its numbers are invented, the studies are as of December 2026.*
+
+## Multilingual embeddings
+
+### Minute 0 to 11
+
+> **Naledi:** "If somebody searches in Finnish: do they want Finnish recipes? Or the best ones, no matter in which language?"
+>
+> **Interviewer:** "Both. My grandmother wants Finnish ones. My sister wants the real ramen from Japan, translated."
+
+This is the first decision, and it is not a technical one. They agree: **own language first, if it is good. Then the best of the world, translated and marked as such.**
+
+The old way was one search per language. How much work that is, you will hear from somebody who had to build it:
+
+<VideoEmbed id="eLajiMAgmBc" title="One pipeline per language, and why nobody misses it" credit="lablab" start={94} end={278} />
+
+The new way: a model turns every text into a vector. "Flatbread without yeast" and "Fladenbrot ohne Hefe" land close to each other. One model, one index, 34 languages.
+
+### The accent in the vector
+
+But a vector does not only contain *what* somebody says. It also contains a little bit of *in which language*. Two Finnish texts are closer to each other than they should be, only because both are Finnish. And English, which the model has seen most of, often gets a bonus of its own.
+
+In a study from 2026, researchers searched in collections in which English texts lay next to those in the language of the question. **Most models put English texts that had nothing to do with it above the right one in the person's own language.** *That is exactly what happened to the grandmother.*
+
+Can this be repaired? Surprisingly easily. Take a few hundred recipes that exist in both languages. Subtract the one vector from the other, and take the average. What remains is no longer content. It is the *accent*. And this can be taken out:
+
+```python
+import random
+D = 48; add = lambda *v: [sum(x) for x in zip(*v)]
+def cos(a, b): return sum(x * y for x, y in zip(a, b)) / (sum(x * x for x in a) * sum(y * y for y in b)) ** .5
+def trial(blur):                                                                                                     # blur: how imprecisely the model understands
+    r = random.Random(24); vec = lambda size: [r.gauss(0, size) for _ in range(D)]; accent = {"en": vec(.5), "fi": vec(.5)}
+    embed = lambda meaning, lang: add(meaning, accent[lang], vec(blur))
+    pairs = [vec(1) for _ in range(200)]                                                                             # 200 texts that exist in both languages
+    shift = [sum(c) / 200 for c in zip(*[[a - b for a, b in zip(embed(m, "fi"), embed(m, "en"))] for m in pairs])]   # the average difference
+    dishes = [vec(1) for _ in range(400)]; right = [0, 0]
+    shelf = [("en" if i < 100 or i % 2 else "fi", d) for i, d in enumerate(dishes)]; shelf = [(l, embed(d, l)) for l, d in shelf]
+    for i in range(100):                                                                                             # the question is Finnish, the only right recipe is English
+        q = embed(dishes[i], "fi")
+        for take in (0, 1):
+            clean = lambda v, l: [x - take * s for x, s in zip(v, shift)] if l == "fi" else v
+            right[take] += i == max(range(400), key=lambda j: cos(clean(q, "fi"), clean(shelf[j][1], shelf[j][0])))
+    return right
+for name, blur in (("a language that the model knows", 1.0), ("one that it hardly knows", 1.6)): a, b = trial(blur); print(f"{name:32s} right one on top: {a}% as it comes, {b}% with the accent taken out")
+# a language that the model knows  right one on top: 32% as it comes, 71% with the accent taken out
+# one that it hardly knows         right one on top: 11% as it comes, 12% with the accent taken out
+```
+
+*No training, no new model. One subtraction per text, when it is stored.* And the second line already shows the limit: whoever hardly understands something does not understand it better without an accent. In a study from June 2026, this raised the quality for Chinese questions with one well-known model from 0.32 to 0.83. With another model, almost nothing happened: 0.82 to 0.83. *It had not had the problem in the first place.* So: first measure, then repair.
+
+Is this accent only bad? Somebody who has trained many such models takes his time with this question:
+
+<VideoEmbed id="MVDi0bSo-FM" title="Should a search prefer its own language?" credit="Uplimit" start={1799} end={2030} />
+
+If somebody asks for "the president" in German, they probably do not mean the American one. The language is a hint about what is meant. **So Naledi takes the accent out, where it acts secretly. And puts it back in, where everybody can see it:** as an ordinary number in the ranking that one can set.
+
+## Indexing and ranking
+
+### Minute 11 to 23
+
+"What happens with one word?" asks the interviewer. "Half of our searches are just one word."
+
+She writes *burro* on the board. In Italian, this is butter. In Spanish, a donkey. In Mexico, also a very large burrito. *Three people type the same five letters and want a cake, a joke and lunch.*
+
+| Word | Here | There |
+|---|---|---|
+| burro | Butter (Italian) | Burrito (Mexico) |
+| paprika | Bell pepper (German) | Spice (English) |
+| chips | From the bag (USA) | Hot, with fish (UK) |
+| Gift | Poison (German) | Present (English) |
+
+A program that recognises languages from text is no help here. There is no language *in* five letters. It is in the person: language of the app, country, last search. **So the language is not decided. It is a guess with a weight,** and if it is uncertain, one searches for both and shows both.
+
+### Two searches, not one
+
+Naledi draws two arrows from the search box:
+
+> **Naledi:** "Once by meaning, in the common space. And once by words, quite old-fashioned. In the language that we suspect."
+>
+> **Interviewer:** "I thought we'd got rid of the words."
+>
+> **Naledi:** "In the languages that the model speaks well, almost. But look at this."
+
+A search company measured the same small model in two African languages. Swahili had been part of its training, Yoruba had not:
+
+| | By words | By meaning |
+|---|---|---|
+| Swahili | 0.42 | **0.68** |
+| Yoruba | **0.68** | 0.42 |
+
+*Exactly the other way round.* On the packaging of the model, it said "about 100 languages" both times. The word search knows no language, and so it does not know any *badly* either. It is the safety net below all of them.
+
+It does need a little care for each language, though. Finnish puts endings on everything: *rieska, rieskaa, rieskasta*. German glues words together: whoever searches for *Kuchen* also wants *Apfelkuchen*. In Japanese and Thai, there are no spaces. For 34 languages, one does not write this oneself, but takes what the search engine brings along.
+
+**How does one put the two lists together?** Not by points: 0.71 in Finnish and 0.71 in English are not the same thing. One counts *places*. Whoever is far up in both lists comes first. *A place means the same in every language.* How much each list counts is set per language: where the model is strong, the meaning gets more weight, where it is weak, the words. Then a more precise model looks at the first fifty. It, too, prefers English and the language of the question, by the way, as was measured in 2026. So it gets the same test as the first one.
+
+### Play with it
+
+18 recipes, four languages. Everybody is searching for the same thing: a flat bread without yeast. Look at who finds something.
+
+<WorldKitchen />
+
+What did you find?
+
+- **At the beginning, the average is 88.** And in Finnish, two English ones are on top, and Swahili is at 37.
+- **Without the accent and with a small bonus for the own language, the average rises to 97.** *Swahili is still at 37.* Whoever only looks at the dashboard now opens the champagne.
+- **Then the bonus becomes too large,** and in Finland a yeast bun comes above a flat bread. It is Finnish, after all.
+- **Only the word search helps Swahili.** The model hardly knows the language. Shifting scores does not make it any wiser.
+- **With the word search, the bonus is best at zero.** It already prefers the own language. *Two repairs for the same thing are one too many.*
+
+In this model, Swahili is the weak one, and in the table above, it was a strong one. You cannot tell from a language whether a model knows it. You have to look.
+
+## Evaluation per language
+
+### Minute 23 to 33
+
+> **Interviewer:** "So how do I test 34 languages? I have a very nice test set. In English."
+>
+> **Naledi:** "And now you'd like to have it translated."
+
+Everybody would. It is cheap, done by tomorrow, and gives a number for each language. The number is just too beautiful, for three reasons:
+
+1. **Translations are cleaner than people.** A translated question reads "yeast-free flatbread recipe". The grandmother types "rieska". Somebody else writes without accents, half in English, or in dialect.
+2. **The question is missing.** Nobody in Texas asks for *rieska*. So it is not in the English test set, and so it is not in the Finnish one either.
+3. **Machines like the language of machines.** In a study from November 2026, the same test questions were translated once by people and once by a language model. *In all 23 comparisons, the models were better with the second ones.* The test hides exactly the gap that it is supposed to find.
+
+So Naledi takes real searches. For each language 150: the 50 most frequent, 50 at random, 50 without a click. The last ones hurt the most and teach the most. Two people who cook in this language judge the first ten hits: *I would make that / related / rubbish*.
+
+A language model can help to judge, but its scale is not the same everywhere. That is why, in each language, it is first compared with the two people. Where they often disagree, people go on judging.
+
+**What the dashboard shows from now on:**
+
+| | Why |
+|---|---|
+| Each language, *weakest first* | It is not to be overlooked |
+| The gap: own word search against everything | Does the model help here at all? |
+| Searches without a click, by language | Every day, without judges |
+| Share of hits in the own language | Shows the accent |
+| The average | Small, at the bottom |
+
+**And a rule:** nothing goes live if any language loses more than two points. "Then we'll never get anything live," says the interviewer. "You will," says Naledi. "*But you'll know who pays for it.* And if you still want to, somebody signs it."
+
+What does one do with the weakest languages? Not all of them are weak for the same reason:
+
+| Reason | Sign | What helps |
+|---|---|---|
+| Model does not know the language | Word search is better | More weight for words; train |
+| Too few recipes | Even people find nothing | Show translated ones, invite authors |
+| Accent | English on top | Take it out |
+| Different way of writing | Many without a hit | Rules for this language |
+
+Training is worth it. In a study on Amharic, a multilingual model trailed the best model made only for this language by 23%. After training with Amharic examples, two such models were 32 and 60% better than before. *They still did not quite reach the specialist.* For the grandmother, it can be done even more cheaply: with Finnish and Swedish, a small attachment, only for the question, brought the quality from 0.24 to 0.29. The millions of stored vectors stayed as they were.
+
+## Latency and cost
+
+### Minute 33 to 38
+
+"Why don't we simply translate everything?" asks the interviewer. "Then I have one search, in English."
+
+> **Naledi:** "Let's do the sum. There are three places at which one can translate."
+
+```python
+recipes, langs, tokens, searches, price = 8e6, 34, 700, 60e6, .30                                                    # tokens per recipe; euros per million tokens of a small model
+print(f"every recipe into every language: {recipes * (langs - 1) * tokens * 2 / 1e6 * price:9,.0f} euros, once, and again for each better model")
+print(f"every search into English:        {searches * 30 / 1e6 * price * 30:9,.0f} euros a month, and 200 ms more for each person")
+opened = searches * .7 * .15; again = .92                                                                            # 70% click, 15% of these on a foreign recipe; 92% have been translated before
+print(f"only what somebody opens:         {opened * (1 - again) * tokens * 2 / 1e6 * price * 30:9,.0f} euros a month")
+print(f"the common index: {recipes * 768 * 4 / 1e9:.0f} GB in memory, with 1 byte per number {recipes * 768 / 1e9:.0f} GB")
+# every recipe into every language:   110,880 euros, once, and again for each better model
+# every search into English:           16,200 euros a month, and 200 ms more for each person
+# only what somebody opens:             6,350 euros a month
+# the common index: 25 GB in memory, with 1 byte per number 6 GB
+```
+
+The first one is not even expensive. But 264 million texts have to be stored, searched and corrected, *and most of them are never read by anybody*. The second one is slower for everybody, and "burro" is translated wrongly before the search has even begun.
+
+So: **search in the common space, translate when somebody opens it.** The titles of the hits are translated beforehand for the frequent recipes. And the time?
+
+| Step | Time |
+|---|---|
+| Search into a vector (*half of them from memory*) | 15 ms |
+| Both searches, at the same time | 25 ms |
+| The more precise model, 50 hits | 60 ms |
+| Titles, pictures, way there and back | 50 ms |
+
+One thing on this list is unfair. In some languages, the same sentence needs three times as many tokens. So a recipe in Burmese is slower, and more of it is cut off at the end. Naledi therefore measures time per language as well, *and puts the ingredients before the story about the holiday in Tuscany*. If something is cut off, then at least the right thing.
+
+### One mistake is not allowed
+
+> **Interviewer:** "What's the worst that can happen? Somebody gets a donkey instead of butter."
+>
+> **Naledi:** "Somebody is allergic to nuts."
+
+A translation that turns "almond meal" into "flour" is one wrong word out of 700, and an emergency. So allergens are not translated by the model. They are recognised in the original, from a list checked by people in all 34 languages, and shown as a sign. *If the list does not recognise an ingredient, it says so.* Amounts are also converted by a table: an American cup of flour is not a cup of butter.
+
+### Minute 38 to 45: the four follow-up questions
+
+Cover up the right-hand column first:
+
+| Question | Naledi's answer in brief |
+|---|---|
+| "We want to add Icelandic, 900 recipes." | "Goes live in a day with word search and translated hits. The model gets a weight there only when 150 judged searches say so." |
+| "People write 'chicken biryani kaise banaye'." | "Hindi in Latin letters, mixed with English. Whole countries write like this. It is a row of its own on the dashboard, and not a mistake." |
+| "A new model is better by three points." | "On average. Which languages lose? And 8 million recipes have to be calculated anew. Both indexes run side by side until every language has been compared." |
+| "Do people even want foreign recipes?" | "I don't know. So one row 'From other kitchens', below the own ones. In Iceland it's tapped by many, in France probably by few. *Then each country gets the number that fits.*" |
+
+The whole board at the end:
+
+> **First** own language, or best of the world? Both, marked · **Model** one space for all, but not equally good · **Accent** measure it, subtract it, put it back as a visible number · **One word** the language is in the person; a guess with a weight · **Two searches** meaning and words; words as a net for weak languages · **Merge** by places, not by points · **Test** real searches, not translated ones; 150 per language, people who cook · **Dashboard** weakest first, average at the bottom · **Nothing live** if a language loses two points · **Translate** when it is opened · **Allergens** from a checked list · **Time and tokens** per language
+
+**And the grandmother?** After three weeks, she called again. "It's working," she said. "I've found *rieska*. From a woman in Kajaani, with too much salt." Then she asked what else was new in this "row at the bottom". On Sunday, there was ramen in Tampere, for the first time in 84 years. *She says that it also needs less salt.*
+
+## Notebook
+
+In the notebook, you build a small library for travellers with books in four languages. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- see how much of a vector is language and how much is content,
+- take the accent out, and find out how many translated pairs you need for this,
+- merge two lists by places and by points, and see in which language this helps and in which it does not,
+- find out how many judged searches are needed until you can trust the number for one language.
+
+<OpenInColab notebook="notebooks/system-design/multilingual-semantic-search.ipynb" />
+
+### Common mistakes
+
+- **One average** for all languages.
+- **"The model can do 100 languages",** so it can do each of them.
+- **Translating the test set** and being pleased.
+- **Throwing the word search away.**
+- **Recognising the language of a single word** by the word.
+- **Comparing points** between languages.
+- **Such a large bonus** for the own language that rubbish rises to the top.
+- **Translating everything beforehand.**
+- **Leaving allergens to the translation.**
+
+## Interview questions
+
+<InterviewQA lesson="23-multilingual-semantic-search" />

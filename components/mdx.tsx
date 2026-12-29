@@ -165,6 +165,8 @@ import { NightShift } from '@/components/lesson/NightShift';
 import { SamePerson } from '@/components/lesson/SamePerson';
 import { WateringCan } from '@/components/lesson/WateringCan';
 import { NarrowDoor } from '@/components/lesson/NarrowDoor';
+import { InvoiceDesk } from '@/components/lesson/InvoiceDesk';
+import { WorldKitchen } from '@/components/lesson/WorldKitchen';
 import { WaitingRoom } from '@/components/lesson/WaitingRoom';
 import { WhoReadsAlong } from '@/components/lesson/WhoReadsAlong';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
@@ -366,6 +368,8 @@ export function getMDXComponents(components?: MDXComponents) {
     WateringCan,
     WhoReadsAlong,
     NarrowDoor,
+    InvoiceDesk,
+    WorldKitchen,
     WaitingRoom,
     SwitchOrStay,
     RepairTheTest,
