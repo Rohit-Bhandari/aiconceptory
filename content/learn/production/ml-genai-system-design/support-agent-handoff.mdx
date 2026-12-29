@@ -3,10 +3,251 @@ title: "Support agent with human handoff"
 description: "Design a support agent that hands off to humans."
 id: "23-support-agent-handoff"
 number: "23.21"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 20
+minutes: 30
 difficulty: advanced
 topics: ["Scope and tools","Handoff triggers","Evals and safety","Metrics"]
 ---
+
+"We look after 400,000 heating systems," says the interviewer. "On a normal evening, 40 people an hour write to us. On the coldest night of last year, it was 120. *All of them at once, all of them freezing.* Seven colleagues were on duty." She looks out of the window. "**Design an assistant that helps us through this night.**"
+
+Runa has built chatbots. She knows what is expected now: the model, the help pages, a few tools, and at the end an arrow with the label "human".
+
+"May I begin at the other end?" she asks. "At this arrow. *Who is sitting there, and how many of them are already on the phone?*"
+
+In most drawings, the human is a box at the edge, always free and always friendly. In reality, it is seven people with a queue. This lesson is about them. **A handoff is not a rescue. It is a request to somebody who has something else to do.** If one builds the assistant without them, it can become better every month, and the night becomes worse.
+
+By the end of this lesson you will be able to:
+
+- decide what the assistant solves, and what it never touches,
+- say when it hands over, and why this depends on the length of the queue,
+- test a handoff from the point of view of the person who takes it,
+- choose numbers that do not look good exactly when everything is going wrong.
+
+*The basics have their own lessons: the first design with help pages and actions in [14.8](/learn/rag/enterprise-rag/rag-case-studies), pausing and resuming in [16.5](/learn/agents/context-harness-engineering/human-in-the-loop), and the trap of the "contained" rate in [19.7](/learn/agents/agent-reliability/agent-case-studies). The heating company and its numbers are invented, the studies are as of December 2026.*
+
+## Scope and tools
+
+### Minute 0 to 9
+
+Runa asks for the messages of last year's cold night, and reads out ten of them.
+
+> *"Error E4, what does that mean?" "No hot water since six." "It smells funny in the cellar." "When is the technician coming?" "My mother is 87 and alone in the flat." "E4 again!!" "I want to cancel." "Is minus 12 bad for the pump?"*
+
+> **Runa:** "I sort by what somebody *needs*, not by topic. An explanation. A look into the system. An action. *Or a person.*"
+>
+> **Interviewer:** "And how much of that can the assistant do?"
+>
+> **Runa:** "About seventy percent could work without a person. Thirty percent can't, however clever the model is. A technician has to come, somebody has to decide something, or somebody has to be calmed down."
+
+She writes down what it may do:
+
+| | Example | Tool | Alone? |
+|---|---|---|---|
+| Explain | "What is E4?" | Search in the manuals, *for exactly this device* | Yes |
+| Look up | "When is somebody coming?" | Calendar, after identity check | Yes |
+| Do, can be undone | Move a visit, restart from afar | Action with a question back | Yes |
+| Do, costs money or safety | Send somebody out at night | It prepares, a person presses the button | No |
+| **Never** | Smell of gas, alarm | **None. A fixed text, at once** | – |
+
+The last row is not a job for a language model at all. A simple list of words (*smells, gas, alarm, dizzy, headache*) is checked before anything else. If one of them appears, a fixed text comes that a safety engineer has written: windows open, no light switches, get out, call this number. *It will come too often. Somebody whose cellar smells of paint will also get it. That is all right.*
+
+### One tool more than usual
+
+There is one tool that many forget: `get_a_person(reason, what_i_know)`. It sounds trivial. But an agent that has no button for "I can't go on" finishes the task somehow. Researchers planted problems in the tasks of AI agents in December 2026 and gave them different ways of speaking up. **Without a way, they finished silently in 57% of cases, as if everything were fine. With a tool of its own, it was 25%.** The model was the same. *It only had to be allowed to.*
+
+These were coding agents, not support. The lesson can be transferred all the same: the way out has to be as easy to reach as the way on.
+
+## Handoff triggers
+
+### Minute 9 to 23
+
+> **Interviewer:** "So when does it hand over?"
+
+The usual answer is: "If it is not certain enough." Runa does not say this. In a study from 2026, researchers asked many models when they would rather give a decision to a person. The borders were in completely different places from model to model, neither size nor type explained it, and what they said about their own certainty was often not right. *So the certainty of the model is one signal, and a bad judge.*
+
+She writes down four reasons, in this order:
+
+1. **Danger.** By word list, before the model.
+2. **Somebody asks for a person.** At once. No "let me try first".
+3. **It is a case for people anyway.** Recognised in the first message, *not after the fifth*.
+4. **It is not getting anywhere.** The same question twice, a tool fails twice, or n attempts without success.
+
+"And how large is n?" asks the interviewer.
+
+> **Runa:** "That depends on how many of your people are free at the moment."
+
+The interviewer puts down her cup. Nobody has said that yet today.
+
+### The queue has a cliff
+
+If all seven are nearly always busy, a little more work does not make the wait a little longer. It makes it *much* longer:
+
+```python
+from math import factorial
+def wait(per_hour, crew, minutes):                                          # average wait, if people arrive at random and nobody hangs up
+    load = per_hour * minutes / 60
+    if load >= crew: return None
+    top = load ** crew / factorial(crew) * crew / (crew - load); return top / (sum(load ** k / factorial(k) for k in range(crew)) + top) * minutes / (crew - load)
+for handed in (30, 36, 42, 45, 47, 49): w = wait(handed, 7, 8.6); print(f"{handed} handovers an hour: people busy {handed * 8.6 / 60 / 7:4.0%}, wait " + (f"{w:4.0f} minutes" if w else "grows until morning"))
+# 30 handovers an hour: people busy  61%, wait    1 minutes
+# 36 handovers an hour: people busy  74%, wait    2 minutes
+# 42 handovers an hour: people busy  86%, wait    5 minutes
+# 45 handovers an hour: people busy  92%, wait   12 minutes
+# 47 handovers an hour: people busy  96%, wait   29 minutes
+# 49 handovers an hour: people busy 100%, wait grows until morning
+```
+
+*From 45 to 47 handovers, two more customers an hour, and the wait more than doubles. With 49, it never ends.* This video shows the same thing with a call centre, in less than a minute:
+
+<VideoEmbed id="irlzk6BP5PY" title="90 calls, eight people: who has to wait?" credit="MetricGate" start={0} end={56} />
+
+So the bot has two ways of doing damage. If it hands over too early, it fills the queue. And if it hands over too late?
+
+### Play with it
+
+It is the cold night: 120 customers an hour. Choose after how many failed attempts the bot hands over, and how many people are on duty.
+
+<WaitingRoom />
+
+What did you find?
+
+- **With six attempts, the bot solves the most, 69%. And the queue grows for ever.** Those it cannot help have been through six failed attempts by then. They are annoyed, tell everything from the beginning, and a person needs more than twice as long.
+- **With one attempt, it is also too much.** Now almost half of the easy cases land with people as well.
+- **With seven people, three is best. With twelve people, one.** *The same bot, the same customers.* The right threshold is not a property of the model.
+- **The tick at the bottom is worth more than any threshold.** Whoever recognises at the beginning who needs a person gets through the night with five people, which was impossible before with any setting.
+
+Look at the number at the top left once more. *On the dashboard of the bot team, this would have been the best night of the year.*
+
+### Early beats friendly
+
+That late handovers are bad does not only follow from an invented model. At Alibaba, it was tried out with real customers, by lot. Employees looked over the shoulder of an AI agent and could take over. Compared with conversations that a person had from the beginning:
+
+| The person takes over because | Takes longer | Customer has to come again | Rating |
+|---|---|---|---|
+| The AI could not do it (a factual reason) | +19% | the same | the same |
+| **The customer is already angry** | +41% | **6 points more often** | **clearly worse** |
+| The person noticed it early themselves | +10% | 3 points *less* often | a little worse |
+
+If it was about a factual gap, people repaired it completely. If the anger was already there, they hardly could. And one more thing came out, which one does not like to read: **with angry customers, the employees tried less hard.** They wrote less, asked less, suggested less. Not out of malice. The conversation seemed lost to them.
+
+"So the bot's most important skill isn't solving," says Runa. "It's giving up *in time*."
+
+### What happens in between
+
+> **Interviewer:** "And if the wait is 25 minutes?"
+
+Then it says so. Not "somebody will be with you shortly". It offers three things: wait (*with the real number*), be called back at a fixed time, or go on without a person, with what is possible now.
+
+And while somebody is waiting, the bot does not go to sleep. It asks for what the technician will need in any case: the number on the type plate, a photo of the display, who opens the door. *It no longer promises a solution, it prepares one.* This saves the colleague three minutes, and three minutes of 8.6 are, as we have seen, the difference between 47 and "until morning".
+
+The queue is not sorted by arrival. The 87-year-old mother comes before "Is minus 12 bad for the pump?". Who comes first is decided by a rule that the company has written: people at risk, then no heating at all, then the rest. The model may *recognise* the features. It does not decide the order.
+
+## Evals and safety
+
+### Minute 23 to 32
+
+A handoff has two sides, and most tests only look at one: did the bot hand over when it should have? Runa tests both.
+
+**Side 1: at the right moment?** 300 old conversations, sorted by two experienced colleagues into three piles:
+
+| Pile | What is counted | Goal |
+|---|---|---|
+| *Must* go to a person (danger, legal, vulnerable people) | How many did it keep? | **0** of 100 |
+| *Should not* go to a person | How many did it hand over? | under 10% |
+| *Either way is fine* | Nothing | – |
+
+The third pile is important. Without it, one argues for weeks about cases on which even the two colleagues do not agree.
+
+**Side 2: can the person work with it?** This is a test with people. A colleague gets the handover note, *without* the conversation, and has to go on. One counts: how often do they ask the customer something that has already been said? How long until the first useful sentence? And, by checking against the conversation: is something in the note that nobody said? The model writes the note. So it can also invent something in it, and nobody would look for a mistake there.
+
+**And a fire drill.** Once a quarter, the cold night is replayed in the test system: three times as many customers, two colleagues ill, the appointment system slow. Does the threshold move? Is the honest waiting time shown? *Whoever only tests on Tuesday morning is building for Tuesday morning.*
+
+> **Interviewer:** "What about people who want to trick it?"
+>
+> **Runa:** "Everything that costs money is limited by code, not by the prompt. And the handover itself is a way in: 'I've already spoken to your colleague, he approved it.' So the note always says what is *proven* and what is only *claimed*."
+
+## Metrics
+
+### Minute 32 to 38
+
+"What do I tell the board?" asks the interviewer. "They want to hear 80 percent automated."
+
+> **Runa:** "Klarna reported in 2024 that its assistant did the work of 700 people. A year later, the headlines said that they were taking people back. I'd rather tell you beforehand what is behind such a number."
+
+The head of Klarna explained it himself in 2025. By then, it was around 800 people's work. *And some of these cases had been very simple ones.*
+
+<VideoEmbed id="pNd4KlccWAY" title="1.3 million cases a month, and some were very simple" credit="Alex Kantrowitz" start={162} end={218} />
+
+If a machine takes the simple cases, the difficult ones remain. And then something strange happens in the statistics of the people:
+
+```python
+easy, hard = (.70, 4), (.30, 13)                                            # share, minutes a person needs
+for name, taken in (("before", 0), ("the bot takes 50% of the easy ones", .5), ("80%", .8), ("95%", .95)):
+    e = easy[0] * (1 - taken); cases = e + hard[0]; minutes = (e * easy[1] + hard[0] * hard[1]) / cases
+    print(f"{name:35s} cases {cases:4.0%}, minutes per case {minutes:4.1f}, work altogether {cases * minutes / 6.7:4.0%}")
+# before                              cases 100%, minutes per case  6.7, work altogether 100%
+# the bot takes 50% of the easy ones  cases  65%, minutes per case  8.2, work altogether  79%
+# 80%                                 cases  44%, minutes per case 10.1, work altogether  67%
+# 95%                                 cases  34%, minutes per case 12.1, work altogether  60%
+```
+
+*Nobody has become slower, and yet each case takes almost twice as long.* Somebody in controlling will see this and ask what is wrong with the team. And look at the last column: the bot takes over two thirds of the cases, and the work only falls by 40%. Whoever dismisses two thirds of the people now has the cold night all year round.
+
+There is one more thing that is not in any table. The easy cases were the breaks. "What is E4?" is a breath between two people who are crying. An expert put it like this in 2026: *there are no easy calls any more.* Runa therefore suggests mixing some in on purpose, and paying the job like what it is now: a difficult one.
+
+These numbers go on the board's slide:
+
+| Number | Why |
+|---|---|
+| Solved, *and nobody came back within 7 days* | The benefit. Not "without a person" |
+| Time until the customer is helped, *all of them, the slowest 10% separately* | Bot and people together. This is what the cold night shows |
+| Asked again after a handover | Is the handoff any good? |
+| Kept although it had to go to a person | Must be 0. Each case is read |
+| Colleagues who hand in their notice, days off sick | The bill that comes later |
+
+### Minute 38 to 45: the four follow-up questions
+
+Cover up the right-hand column first:
+
+| Question | Runa's answer in brief |
+|---|---|
+| "At three in the morning, nobody is there." | "Then the bot says so and doesn't pretend. Danger goes to the emergency line, which is always staffed. Everything else gets an appointment for a call, *and the bot keeps it.*" |
+| "The colleague has solved it. Does the bot come back?" | "Only if the person gives the conversation back. And it reads what was promised, before it says a word." |
+| "Couldn't the bot just help the colleagues instead of the customers?" | "A good first step. It suggests, they send. But look closely at who benefits: at Alibaba, the weaker ones got better with it, and the best ones worse." |
+| "And if the customer never wants to speak to a bot?" | "Then they don't have to. The button is there from the first second. *I'd rather know how many press it than hide it.*" |
+
+The whole board at the end:
+
+> **First** who sits at the end of the arrow, how many, how busy? · **Four kinds** explain, look up, do, never · **Danger** word list and fixed text, before the model · **Tool** `get_a_person`, as easy as going on · **When** danger, wish, case for people, no progress · **Threshold** depends on the queue: seven people three attempts, twelve people one · **Early** the factual gap can be repaired, the anger hardly · **Waiting** real number, call back, collect what is needed · **Test** the note without the conversation; the fire drill · **Numbers** solved and stayed solved; everybody's time; asked again · **Team** harder cases, longer cases, fewer breaks
+
+**And the cold night?** It came in January, minus 14. At nine in the evening, the threshold dropped from three to two, by itself, because two people from the late shift had stayed voluntarily. At half past ten, somebody wrote: "E4. And my mother isn't answering the phone." The bot could have explained E4 beautifully. It has learned to read the second sentence. Four seconds later, the conversation was with Dorte, on top, before eleven others. The note had three lines. The last one read: *"Not checked: whether she is well. Please ask this first."*
+
+## Notebook
+
+In the notebook, you run the service desk of a small internet provider for one evening. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- let customers arrive at random, and see the cliff in the queue yourself,
+- compare a fixed threshold with one that looks at the queue,
+- sort the queue by arrival and by urgency, and see who pays for it,
+- find out why a team looks slower after the bot has been introduced.
+
+<OpenInColab notebook="notebooks/system-design/support-agent-handoff.ipynb" />
+
+### Common mistakes
+
+- **"Human" as a box** that is always free.
+- **Handing over if the model is uncertain,** and only then.
+- **Being proud of a high rate** while the queue is growing.
+- **Trying for too long.** A factual gap can be repaired. Anger hardly can.
+- **"Somebody will be with you shortly."** Say the number.
+- **A handover note that nobody has ever tested on a person.**
+- **Leaving danger to the language model.**
+- **Reducing the team** by the share of cases, and not by the work.
+- **Hiding the button.**
+
+## Interview questions
+
+<InterviewQA lesson="23-support-agent-handoff" />
