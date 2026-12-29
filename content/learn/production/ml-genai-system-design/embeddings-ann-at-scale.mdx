@@ -3,10 +3,205 @@ title: "Embeddings and ANN at scale"
 description: "Serve embedding retrieval at scale."
 id: "23-embeddings-ann-at-scale"
 number: "23.7"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 15
+minutes: 25
 difficulty: advanced
 topics: ["ANN indexes at scale","Caching and precomputation","Index updates","Cost"]
 ---
+
+A dishwasher is broken. A small plastic wheel lies on the kitchen table, and nobody knows what it is called. With the app Passt, you take a photo of it, and it finds the spare part.
+
+It works beautifully. With one million photos of parts, it needs four milliseconds, and the search costs 32 dollars a month. Then the company buys the catalogues of three wholesalers. Now there are 400 million photos.
+
+The first bill comes in March: 12,800 dollars a month, only for the search. "Why does it cost 400 times as much?" asks the founder. "Because there are 400 times as many," says Tomke. "And because every single one of them has to be in memory."
+
+"Does it?" asks the founder.
+
+It is a good question. In June, the bill is 1,150 dollars, and nobody has noticed a difference.
+
+By the end of this lesson you will be able to:
+
+- work out in your head how much memory a search needs, and what drives it,
+- say what changes between one million, a hundred million and a billion vectors,
+- find out what you do not have to search for at all,
+- replace the model behind the vectors without anybody noticing.
+
+*How HNSW, cells and squeezed vectors work is in [lesson 12.5](/learn/rag/rag-foundations/vector-search). Here it is about size, change and money. Passt is invented. Prices and studies are as of December 2026.*
+
+## ANN indexes at scale
+
+Begin with the sum. It decides nearly everything, and you can do it on a board:
+
+```python
+photos, numbers, links = 400e6, 768, 130                     # links: bytes per photo that the graph needs in addition
+for name, size in (("complete, 4 bytes per number", numbers * 4), ("1 byte per number", numbers), ("squeezed to 96 bytes", 96)):
+    gb = photos * (size + links) / 1e9
+    print(f"{name:30s} {gb:6,.0f} GB, kept twice at 5 dollars per GB: {gb * 2 * 5:7,.0f} dollars a month")
+# complete, 4 bytes per number    1,281 GB, kept twice at 5 dollars per GB:  12,808 dollars a month
+# 1 byte per number                 359 GB, kept twice at 5 dollars per GB:   3,592 dollars a month
+# squeezed to 96 bytes               90 GB, kept twice at 5 dollars per GB:     904 dollars a month
+```
+
+Memory costs about 50 times as much as a fast disk. So the question is not "Which algorithm is the fastest?" It is: **what really has to be in memory?**
+
+What helps is a pattern that you already know: first roughly, then precisely.
+
+- **In memory:** a small, blurred version of each vector. It finds the best 200.
+- **On the disk:** the complete vectors. Only these 200 are read, and sorted again.
+
+<VideoEmbed id="JUfgT8TgKG8" title="Three terabytes become 96 gigabytes" credit="WTH is AI" start={202} end={257} />
+
+The blurred version alone finds 72 of the 100 right neighbours. With sorting again, it is 96. It costs four milliseconds more, and a tenth of the money.
+
+### What changes with size
+
+| Vectors | What usually fits | What hurts |
+|---|---|---|
+| Up to 100,000 | Compare with all of them. No index | Nothing |
+| 1 to 10 million | A graph in memory, in the database that you already have | Building it takes a while |
+| 100 million | Blurred in memory, complete on the disk | Changes, rebuilding |
+| 1 billion and more | Spread over several machines, mostly on disk | The bill, the slowest machine |
+
+And how do you spread it? Usually, every machine gets a random part, and every question goes to *all* of them. Each one reports its best ten, and somebody merges them. This is simple. But you wait for the slowest one, and with 20 machines there is nearly always one that is just doing something else ([lesson 23.2](/learn/production/ml-genai-system-design/requirements-estimates)).
+
+It is better if your data have a *natural* border. With Passt, a photo comes from a dishwasher. So only search among dishwashers. This is quicker than any clever index, because 95% are not even looked at.
+
+### "98% on average" hides something
+
+Suppose your search finds 98 of 100 right neighbours. Is this good? It depends on *who* gets the missing two. In a study from November 2026, indexes were tuned to 99% on average. Even so, between 5% and 19% of ordinary questions came out below that. And with questions quite different from the usual ones, it could be nearly all of them.
+
+So never look only at the average. Look at the worst 5% of the questions. With Passt, these were photos in bad light. This is exactly when somebody needs the app.
+
+## Caching and precomputation
+
+The cheapest search is the one that does not take place. Ask of each step: **does it have to happen while somebody is waiting?**
+
+| | Beforehand | While somebody waits |
+|---|---|---|
+| Vectors of the 400 million parts | Once, overnight | |
+| "Similar parts" below a part | **Yes!** Once per part, as a finished list | |
+| Vector of the new photo | | Has to be, 15 ms |
+| Search with it | | Has to be, 8 ms |
+
+The second row is often overlooked. On the page of each part, there are "five similar ones". The question is always the same, and so is the answer. So work it out *once* for every part, and write five numbers next to it. Then there is no search at all any more, only looking something up. At Passt, this was 70% of all searches.
+
+### And what about caching?
+
+Questions repeat much more often than one thinks, but not all of them. A few are asked all the time, and most of them once:
+
+```python
+asked = [1 / rank for rank in range(1, 1_000_001)]             # one million different questions, a few of them very popular
+total = sum(asked)
+for keep in (100, 1_000, 10_000, 100_000):
+    print(f"remember the {keep:>7,} most frequent: {sum(asked[:keep]) / total:.0%} of the questions are already answered")
+# remember the     100 most frequent: 36% of the questions are already answered
+# remember the   1,000 most frequent: 52% of the questions are already answered
+# remember the  10,000 most frequent: 68% of the questions are already answered
+# remember the 100,000 most frequent: 84% of the questions are already answered
+```
+
+Remembering 1% of them (10,000) saves two thirds of the work. For *typed* questions, this fits very well. For photos, it does not: no two photos are the same. There, you remember something else, such as the vector of a photo that somebody sends a second time.
+
+And be careful with whatever you remember. It has to be thrown away when the model changes, when the part is sold out, and when somebody else asks who may not see everything.
+
+## Index updates
+
+Every day, 200,000 parts are added, 80,000 disappear, and 500,000 get a new price. What does that do to a search that took hours to build?
+
+**Adding: with a second, small index.** What is new goes into a small one that is rebuilt every few minutes. Every search looks in both. At night, the small one is merged into the large one. This way, something can be found after a minute, without touching the large one all the time.
+
+**Deleting: first mark, then sweep.** A graph does not like it when somebody pulls out a point in the middle. So it is only marked as "gone", and is skipped. After a few weeks, a tenth consists of marks. The search gets slower and less accurate, and nobody gets an alarm. So count the marks, and rebuild when it is more than 10%.
+
+**Changing: ask *what* has changed.** Only the price? Then the vector remains the same, and only the field next to it changes. This sounds obvious, and is often done wrong. Engineers at Notion described it in February 2026: whoever changed a single letter on a page set off the recalculation of the whole page. Then they stored two checksums for each paragraph, one for the text and one for everything else. **70% less work.**
+
+<VideoEmbed id="MTl7jSmpwag" title="A search for text that no longer exists" credit="CodeGurukul" start={0} end={51} />
+
+This is the nasty thing about vectors: an outdated one looks just like a fresh one. There is no error message. So every vector needs a small label:
+
+> checksum of the content · model and version · when it was calculated
+
+### The most difficult change: a new model
+
+One day, there is a better model. What happens then? Everything has to be calculated again. The vectors of two models have nothing to do with each other, even if they have the same length. It is like two maps with different grids.
+
+<VideoEmbed id="qA7ixGxdDkA" title="A move, not a setting" credit="mnsAI" start={0} end={34} />
+
+In order:
+
+1. **Build the new index next to the old one.** Whatever is added in the meantime goes into both.
+2. **Compare** both with real questions, before anybody sees it. First secretly, then with 5% of the people.
+3. **Switch.** Question and index at the *same* moment. The service refuses to start if they do not fit together.
+4. **Keep the old one** for two weeks. Then delete it.
+
+During the move, you pay for both. Say this in the interview, as hardly anybody thinks of it. And it is a good reason not to change the model every month. A tip that saves a lot of money: the calculated vectors belong in cheap storage as well. If you only want to change the *index* later, you do not have to calculate everything again.
+
+## Cost
+
+There are three bills, and people usually only talk about one of them:
+
+| Bill | At Passt | What drives it |
+|---|---|---|
+| **Calculate** vectors | 400 million photos, once: a few hundred dollars | How often everything is calculated again |
+| **Keep** them | 12,800 → 1,150 dollars a month | Bytes in memory |
+| **Search** | 300 a second: about 400 dollars a month | How often one searches at all |
+
+What really helps, in this order:
+
+1. **Do not search.** Finished lists, remembered answers, natural borders.
+2. **Smaller in memory.** One byte per number instead of four hardly costs any accuracy. Try this first.
+3. **Fewer numbers.** Some models allow you to cut off the vector after 256 instead of 768 numbers. Ask first whether yours can.
+4. **To the disk.** If a few milliseconds more do not matter.
+5. **Is everything asked for at all?** At Passt, 60% of the parts had not been found by anybody for a year. They went into cheap storage. Whoever does ask for them waits for a tenth of a second.
+
+How much is possible is shown by a report from June 2026. A large platform had its search in memory, on machines with about 35,000 processor cores and 0.35 petabytes of memory. They moved to cells on fast disks. Now 40 machines do the same work. That is more than 90% less money. And note *what* they gave up: not accuracy, but the convenience of the graph, which they had chosen when they were still small.
+
+### Play with it
+
+You need at least 95 of 100 right neighbours, in at most 20 milliseconds. What is the cheapest way?
+
+<VectorBill />
+
+What did you find?
+
+- **With one million photos, it does not matter.** Take the simplest. Whoever optimises here is wasting their working time.
+- **With 400 million, the complete vectors in memory cost eleven times as much** as the squeezed ones, for two more right ones out of a hundred.
+- **Squeezing without the originals is the worst idea:** cheap, and wrong in 28 cases. And nobody can ever sort again or rebuild.
+- **Cheap storage is too slow for sorting again,** but good for keeping things. It depends on who is waiting.
+
+### How it sounds in the interview
+
+> "400 million vectors with 768 numbers: a good terabyte, twice over because of failures. That's about 13,000 dollars a month in memory. That's too much for this app.
+>
+> So I keep a blurred version in memory, 96 bytes each, and the complete ones on disk. The best 200 are sorted again. I'd expect about 96% of the right neighbours in under ten milliseconds, and I'd check that against an exact search on a thousand real photos. Also the worst 5%.
+>
+> New parts go into a small second index. And every vector knows which model it comes from, because one day we'll replace it. Then we'll need both for two weeks."
+
+**And at Passt?** In October, they replaced the model. Tomke had prepared everything: second index, comparison, switch. On Friday at six, they flipped it. At ten past six, the photo of a coffee machine seal brought up 200 garden hoses. One of eight servers had not noticed the change, and was still asking the new index with the old model. No error, no alarm. They switched back within a minute, because the old index was still there. Since then, the service has checked at every start whether both belong together. It has refused twice so far.
+
+## Notebook
+
+In the notebook, you build a search for 20,000 vectors yourself. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- squeeze vectors, and see what sorting again saves,
+- find the questions that are hidden behind a good average,
+- let an index get old for 60 days, and see what a second small one and sweeping bring,
+- mix up two models, and find out how one notices it.
+
+<OpenInColab notebook="notebooks/system-design/embeddings-ann-at-scale.ipynb" />
+
+### Common mistakes
+
+- **Naming an index before doing the sum.**
+- **Everything in memory,** because it was all right with a million.
+- **Squeezing, and throwing away the originals.**
+- **Only looking at the average.**
+- **Searching for what one could have worked out beforehand.**
+- **Calculating the vector again** because the price has changed.
+- **Mixing vectors of two models.** There is no error message.
+- **Forgetting that one pays twice during a move.**
+
+## Interview questions
+
+<InterviewQA lesson="23-embeddings-ann-at-scale" />

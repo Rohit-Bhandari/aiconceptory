@@ -3,10 +3,194 @@ title: "Batch vs real-time features"
 description: "Choose between batch, near-real-time and real-time features."
 id: "23-batch-vs-realtime-features"
 number: "23.8"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 14
+minutes: 25
 difficulty: advanced
 topics: ["Three freshness levels","Cost and complexity","Consistency with training","Examples"]
 ---
+
+The airport of a large city has an app. It says how long you will wait at security. A model works this out from 34 numbers.
+
+"Everything in real time!" it said in the plan. So all 34 numbers arrive in streams: the queue, the lanes, the flights, the holiday calendar. Yes, the holiday calendar too. Building it took seven months. Three people take turns on call.
+
+On the Thursday before Easter, one of the 34 streams gets stuck. It is the one with the people in the queue. The model does not get an error, but the last known value: 40. In the app, it says "4 minutes". In front of security, 900 people are standing. Some of them miss their flights.
+
+Afterwards, Aylin sits down with a list and asks for each of the 34 numbers: *what would happen if it were a day old?* For 29 of them, the answer is: nothing. The holiday calendar rarely changes on a Thursday afternoon.
+
+By the end of this lesson you will be able to:
+
+- tell apart three levels of freshness, and a fourth one that is free,
+- decide for each number how fresh it has to be, with a measurement and not with a feeling,
+- say what freshness costs, and who pays for it at night,
+- make sure that the model gets the same thing in training and live.
+
+*What a feature store is, and how a look into the future sneaks into training data, is in [lesson 21.6](/learn/production/mlops/feature-stores). Here it is about the decision: which number, how fresh? The airport app is invented. The studies are as of December 2026.*
+
+## Three freshness levels
+
+A **feature** is a number that the model looks at. How old may it be? There are three classic answers, and one that is often forgotten:
+
+| Level | How old | Example at the airport | How |
+|---|---|---|---|
+| **Batch** | Up to a day | Passengers booked today | A table is calculated at night |
+| **Near real time** | Seconds to minutes | Lanes that are open | Events flow in, a counter runs along |
+| **Real time** | Now | People in the queue | Calculated at the moment of the question |
+| **In the question itself** | Now, and free | Terminal of the person asking | It is simply sent along |
+
+<VideoEmbed id="4FsdhFS3Vv4" title="Daily, streamed, or already in your hand" credit="CalibreOS" start={137} end={162} />
+
+Look for the fourth level first. Which screen is open? What is in the basket? Where is the person standing? How long is the text? The app knows all this already. It only has to say it. It costs nothing, and nothing is fresher.
+
+And something that is easily confused: **how fresh** something is, and **how fast** the answer comes. A number from last night can be there in one millisecond. It is quick and old. This is no contradiction. It is what most systems do.
+
+### How long does something take to arrive?
+
+"In real time" sounds like zero. It never is. Follow a person who joins the queue:
+
+1. The camera counts: 2 seconds.
+2. The event travels: 1 second.
+3. The counter updates every 30 seconds: on average 15, at worst 30.
+4. The value is written into the quick store: 1 second.
+5. The app reads it. It remembers the answer for 60 seconds.
+
+In the worst case, the number is 94 seconds old. And who is the largest culprit? Not the stream, but the app that remembers the answer. **So add up the whole path** before you make any single part faster.
+
+## Cost and complexity
+
+Why not simply everything as fresh as possible? Because freshness is not a setting. It is another kind of work.
+
+| | Every night | Streamed |
+|---|---|---|
+| Written as | A query, 20 lines | A program that never ends |
+| If it breaks | Start it again in the morning | Now. At 3 at night too |
+| Has to remember | Nothing | What it has counted so far |
+| Something arrives late | Is there by night | Was it already counted? |
+| A mistake in the calculation | Correct it, run again | Play back everything from the beginning |
+
+Somebody who works on fraud at a platform for second-hand clothes gave a talk about this at a PyData meeting. Their answer to the question "When streaming?" is the best I have found so far, because it can be *measured*:
+
+<VideoEmbed id="pejIjRxvyJI" title="How far off can it be, and does it hurt?" credit="PyData" start={1232} end={1282} />
+
+So two questions for each number:
+
+1. **How much can it change** between two calculations?
+2. **What does it cost** if the model works with the old value?
+
+The holiday calendar: does not change. The queue: from 40 to 900 within an hour, and people miss their flight. Everything else is in between.
+
+### Measure it before you build it
+
+You do not have to build a stream to find out what it would bring. You have the past. Take it, make the number *artificially old*, and see how much worse the model gets:
+
+```python
+import random
+from statistics import mean
+r = random.Random(3); queue, minute = [40.0], 0
+for minute in range(1, 14 * 60 * 30):                                     # 30 days of 14 hours, minute by minute
+    hour = minute // 60 % 14
+    usual = 60 + 140 * (hour in (1, 2, 9, 10))                            # two rushes a day
+    queue.append(max(0, queue[-1] + .04 * (usual - queue[-1]) + r.gauss(0, 6)))
+for age in (0, 1, 5, 15, 60, 840):
+    print(f"{age:>4} minutes old: off by {mean(abs(queue[t] - queue[t - age]) for t in range(840, len(queue))):5.1f} people")
+#    0 minutes old: off by   0.0 people
+#    1 minutes old: off by   5.0 people
+#    5 minutes old: off by  11.5 people
+#   15 minutes old: off by  21.2 people
+#   60 minutes old: off by  49.7 people
+#  840 minutes old: off by  24.0 people
+```
+
+Now you have a curve instead of an opinion. One minute old is nearly as good as fresh. After five, it begins to hurt. After an hour, the number is hardly worth anything, and yesterday's at the same time (840 minutes, one day of operation) is *better* than the one from an hour ago. So: a stream that updates every minute is enough. Nobody needs one that manages it in 50 milliseconds.
+
+This is how a video platform found out what freshness was worth. Their model only knew what somebody had watched until yesterday. They did not build a large new system, but handed over the last few films *with the question*. In the experiment, their most important usage figure rose by 0.47%. For them, this was one of the largest gains of that period, and the model itself had not been trained again at all.
+
+### Play with it
+
+Six numbers. For each one, you choose how old it may be. The airport wants at most 4.5 minutes of deviation. With how little work can you do it?
+
+<HowFresh />
+
+What did you find?
+
+- **Everything live costs 20 days of work a month,** and is only 0.2 minutes better than a clever choice with 6.4.
+- **One single number decides.** Without the live queue, it does not work, whatever you do with the others.
+- **The terminal is free,** because the person asking sends it along.
+- **"Passengers booked" can stay at night.** It *sounds* important, and it is. But it does not change quickly. Those are two different things.
+
+## Consistency with training
+
+There is a trap that catches even experienced people. The model learns from the past. In the past, you know the queue to the second. So you train with the exact value. But live, the number is a minute old. The model has learned to trust it blindly, and now trusts something that is not quite right.
+
+**So: train with what the model would really have seen at that moment.** Not with what was true. There are two ways:
+
+1. **Write it down.** For every answer, store which 34 numbers went in. In three months, you have training data that are guaranteed to fit. This is the most honest way, and it costs little.
+2. **Imitate it.** Calculate from the old events what the counter showed *back then*: with the delay, with the 30-second steps, with whatever arrived late.
+
+The first way has a catch: for a *new* number, you have to wait until enough has come together. That is why most people use both. The second one for starting, the first for checking.
+
+### When a stream gets stuck
+
+This was the Thursday before Easter. The number did not disappear. It stopped changing. For the model, 40 is 40. So give every number an **age**, and decide beforehand what happens when it gets too old:
+
+| Age of the queue number | What the app does |
+|---|---|
+| Under 2 minutes | Normal |
+| 2 to 10 minutes | Shows a range: "10 to 25 minutes" |
+| Over 10 minutes | Takes the usual value for this hour, and says so |
+
+For this, the model needs to have *practised* it. In 5% of the training rows, hide the live number and put the usual one there. Then it knows what to do without it. Whoever leaves this out does not know what the model will do in an emergency.
+
+And count how often this happens. If the app is on level 3 every Sunday evening, it is not an emergency, but a habit.
+
+## Examples
+
+Here is the same decision for four systems. Cover up the right-hand column first, and guess:
+
+| System | The number that has to be fresh | Can wait |
+|---|---|---|
+| Card payment | Payments with this card in the last 10 minutes | Usual amount, age of the account |
+| Suggested videos | What was watched *just now*, sent along with the question | Taste over the last year |
+| Delivery time | Orders waiting in this kitchen | How quick this kitchen usually is |
+| Who will cancel? | *None at all* | Everything. Somebody calls next week anyway |
+
+Do you see the pattern? **The slow numbers say who somebody is. The fast ones say what is going on right now.** Usually you need many of the first kind, and two or three of the second.
+
+The last row is a favourite trap. "Design a system that predicts who will cancel" sounds like a large machine. But nobody reacts within seconds. A table each Monday is not a weaker solution. It is the right one.
+
+### What to say when somebody asks "Why not everything live?"
+
+> "Because freshness is worth it only where the number changes faster than we calculate it, and where this costs something. I'd take the old data and make each number artificially old. My guess is that two or three get noticeably worse. Those go into a stream. The rest is calculated at night.
+>
+> What the app already knows, it sends along. And every live number gets an age. If it's too old, we take the usual value, and the model has practised that."
+
+It is also a good opportunity to sound experienced: *"Three live numbers mean that somebody has to get up at night. I'd like to know beforehand what for."*
+
+**And at the airport?** Of the 34 numbers, three remained live: the queue, the open lanes, and people who had just got off a train. 27 are now calculated at night, by a query that fits on one page. Three are sent along by the app. And one was thrown away, since nobody remembered what it was good for. The forecast is 0.3 minutes worse than before. The on-call duty was no longer three people, but a phone that rang twice in the first half-year. Once was a real fault. The app showed a range, and nobody missed a flight.
+
+## Notebook
+
+In the notebook, you build the queue yourself. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- make numbers artificially old, and see which ones suffer,
+- write a counter for the last ten minutes that also copes with late events,
+- train with the truth and with what the model really saw, and compare both live,
+- let a stream get stuck, with and without having practised it.
+
+<OpenInColab notebook="notebooks/system-design/batch-vs-realtime-features.ipynb" />
+
+### Common mistakes
+
+- **"In real time",** without having asked what for.
+- **Overlooking that the app already knows it.**
+- **Confusing quick with fresh.**
+- **Making one step faster,** although another one takes longest.
+- **Building first and measuring afterwards.**
+- **Training with exact values** that do not exist live.
+- **A number without an age.** If it gets stuck, nobody notices.
+- **A stream for something that is read once a week.**
+
+## Interview questions
+
+<InterviewQA lesson="23-batch-vs-realtime-features" />

@@ -1,0 +1,314 @@
+{
+  "lesson": "23-embeddings-ann-at-scale",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "twenty-thousand-occupations",
+      "tier": "must",
+      "question": "A job advertisement comes in. Several models turn it into a vector: one for the title, one for the description, chosen by language, and one for the experience required. Then the ten most similar of 20,000 occupations are to be found. How do you put this into operation, and make it fast?",
+      "tests": "Notice 20k is tiny: exact matrix product; the models are the bottleneck; parallel vs dependent; length bucketing; per-language models routing; cache; versioned occupation vectors; load; monitoring by language.",
+      "answer": "**The search is not the problem here. 20,000 occupations are so few that I compare with all of them. That takes about a millisecond. The time goes into the models before it. So that is where I look.**\n\n**First the sum for the search:** 20,000 × 768 numbers × 4 bytes = 61 MB. That fits into the memory of any machine. One multiplication, and I have the *exact* ten. No index, no accuracy lost, nothing to rebuild. When somebody hears \"vectors\" and draws a vector database here, they have not done the sum.\n\n**Where does the time go?** I draw what has to wait for what:\n\n| Step | Has to wait for | About |\n|---|---|---|\n| Clean title, recognise language | Nothing | 3 ms |\n| Title model | Clean title | 8 ms |\n| Description model | Language | 15 to 120 ms |\n| Experience model | Nothing | 8 ms |\n| Table lookup | Clean title | 2 ms |\n| Put together, compare | Everything | 3 ms |\n\nThe three models run *side by side*, not one after the other. Then the description decides alone.\n\n**And why does it vary from 15 to 120?** Because of the length. The card works on several texts at once, and the shortest waits for the longest. So:\n- sort by length, and put similar ones together,\n- cut off after about 500 words. I test whether this costs any accuracy. The important things are usually at the top.\n\n**Many languages, unevenly spread.** English comes 500 times a second, Finnish once a minute. One card for each language would mostly be idle. So the frequent ones get their own machines, and all the rare ones share one that keeps several models loaded. Or I check whether *one* multilingual model is good enough. That would be the simplest solution of all.\n\n**When the models change:** then the occupation vectors have to be calculated again. With 20,000 this takes a minute. They get the same version number as the model, and are loaded together with it. If the two numbers do not match, the service does not start.\n\n**What do I keep an eye on?** The accuracy *per language*. An average hides that Finnish has been broken for three weeks.",
+      "followUps": [
+        "You double the cards, and it hardly gets faster. What do you check?",
+        "It is no longer 20,000 occupations, but 200 million people. What changes?",
+        "A file with two million advertisements is to be processed overnight. Do you use the same service?"
+      ],
+      "mistakes": [
+        "Building an index for 20,000 vectors.",
+        "Letting the models run one after the other.",
+        "Only looking at the average over all languages."
+      ],
+      "sources": [
+        "https://tieroneprep.com/blog/vector-database-interview-questions",
+        "https://www.lancedb.com/blog/10-billion-vector-search",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/embeddings-ann-at-scale"
+      ],
+      "reported": [
+        {
+          "company": "Revelio Labs",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/serve-job-embeddings-and-retrieve-the-top-10-occupations"
+        }
+      ]
+    },
+    {
+      "id": "500-million-in-50-ms",
+      "tier": "must",
+      "question": "You have 500 million vectors with 768 numbers each, 2,000 questions per second and 50 milliseconds. Everybody may only see what belongs to their own company. Design the search.",
+      "tests": "Partition by tenant first; capacity math; most tenants tiny → exact; big ones → own index; compression+rerank on SSD; permission inside; replication; budget; updates; measurement per tenant.",
+      "answer": "**The sentence about the companies is the most important one. It is not a burden, but a gift: nobody ever searches 500 million. They search the part of their own company. So I split by company, and suddenly it is a small problem, 20,000 times over.**\n\n**How large are the parts?** I ask, or assume that it is spread as usual:\n\n| Companies | Vectors each | How I search |\n|---|---|---|\n| 19,000 small ones | Up to 50,000 | Compare with all. Exact, about 3 ms |\n| 950 medium ones | Up to 1 million | A small index of their own |\n| 50 large ones | 5 to 10 million | An index of their own, spread out if needed |\n\n**This solves the permission too.** Whoever only opens their own company's part cannot see anything strange, even if somebody forgets a filter. For rights *within* a company (this folder only for the management), the filter runs along during the search, never afterwards. Otherwise, ten hits turn into one.\n\n**The sum**\n\n- Complete: 500 million × 3,072 bytes = 1.5 TB. Twice because of failures: 3 TB. In memory, about 15,000 dollars a month.\n- One byte per number in memory, complete ones on the disk: 384 GB plus links, about 450 GB. Twice: 900 GB, about 4,500 dollars. Fits on four machines with 256 GB.\n- And most of the companies are not looking for anything at the moment. Whoever has been quiet for an hour goes to the disk, and is loaded with the first question. I would expect this to halve it again.\n\n**The 50 milliseconds:** network 10, vector of the question 12, search 8, sorting again from the disk 5. That makes 35, so there is some air.\n\n**Where does it still hurt?**\n- *One large company* asks 800 of the 2,000 questions. It gets additional copies, and a limit, so that it does not slow down the others.\n- *The first question in the morning* is slow. I load a company as soon as somebody logs in.\n- *An index for each of 20,000 companies* means 20,000 small things that have to be looked after. So it has to be automatic: from 50,000 vectors on, one is built.\n\n**And I measure the accuracy per company.** An average over all would only tell me something about the large ones.",
+      "followUps": [
+        "Suddenly somebody wants to search across all companies, for internal analysis. What now?",
+        "A company with 200 million vectors comes along. Does your design hold?",
+        "How do you delete a company within an hour?"
+      ],
+      "mistakes": [
+        "One large index with a filter for the company.",
+        "Not mentioning how unevenly the companies are spread.",
+        "Filtering only after the search."
+      ],
+      "sources": [
+        "https://tieroneprep.com/blog/vector-database-interview-questions",
+        "https://www.databricks.com/blog/decoupled-design-billion-scale-vector-search",
+        "https://www.notion.com/blog/two-years-of-vector-search-at-notion",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/embeddings-ann-at-scale"
+      ],
+      "reported": []
+    },
+    {
+      "id": "similar-companies-every-month",
+      "tier": "must",
+      "question": "For sales, you are to find the 20 most similar companies for each customer. There are 10 million companies, and the data change once a month. What do you build?",
+      "tests": "Define similar; monthly = batch; precompute; no online index; text+structured; size confound; subsidiaries; training pairs; offline all-pairs via ANN; eval by sales; new company on demand.",
+      "answer": "**The data change once a month. So the answer also changes only once a month. I work it out in one night and write it into a table. No search runs live at all.**\n\n**First: what does \"similar\" mean?** I ask sales what they need it for. Usually it is: \"This customer buys from us. Who else would?\" Then companies are similar if they *need the same things*. Not if they are the same size, or have a similar name. That is another question than \"Who are the competitors?\"\n\n**How do I turn a company into a vector?**\n- Text from its website and its products. This tells most about what it does.\n- Industry, countries, type of customers.\n- Trained with pairs that belong together: both appear in the same list of competitors, both buy the same three things from us, both are in the same trade association.\n\n**The trap: size.** Without care, the model learns \"large is similar to large\", because large ones have longer texts and more entries. So I do *not* put in the size, and practise with wrong pairs of the *same* size. Then size no longer helps. If sales wants to filter by it, this is a filter, not similarity.\n\n**The second trap: the family.** The most similar company to a corporation is its own subsidiary. This looks excellent in any test, and is useless for sales. So I look up who belongs to whom, and only allow one per family. In the test as well, or I will pat myself on the back for finding subsidiaries.\n\n**The night**\n1. Calculate anew only what has changed: about 3%.\n2. Build an index of 10 million. An hour, in the memory of *one* machine: 10 million × 768 bytes = 8 GB, with one byte per number.\n3. For the 40,000 customers, fetch the best 200 each. A few minutes.\n4. Sort these precisely, remove families, write down 20.\n\n**And if somebody types in a company that is not a customer?** The table does not have it. Then the same search runs once, takes a second, and the result is remembered. For sales this is fast enough.\n\n**Is it any good?** Two people from sales look at 200 pairs, without knowing where they come from. And later the only thing that counts: do more of these become customers than of those that sales would have picked themselves?",
+      "followUps": [
+        "Sales says: \"I know these 20 already.\" What do you do?",
+        "What about a company with only three sentences of text?",
+        "Why not simply filter by the same industry?"
+      ],
+      "mistakes": [
+        "Building a live search for monthly data.",
+        "Not noticing subsidiaries.",
+        "Letting size sneak in."
+      ],
+      "sources": [
+        "https://www.lancedb.com/blog/10-billion-vector-search",
+        "https://tieroneprep.com/blog/vector-database-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/embeddings-ann-at-scale"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/find-companies-similar-to-a-given-client"
+        }
+      ]
+    },
+    {
+      "id": "98-percent-on-average",
+      "tier": "must",
+      "question": "Your vector search finds 98% of the right neighbours on average. \"So we're finished with that,\" says a colleague. Do you agree?",
+      "tests": "Mean hides distribution; per-query recall; groups; out-of-distribution queries; how measured (which queries, when); neighbours ≠ relevance; tail → adaptive effort; ongoing.",
+      "answer": "**No. I ask three things: who gets the missing 2%? What was it measured with? And does somebody notice?**\n\n**1. Who gets the missing ones?** 98% on average can mean two things:\n\n| | Everybody misses a little | A few miss everything |\n|---|---|---|\n| 98 of 100 questions | 9.8 of 10 | 10 of 10 |\n| The other 2 | 9.8 of 10 | **0 of 10** |\n\nThe left one nobody notices. The right one means that somebody gets rubbish, and always with the same kind of question. In reality, it is somewhere in between, and closer to the right than one would like. In a study from 2026, indexes were set to 99% on average. Between 5% and 19% of the normal questions still came out below that.\n\nSo I do not ask for the average, but: **how many questions get less than 8 of 10?**\n\n**2. What was it measured with?** Often, somebody takes 1,000 vectors *from the index itself* as questions. That is far too easy. Real questions look different: short, with typing errors, in another language, a photo in bad light. They lie *next to* the data, not in the middle. In the same study, up to nearly all of such unusual questions missed the target.\n\nI take 1,000 *real* questions from last week, search exactly for them once at night, and compare. Split by type: short and long, language, new and old entries.\n\n**3. Does anybody notice it?** \"Right neighbours\" only means: the same as with an exact search. If the vectors themselves are no good, I find 100% of the wrong things. So look at a second number too: did people find what they were looking for?\n\nAnd it can turn round. If the 9th and 10th neighbour are missing, but the ranking only shows the first three, 90% might be perfectly fine. Then I could save money.\n\n**What do I do about the bad ones?** Not turn up everything, because then all questions pay for a few. Better: whoever has hits that are all far away gets a second, more thorough search. This is about 5% of the questions, and costs little.\n\n*To the colleague I say: \"98% is a good start. Give me an afternoon, and I'll tell you which questions are behind the 2%.\"*",
+      "followUps": [
+        "How do you measure it if an exact search takes ten minutes per question?",
+        "The number falls from 98% to 95% within three months. Nobody has changed anything. Why?",
+        "When would 80% be enough for you?"
+      ],
+      "mistakes": [
+        "Agreeing, because 98 is a large number.",
+        "Measuring with vectors from the index.",
+        "Confusing right neighbours with good hits."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2611.07579",
+        "https://tieroneprep.com/blog/vector-database-interview-questions",
+        "https://www.lancedb.com/blog/10-billion-vector-search",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/embeddings-ann-at-scale"
+      ],
+      "reported": []
+    },
+    {
+      "id": "a-vector-for-each-person",
+      "tier": "often",
+      "question": "A platform for holiday homes wants to show each person homes that suit them. There is to be a vector for each person and one for each home. How do they come about, when are they calculated, and how do you search with them?",
+      "tests": "Two vectors shared space; long-term vs session; when computed; hosts' homes static; new users; availability filter first; candidates small per place; booking label; position bias brief; versions pair.",
+      "answer": "**The vector of a home changes rarely, so I calculate it at night. The vector of a person consists of two parts: who they are, which can be old, and what they are doing just now, which must be fresh. And the place and the dates I filter first, because they make everything small.**\n\n**First the filter.** Somebody is looking for Lisbon, 3 to 10 May, four people. Of seven million homes, 2,000 are left. So I do *not* search among millions. I compare the person with 2,000 homes, all of them, in under a millisecond. An index would only be needed on the start page, where nobody has typed in a place yet.\n\n**The home:** pictures, description, location, price level, facilities. Plus whatever people who booked it also looked at. Calculated at night, if something has changed. A brand-new home has a vector right away, because it does not depend on bookings alone.\n\n**The person, in two parts**\n\n| Part | From what | How old |\n|---|---|---|\n| Taste | Bookings of the last years, saved homes | Up to a day |\n| Now | The last 20 homes looked at in this visit | Seconds |\n\nWhy separately? On holiday with children, somebody wants something different from last year alone. If I only had the long-term one, the page would show romantic huts to a family. The fast part is not calculated by a stream: the app *sends along* the last 20 homes, and a small model turns them into a vector in 5 ms.\n\n**What does it learn from?** From bookings, not from clicks. People click on beautiful villas that they cannot afford. But bookings are rare. So clicks count a little, saving more, booking most. As wrong examples, I take homes that were *seen in the same search* and not booked. Lisbon against Oslo teaches nothing.\n\nOne thing to watch out for: what was at the top gets booked more often, because it was at the top. The model must be told the position in training, and live it is set to the same value for all.\n\n**The search only gives candidates.** After that comes the ranking, with price, reviews, and the chance that the host accepts. A home that suits somebody perfectly and always declines is of no use.\n\n**Persons and homes belong together.** If I train again, *both* vectors change. So they get a common version number, and are switched together. New persons with old homes would be pure chance, without any error message.",
+      "followUps": [
+        "Somebody is here for the first time. What is their vector?",
+        "Two people share an account. What happens?",
+        "How do you find out whether the fast part is worth it?"
+      ],
+      "mistakes": [
+        "Searching among seven million before the place is filtered.",
+        "One vector per person, calculated at night.",
+        "Changing persons and homes separately."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2512.14734",
+        "https://arxiv.org/abs/2604.08181",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/embeddings-ann-at-scale"
+      ],
+      "reported": [
+        {
+          "company": "Airbnb",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-user-embedding-semantic-search"
+        }
+      ]
+    },
+    {
+      "id": "compare-with-all",
+      "tier": "often",
+      "question": "Everybody talks about indexes for vectors. When is it better to simply compare with all of them, and why do the classic search trees fail with vectors?",
+      "tests": "Trees prune by distance; high-dim distances concentrate; matrix product hardware; batching; small/filtered sets; changing data; ground truth; threshold numbers; GPU.",
+      "answer": "**Comparing with all is better when there are few, when a filter leaves only few, when the data change all the time, or when I need the truth to measure against. Trees fail because with many numbers, everything is about equally far away.**\n\n**Why do trees fail?** A tree saves work by saying: \"Everything in this branch is further away than what I already have. Skip it.\" With two numbers, like on a map, this works wonderfully. With 768 it does not:\n\n```python\nimport random\nr = random.Random(6)\nfor numbers in (2, 10, 100, 768):\n    question = [r.random() for _ in range(numbers)]\n    far = sorted(sum((a - r.random()) ** 2 for a in question) ** .5 for _ in range(2000))\n    print(f\"{numbers:3d} numbers: the furthest is {far[-1] / far[0]:6.1f} times as far away as the nearest\")\n# 2 numbers: the furthest is   80.5 times as far away as the nearest\n#  10 numbers: the furthest is    4.6 times as far away as the nearest\n# 100 numbers: the furthest is    1.5 times as far away as the nearest\n# 768 numbers: the furthest is    1.1 times as far away as the nearest\n```\n\nIf the furthest is hardly further than the nearest, the tree can never rule out a branch. In the end it looks at everything, plus the detours. (Real vectors are less extreme than these random ones, because they do not use all directions. But it is enough to ruin trees.)\n\n**Why is comparing with all so quick?** Because it is *one* large multiplication. Everything lies next to each other in memory, nothing has to be decided, and the processor does many at once. A tree jumps back and forth, and waits for memory each time.\n\n**The sum:** 768 multiplications per vector. A processor core manages about 10 billion a second.\n\n| Vectors | One core | Good enough? |\n|---|---|---|\n| 20,000 | 1.5 ms | Yes, always |\n| 200,000 | 15 ms | Usually |\n| 2 million | 150 ms | Several cores, or one byte per number |\n| 200 million | 15 s | No. Index |\n\n**So I compare with all if:**\n- there are fewer than about 200,000,\n- a filter leaves that few. *One company, one place, one language*,\n- everything changes constantly, and an index would be out of date before it is finished,\n- 1,000 questions come at once, at night. Then a graphics card does it for many millions as well,\n- I need to know what is *right*, to test an index.\n\n**And it has qualities that nobody mentions:** nothing to set, nothing to rebuild, deleting means deleting. And if something is missing, it is never the fault of the search.",
+      "followUps": [
+        "Your filter sometimes leaves 100, sometimes 5 million. What do you do?",
+        "Why do the approximate methods work, if everything is equally far away?",
+        "How do you make comparing with all four times as fast?"
+      ],
+      "mistakes": [
+        "Reaching for an index straight away.",
+        "Claiming that trees are always the quickest.",
+        "Not mentioning a number from which it no longer works."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/in-what-scenario-does-vectorized-brute-force-nearest-neighbor-search-outperform-tree-based-indices",
+        "https://tieroneprep.com/blog/vector-database-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/embeddings-ann-at-scale"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-same-ten-everywhere",
+      "tier": "often",
+      "question": "In your vector search, the same few entries keep turning up, with completely different questions. Others never turn up. What is going on?",
+      "tests": "Hubness; emerges with dims; other causes: junk/short docs, unnormalised, duplicates; diagnose count; fixes: normalise, centre, remove boilerplate, local scaling, rank correction; index isn't at fault.",
+      "answer": "**There are two possible reasons. Either these entries are rubbish that is similar to everything, or it is a peculiarity of spaces with many numbers: some points lie so centrally that they are close to everybody. First I look at the entries, then I count.**\n\n**First look.** I take the 20 most frequent and read them. Very often, that is it already:\n- an empty page, \"Accept cookies\", a table of contents,\n- a text so short or so general that it fits everything,\n- the same text 300 times.\n\nThese I remove. It helps more than any mathematics.\n\n**Second: are the lengths equal?** If vectors have different lengths and I compare by multiplication, long ones win everywhere. So bring them all to the same length. One line, and a frequent mistake.\n\n**Third, the peculiarity.** Even with perfectly random points, some become popular. The more numbers per vector, the stronger:\n\n```python\nimport random\nr = random.Random(2)\ndef popular(numbers, points=600, k=10):\n    P = [[r.gauss(0, 1) for _ in range(numbers)] for _ in range(points)]\n    seen = [0] * points\n    for i, a in enumerate(P):\n        near = sorted(range(points), key=lambda j: sum((x - y) ** 2 for x, y in zip(a, P[j])) if j != i else 1e9)[:k]\n        for j in near: seen[j] += 1\n    return max(seen), sum(s == 0 for s in seen)\nfor numbers in (3, 20, 100):\n    top, never = popular(numbers)\n    print(f\"{numbers:3d} numbers: the most popular is in {top:3d} lists of ten, {never:3d} of 600 are in none\")\n# 3 numbers: the most popular is in  18 lists of ten,   3 of 600 are in none\n#  20 numbers: the most popular is in 112 lists of ten,  40 of 600 are in none\n# 100 numbers: the most popular is in 137 lists of ten,  91 of 600 are in none\n```\n\nOn average, everybody would be in ten lists. The reason: in such spaces, all points lie about equally far from the middle. Whoever lies *slightly* closer to it is slightly closer to everybody. And with distances that are all similar, \"slightly\" is enough.\n\n**What helps?**\n\n| Measure | Effort |\n|---|---|\n| Subtract the average vector from all of them | One line. Try this first |\n| Take off points for popularity: measure beforehand how close an entry is to 1,000 random questions, and subtract that | Small. Works well |\n| Add a word search | Medium. It has other favourites |\n| Sort the best 100 again with a model that reads both texts | Medium, and usually already there |\n\n**And the index?** It is not to blame. An exact search would show the same. This is a good test to rule it out quickly.\n\n**So that it stays that way:** I count how many entries turned up at least once in the last month, and how large the share of the top 100 is. If it grows, something has got in.",
+      "followUps": [
+        "How do you find out whether popular entries are simply good?",
+        "A new model makes it worse. What do you look at?",
+        "Is this also a problem with recommendations?"
+      ],
+      "mistakes": [
+        "Blaming the index.",
+        "Starting with mathematics before reading the entries.",
+        "Not checking whether the lengths are equal."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/what-is-hubness-in-high-dimensional-nearest-neighbour-search-and-why-does-it-hurt-knn",
+        "https://tieroneprep.com/blog/vector-database-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/embeddings-ann-at-scale"
+      ],
+      "reported": []
+    },
+    {
+      "id": "shorter-vectors",
+      "tier": "often",
+      "question": "Your vectors have 768 numbers. You want fewer, to save memory. Which ways are there, and how do you choose?",
+      "tests": "Truncation (Matryoshka) if trained; PCA; random projection; scalar/PQ quantisation; rerank; try int8 first; measured; PCA drift; sim result.",
+      "answer": "**There are two different things: fewer numbers, or coarser numbers. I nearly always begin with coarser ones, because one byte instead of four saves three quarters and costs hardly any accuracy. Only then do I think about fewer.**\n\n| Way | Saves | What one has to know |\n|---|---|---|\n| 1 byte per number | 4 times | Hardly any loss. Try it first |\n| Cut off after 256 numbers | 3 times | Only if the model was *trained* for it |\n| PCA: turn the axes so that the important ones come first, then cut off | 3 times or more | Has to be calculated once from own data |\n| Random projection: mix everything by chance | 3 times or more | Needs no data, but more numbers |\n| Squeeze in groups (PQ) | 32 times | Clear loss. Needs sorting again |\n\n**PCA or chance?** I try it out: 64 numbers become 16. In these data, as in real ones, most of the variation lies in a few directions.\n\n```python\nimport random, heapq\nr = random.Random(5); D, N, K, S = 64, 1500, 10, 16\npoint = lambda: [r.gauss(0, 1) * .85 ** j for j in range(D)]                    # already turned: important directions first\nX, Q = [point() for _ in range(N)], [point() for _ in range(40)]\ndist = lambda a, b: sum((x - y) ** 2 for x, y in zip(a, b))\nnear = lambda q, V, k, among=range(N): heapq.nsmallest(k, among, key=lambda i: dist(q, V[i]))\ntrue = [set(near(q, X, K)) for q in Q]\nmix = [[r.gauss(0, 1) for _ in range(D)] for _ in range(S)]\nfor name, f in ((\"pca\", lambda x: x[:S]), (\"by chance\", lambda x: [sum(a * b for a, b in zip(row, x)) for row in mix])):\n    V = [f(x) for x in X]\n    alone = sum(len(set(near(f(q), V, K)) & t) for q, t in zip(Q, true)) / K / len(Q)\n    again = sum(len(set(near(q, X, K, near(f(q), V, 50))) & t) for q, t in zip(Q, true)) / K / len(Q)\n    print(f\"{name:9s}: {alone:.0%} of the neighbours found, {again:.0%} if the best 50 are sorted again\")\n# pca      : 98% of the neighbours found, 100% if the best 50 are sorted again\n# by chance: 41% of the neighbours found, 82% if the best 50 are sorted again\n```\n\nPCA looks at the data and keeps what matters. Chance does not know the data. It has guarantees that hold for *any* data, but for that it needs many more numbers. I would take it if the data are not there yet, or change so much that yesterday's PCA no longer fits.\n\n**The last column matters most.** With sorting again, even a rather poor shortening becomes usable. So I keep the complete vectors on the disk. They cost a fiftieth of memory there.\n\n**How do I choose?** With 1,000 real questions and an exact search as the truth. I go down (768, 512, 256, 128) and stop before it hurts. And I look at whether *people* still find what they want, not only at the neighbours.\n\n**Two traps:** after PCA, bring everything to the same length again. And the question has to go through *the same* PCA, in the same version. Otherwise, one compares apples with pears, and there is no error.",
+      "followUps": [
+        "Your model provider says that you can cut off after 256. Do you believe it?",
+        "What does it save besides memory?",
+        "The data change over the year. When do you calculate PCA again?"
+      ],
+      "mistakes": [
+        "Simply cutting off, although the model was not trained for it.",
+        "Throwing away the originals.",
+        "Only looking at the memory, not at the accuracy."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/how-can-pca-or-random-projection-be-used-to-compress-dense-vector-embeddings-for-nearest-neighbor-search",
+        "https://www.lancedb.com/blog/10-billion-vector-search",
+        "https://tieroneprep.com/blog/vector-database-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/embeddings-ann-at-scale"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-bill-has-tripled",
+      "tier": "often",
+      "question": "The bill for your vector search has tripled within a year. The number of users has hardly grown. Where do you look, and what do you do first?",
+      "tests": "Split three bills: embed, store, query; causes: re-embedding unchanged, duplicates, tombstones, old index not deleted, chunk size, agents issuing queries, more dims; cheap wins order; Notion 70%.",
+      "answer": "**First I split the bill into three: calculating, keeping, searching. Each has different culprits. Then I look for work that nobody needs. Experience says there is a lot of it.**\n\n| Bill | Typical culprits | How I recognise it |\n|---|---|---|\n| Calculating | Everything anew for each small change | Calculated vectors per *really* changed text |\n| Keeping | Old index still there after a move. Smaller pieces of text. Deleted ones that are only marked | Vectors in the index per document |\n| Searching | An assistant asks eight times per question. Automatic queries | Searches per person and day |\n\n**The order in which I look, because it goes from quick to laborious:**\n\n**1. What does nobody need?** (an hour) The old index from the move in March. The test copy. Two teams that store the same documents. I have hardly ever looked without finding something.\n\n**2. What is calculated for nothing?** (a few days) Most systems calculate the whole document again if anything changes in it, even just the date or the permission. The remedy: store a checksum for each paragraph, one for the text, one for the rest. Only if the *text* is different is it calculated. Engineers at Notion reported 70% less data volume this way in 2026.\n\n**3. Who is searching so much?** (a day) If users have not grown but searches have, it is usually a machine. An assistant that now asks eight times instead of once. That can be right. But then let it remember the answers *within* a conversation, and give it a limit.\n\n**4. What does not need to be in memory?** (weeks) Usually, a large part has not been found by anybody for months. That goes to cheap storage. The rest with one byte per number. This is the largest item, but also the greatest effort. So it comes last.\n\n**What I do not do first:** change provider. It is tempting, takes a quarter of a year, and one takes the rubbish along.\n\n**And so that it does not happen again:** one number on the wall. *Dollars per 1,000 answered questions.* The total bill grows with success, which is all right. This number should not.",
+      "followUps": [
+        "Which of the three would you expect with a product that has just got an assistant?",
+        "Your boss wants to see 30% in two weeks. What do you do?",
+        "How do you prevent the savings from making the search worse?"
+      ],
+      "mistakes": [
+        "Changing the provider straight away.",
+        "Only talking about memory.",
+        "Not asking who is doing the searching."
+      ],
+      "sources": [
+        "https://www.notion.com/blog/two-years-of-vector-search-at-notion",
+        "https://www.databricks.com/blog/decoupled-design-billion-scale-vector-search",
+        "https://arxiv.org/abs/2606.13145",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/embeddings-ann-at-scale"
+      ],
+      "reported": []
+    },
+    {
+      "id": "the-slowest-of-forty",
+      "tier": "senior",
+      "question": "Your index is spread over 40 machines. Every question goes to all of them. Each one alone is quick, but the whole thing is often slow. Why, and what do you do?",
+      "tests": "Fan-out tail; sim; quorum vs all; replicas+hedging; fewer shards; partition by meaning/filters; semantic routing risk; what is lost when skipping; measure.",
+      "answer": "**Because I always wait for the slowest. If one machine is held up in one of 100 cases, then with 40 of them it happens in a third of all questions. The remedy is not to make each one quicker, but not to have to wait for the last ones.**\n\n```python\nimport random\nr = random.Random(1)\none = lambda: 5 + r.expovariate(1 / 2) + (60 if r.random() < .01 else 0)      # ms. One in 100 answers is held up\ndef wait(machines, need):\n    t = sorted(sorted(one() for _ in range(machines))[need - 1] for _ in range(20000))\n    return t[10000], t[19000]\nprint(f\"1 - 0.99 ** 40 = {1 - .99 ** 40:.0%} of the questions meet at least one that is held up\")\nfor machines, need in ((1, 1), (10, 10), (40, 40), (40, 38)):\n    half, most = wait(machines, need)\n    print(f\"{machines:2d} machines, wait for {need:2d}: half within {half:2.0f} ms, 95% within {most:2.0f} ms\")\n# 1 - 0.99 ** 40 = 33% of the questions meet at least one that is held up\n#  1 machines, wait for  1: half within  6 ms, 95% within 12 ms\n# 10 machines, wait for 10: half within 11 ms, 95% within 66 ms\n# 40 machines, wait for 40: half within 15 ms, 95% within 69 ms\n# 40 machines, wait for 38: half within 11 ms, 95% within 14 ms\n```\n\n**What I would do, in this order:**\n\n**1. Fewer machines.** Why 40? Often because the complete vectors are in memory. If I squeeze them, perhaps six are enough. This is the best solution: cheaper *and* quicker. Many people forget it, because they take 40 as given.\n\n**2. Do not ask everybody.** Is there a natural border? Language, country, kind of product. Then a question only goes to three machines. *Sorting by similarity* works too: neighbours live on the same machine. But then one is overrun, others are bored, and at the borders something gets lost. I would only do this if there is no natural border.\n\n**3. Ask twice.** Each part exists twice anyway, because of failures. If no answer has come after 12 ms, I ask the copy, and take the first one. That costs about 4% more questions, and the delays nearly disappear.\n\n**4. Not wait for the last ones.** After 15 ms, I take what is there. See the last line above. What is lost? If the data are spread by chance, 2 of 40 machines hold about 5% of the good hits. So of ten, half of one is missing. For recommendations, nobody notices. If somebody searches for *their own document*, it is wrong: then exactly that one is missing, and they think it has been deleted.\n\nSo it depends on what is being searched for. And I count how often this happens. If the same machine is always missing, it is broken, and nobody has noticed.\n\n**And why are they held up at all?** Usually it is one of three: the index is just being merged, memory is being tidied up, or somebody else on the same machine is working hard. The first one I can plan: never both copies at the same time.",
+      "followUps": [
+        "When does asking twice make everything worse?",
+        "Would you rather have 10 large machines or 40 small ones?",
+        "How do you merge the hits if the machines have different versions of the index?"
+      ],
+      "mistakes": [
+        "Making each machine quicker.",
+        "Not saying what is lost if one leaves some out.",
+        "Accepting the 40 without asking."
+      ],
+      "sources": [
+        "https://tieroneprep.com/blog/vector-database-interview-questions",
+        "https://arxiv.org/abs/2606.13145",
+        "https://www.lancedb.com/blog/10-billion-vector-search",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/embeddings-ann-at-scale"
+      ],
+      "reported": []
+    },
+    {
+      "id": "out-of-memory",
+      "tier": "senior",
+      "question": "Your vector search is a graph in memory. It has 800 million entries, grows by 5% every month, and is by far the most expensive service. You are to cut the cost by 80%, without anybody noticing. How do you go about it?",
+      "tests": "Requirement check: real latency/recall need; options; pick; prove on copy; shadow; update path; stage migration by cold; what you give up; rollback; Helmsman; org.",
+      "answer": "**I do not begin with the technology, but with the question: what do we really need? The graph was chosen when there were 20 million. Perhaps nobody needs 3 milliseconds. If 15 are enough, the vectors can go to fast disks, which cost a fiftieth. Then 80% is realistic.**\n\n**1. What is needed?** (one week) The search is one step of several. If the whole page takes 200 ms, nobody notices whether the search takes 3 or 15. I prove it: for 1% of the people, I *artificially* add 12 ms. If nothing happens, I have the most important argument, and it cost one line.\n\n**2. The possibilities**\n\n| | Saves | What one gives up |\n|---|---|---|\n| One byte per number, stay in memory | About 70% | Hardly anything. Little work |\n| Blurred in memory, graph on the disk | About 85% | A few ms. Changing it is laborious |\n| Cells on the disk, only the centres in memory | Over 90% | A few ms. Somewhat less precise at the borders |\n\nLarge companies have gone this way. One reported in 2026 that 40 machines with cells on fast disks do what used to need about 35,000 cores. Over 90% of the machine cost was gone.\n\n**My proposal: the first row straight away, the third as the goal.** The first brings 70% within a month, and nearly no risk. This takes the pressure off, and I have time for the real move. And why cells rather than the graph on the disk? Because of the 5% a month. With cells, something new is simply written into its cell. In a graph, many links have to be changed, and each one is a write to the disk.\n\n**3. The move**\n1. Build the new one from the stored vectors, *next to* the old one. All changes go into both.\n2. For two weeks, every question goes to both, but only the old one answers. I compare: same hits? How long? And the *worst* 5%, not only the average.\n3. 1%, 10%, 50%, 100% of the people. Going back at any time with a switch.\n4. The old one stays for a month. Then I switch it off, and *check that the bill really falls*. This is forgotten surprisingly often.\n\n**What could go wrong?**\n- *Disks slow down when somebody is writing a lot.* So write at night, or on separate machines, and hand over finished parts.\n- *During the move, we pay for both.* About two months. I say this beforehand, so that nobody gets a fright.\n- *The colleagues who built the graph.* It was right back then. I would have them compare it themselves.\n\n**When would I not do it?** If the test with the 12 ms shows that people leave. Then I stay with the first row, and say honestly: 70%, not 80%.",
+      "followUps": [
+        "After the switch, 2% of the questions are clearly worse. What do you do?",
+        "Why not buy a finished service?",
+        "How do you calculate whether the work is worth it at all?"
+      ],
+      "mistakes": [
+        "Naming a product before asking what is needed.",
+        "Switching over in one go.",
+        "Not mentioning that one pays twice for a while."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2606.13145",
+        "https://arxiv.org/abs/2505.17152",
+        "https://www.databricks.com/blog/decoupled-design-billion-scale-vector-search",
+        "https://www.notion.com/blog/two-years-of-vector-search-at-notion",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/embeddings-ann-at-scale"
+      ],
+      "reported": []
+    },
+    {
+      "id": "texts-in-a-stream",
+      "tier": "senior",
+      "question": "Texts arrive constantly, and each is to be classified within a second. For this, they are turned into vectors, and a small model decides on top of them. Both are to be improved regularly. How do you build it so that nothing goes wrong when one of them changes?",
+      "tests": "Split encoder (slow) and head (fast); store vectors w/ version; head bound to encoder version; same preprocessing code; retrain cadence; dual-run on encoder change; other consumers of vectors; backlog; new classes; monitoring.",
+      "answer": "**I separate the two. The large model that makes vectors changes rarely, perhaps twice a year. The small one on top changes often, perhaps every night. And they only ever work as a pair: a small model belongs to exactly one version of the large one.**\n\n**The way of a text**\n1. It arrives and is put into a queue. If something gets stuck, nothing is lost.\n2. Clean it: *one* piece of code, used in training and live alike. If somebody removes capital letters in only one of them, everything gets quietly worse.\n3. Vector: 10 ms on a card, 32 texts at a time.\n4. The small model decides: under 1 ms.\n5. Text, **vector, version**, and decision are stored.\n\nStep 5 is the trick. When I train the small one again at night, I *do not have to calculate anything*: the vectors are there. That takes two minutes instead of six hours. So I can do it every day, and react to new words, topics and tricks.\n\n**What happens when the large one changes?**\n\n| Step | What |\n|---|---|\n| 1 | Calculate the vectors of the last 90 days again, on the side |\n| 2 | Train a new small one on them |\n| 3 | The *pair* runs along secretly for a week |\n| 4 | Switch the pair, as one unit |\n\nNever one alone. An old small model with new vectors gives answers that look completely normal, and are chance. So the version is stored in both, and the service compares them when it starts.\n\n**The trap that catches people in large companies:** after half a year, five other teams use my vectors too, for search, for sorting, for statistics. Nobody has told me. If I change the large one, everything breaks at their place. So: whoever wants to use them has to register. Old and new are offered side by side for three months, with an end date.\n\n**How do I notice that something is wrong?** The right answers come late, sometimes after weeks. Before that, I look at:\n- how many texts go into each class. If \"complaint\" doubles overnight, either something has happened, or something is broken,\n- how sure the model is. If it is unsure more and more often, something new is coming in,\n- 200 texts a day, picked by chance, that a person looks at. The most expensive number, and the only honest one.\n\n**If too much arrives:** the second is only a promise for normal days. In a rush, I let a simple model without a card decide, and catch up later. The results get a mark, so that nobody trains on them by mistake.",
+      "followUps": [
+        "A completely new class is to be added. What do you have to do?",
+        "Would you train the large one along, as well?",
+        "How often is it worth training again? How do you find out?"
+      ],
+      "mistakes": [
+        "Changing the large and the small one separately.",
+        "Not storing the vectors.",
+        "Not asking who else uses them."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2604.08181",
+        "https://arxiv.org/abs/2607.11326",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/embeddings-ann-at-scale"
+      ],
+      "reported": [
+        {
+          "company": "Apple",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-streaming-embedding-based-classifier"
+        }
+      ]
+    }
+  ]
+}

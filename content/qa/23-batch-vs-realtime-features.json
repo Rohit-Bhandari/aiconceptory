@@ -1,0 +1,320 @@
+{
+  "lesson": "23-batch-vs-realtime-features",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "beforehand-or-live",
+      "tier": "must",
+      "question": "How do you decide whether a model calculates its answers beforehand, at night, or only when somebody asks?",
+      "tests": "Can you enumerate inputs; how fast inputs change; who waits; share used; cost; hybrid; fallback; examples; start with batch.",
+      "answer": "**I ask three things: do I know beforehand who will ask? Does the answer change until then? And is somebody waiting? If I know it, and it does not change, I calculate at night. Otherwise live. And very often a mixture is best.**\n\n| Question | Speaks for \"at night\" | Speaks for \"live\" |\n|---|---|---|\n| Do I know the questions? | All customers, all products | Typed text, a new photo |\n| How quickly does the answer get old? | Days | Minutes |\n| How many of the answers are used? | Nearly all | One in a hundred |\n| Does somebody wait? | No, somebody reads it in the morning | Yes |\n\n**The third row is often forgotten.** Whoever calculates suggestions for 100 million people every night, of whom 3 million come by, throws away 97% of the work. \"At night is cheaper\" is true per calculation, but not always in total.\n\n**Three examples**\n- *Who will cancel?* At night, even once a week. Somebody calls next Tuesday.\n- *Is this payment stolen?* Live. The amount and the shop are only known at that moment.\n- *What do I show on the start page?* Mixture: 500 candidates at night, sorted live, with what the person has just looked at.\n\n**The mixture is what one meets most often:** calculate everything slow beforehand, and only the last, small step live. This gives the quality of the large model at the speed of the small one.\n\n**What I would begin with:** at night, if there is any way to justify it. It is a table. If something breaks, yesterday's is still there. And I can see all the answers *before* anybody else does. When it runs, I measure what fresher answers would bring, and only then build it.\n\n**And something that many people mix up:** *when the answer is calculated* and *how fresh the inputs are* are two questions. A model can answer live, and only look at numbers from last night. This is a very good middle way: it knows the current question, and still needs no streams.",
+      "followUps": [
+        "You calculate at night. Somebody registers at noon. What do they see?",
+        "How do you find out whether live is worth it, before you build it?",
+        "What happens if the nightly run breaks off?"
+      ],
+      "mistakes": [
+        "\"Live is always better.\"",
+        "Overlooking how much is calculated for nothing.",
+        "Mixing up fresh inputs and live answers."
+      ],
+      "sources": [
+        "https://dataford.io/questions/choose-online-vs-batch-serving",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://arxiv.org/abs/2512.14734",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/batch-vs-realtime-features"
+      ],
+      "reported": []
+    },
+    {
+      "id": "payments-in-five-minutes",
+      "tier": "must",
+      "question": "A model decides on card payments and uses the number \"payments with this card in the last five minutes\". Why is it so important that this number arrives quickly, and what makes it slow?",
+      "tests": "Signal lives in the window; lag vs window; simulation; list of delays; training skew; completeness trade-off; add in-request/last event; age of feature; target by measurement.",
+      "answer": "**Because the number is about something that only lasts five minutes. If it arrives two minutes late, the most interesting part is missing: what is happening right now. And the thief has long been finished.**\n\n**A small sum:** somebody has stolen a card and buys something every 20 seconds. We stop them as soon as the number reaches 5.\n\n```python\ndef got_through(late, every=20, limit=5, window=300):                 # seconds\n    n = 0\n    while True:\n        now = n * every\n        seen = sum(now - window <= i * every <= now - late for i in range(n))      # what the counter shows at this moment\n        if seen >= limit: return n\n        n += 1\n        if n > 500: return \"never\"\nfor late in (0, 10, 60, 180, 240):\n    print(f\"{late:3d} seconds late: payments that got through: {got_through(late)}\")\n# 0 seconds late: payments that got through: 5\n#  10 seconds late: payments that got through: 5\n#  60 seconds late: payments that got through: 7\n# 180 seconds late: payments that got through: 13\n# 240 seconds late: payments that got through: never\n```\n\nThe last line is the interesting one. If the delay gets close to the window, the counter *never* reaches 5, however long the thief carries on. Then the number is not a bit worse, but useless.\n\n**What makes it slow?** I list every station:\n\n| Station | Typical |\n|---|---|\n| The payment is reported | 0.1 to 2 s |\n| Queue | Under 1 s, in a rush minutes |\n| The counter gathers before it writes | 1 to 60 s |\n| Waiting for latecomers | As long as I set it |\n| Writing and remembered copies | 0 to 60 s |\n\nIt is usually the two middle ones: somebody set \"write every minute\" to save money, and somebody else \"wait 30 seconds for latecomers\".\n\n**There is a conflict here:** wait, and the number is complete but old. Or do not wait, and it is fresh but has gaps. With fraud, I choose fresh. A count of 6 instead of 7 hardly matters. For a bill, it would be the other way round.\n\n**What helps, without a faster stream:**\n- The *current* payment is in the question itself. Count it in.\n- The deciding service remembers the last payments itself, for one minute. Then there is no way at all for the freshest part.\n\n**And in training:** in the past, the number is exact. Live it is 10 seconds late. If I do not imitate that, the model learns to rely on something that does not exist. The easiest way: store with every decision what the counter showed.\n\n**How fresh is fresh enough?** I do not guess. I make the number older and older in old data, and look at how much fraud gets through.",
+      "followUps": [
+        "How do you measure how late the number really is?",
+        "What does the model get if the counter has failed?",
+        "Would you also want this number for 30 days so fresh?"
+      ],
+      "mistakes": [
+        "Only talking about how quickly the store answers.",
+        "Not noticing that the window and the delay belong together.",
+        "Training with the exact numbers."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/why-is-feature-freshness-a-major-constraint-when-computing-streaming-aggregates-for-real-time-inference",
+        "https://arxiv.org/abs/2610.02259",
+        "https://www.youtube.com/watch?v=pejIjRxvyJI",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/batch-vs-realtime-features"
+      ],
+      "reported": []
+    },
+    {
+      "id": "fifty-milliseconds",
+      "tier": "must",
+      "question": "A payment company needs a decision for every payment: allow, check or block. 10,000 per second, at most 50 milliseconds, and never a break. Concentrate on the numbers that the model sees. Where do they come from?",
+      "tests": "Three groups; budget; one lookup; key design; in-request; stream counters; degrade path; updates w/out downtime; load; logging; hot keys.",
+      "answer": "**Three sources: the payment itself, a few counters that run along, and a table from last night. The model only takes 2 ms. The time goes into fetching. So everything is fetched in one go, and there is a plan for every source that does not answer.**\n\n**The three groups**\n\n| Source | Examples | How it gets there |\n|---|---|---|\n| The payment itself | Amount, shop, country, device, time | Is in the question. Free |\n| Counters | Payments with this card in 1, 10, 60 minutes. New shops today. Failed attempts | A stream, seconds old |\n| Table from last night | Usual amount, usual countries, age of the card, how risky the shop is | Copied over at night |\n\nThe strongest numbers often come from *combining*: this amount divided by the usual one. A new country, *and* a new device, *and* the fourth attempt. I work this out live, from the three groups.\n\n**The time**\n\n- Network there and back: 10 ms\n- Fetch numbers: 8 ms, for card, shop and device **at the same time**\n- Combine, model, rules: 5 ms\n- Reserve: 27 ms. I need it, because in one of 100 cases, something takes three times as long\n\nWhat must never happen: 20 numbers, fetched in 20 trips one after the other. So everything about a card is stored together, under one key.\n\n**When something does not answer.** After 15 ms, I stop waiting and decide with what is there:\n\n| Missing | Then |\n|---|---|\n| Counters | A second model that was trained without them. A bit stricter with large amounts |\n| Everything | A few fixed rules: small and usual is allowed, the rest is checked |\n\n*Blocking everything* would be the worst choice: then no customer can pay. *Allowing everything* the second worst. And I count how often this happens.\n\n**Without a break:** the new model runs alongside for a week, and decides nothing. Then 1%, 10%, 100%. If the new one needs a *new number*, that has to be there first: number first, model second. When removing, the other way round.\n\n**Black Friday:** three times as many payments. Decisions simply get more machines. The counters are the problem: one large shop is *one* key, and lands on one machine. So I split such a counter into ten parts, and add them up when reading.\n\n**And everything that went in is stored.** Whoever complains gets an answer. And it becomes the training data for the next model, which then fit exactly.",
+      "followUps": [
+        "Which three numbers would you begin with, if you had only a week?",
+        "How do you make sure that a customer is not blocked while travelling?",
+        "The counter is 5 minutes behind. How do you notice, and what happens?"
+      ],
+      "mistakes": [
+        "Only drawing the model.",
+        "Fetching numbers one after the other.",
+        "No plan for a source that does not answer."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.02259",
+        "https://www.youtube.com/watch?v=pejIjRxvyJI",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/batch-vs-realtime-features"
+      ],
+      "reported": [
+        {
+          "company": "NVIDIA",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-real-time-fraud-detection-under-50ms"
+        }
+      ]
+    },
+    {
+      "id": "everything-in-real-time",
+      "tier": "must",
+      "question": "Your manager says: \"Our competitors do everything in real time. We need that too.\" You have 60 numbers, all calculated at night. What do you do?",
+      "tests": "Ask what's hurting; cost; measure by ageing; pick few; in-request first; pilot; on-call cost; present decision.",
+      "answer": "**I do not say no, and I do not start building either. I say: \"Give me a week, and I'll tell you which of the 60 are worth it, and what they bring.\" Usually, it is two or three.**\n\n**First the question behind it.** What bothers people? \"The app suggests a tent, although I bought one an hour ago.\" That is a real reason. \"The competitors do it\" is not one, but it may be true that there is something in it.\n\n**The week**\n\n**Day 1: sort.** I go through the 60 and ask of each one: how much can it change in a day?\n- 45 hardly at all: age, taste, usual amount, home town. Done.\n- 9 are already known to the app when it asks: current page, basket, device.\n- 6 really change: last purchase, stock, what was just looked at.\n\n**Day 2: the free ones.** Those 9 are *sent along* by the app. No stream, no new system. This often brings the most, and is finished within days.\n\n**Days 3 and 4: measure.** For the 6, I calculate from the past: how good would the model be if the number were one minute, one hour, one day old? This gives a small table:\n\n| Number | A day old | An hour | A minute |\n|---|---|---|---|\n| Just bought | 71.0 | 74.1 | 74.6 |\n| Stock | 71.0 | 71.9 | 72.0 |\n| The other four | 71.0 | 71.1 | 71.1 |\n\n*(Accuracy of the model, invented numbers.)*\n\nSo: \"just bought\" is worth it, and *hourly* already gives most of it. This does not need a stream, but a query that runs every hour instead of every night.\n\n**Day 5: the price.** A stream is not only built, it has to be looked after. Somebody has to be on call at night. I would write that down as honestly as the benefit.\n\n**What I then propose:** \"The app sends 9 numbers along. Two run every hour. In four weeks, we test it with 5% of the customers. If it brings what I expect, we'll talk about a stream for *one* number.\"\n\nThe manager gets something visible, quickly. And we do not get a machine that nobody can look after.\n\n*Something that I have learned here: \"real time\" often means \"It embarrasses me when the app doesn't notice anything.\" This can usually be solved more cheaply than with real time.*",
+      "followUps": [
+        "The test shows that hourly brings nothing. What do you say?",
+        "When would you build a stream straight away, without measuring?",
+        "The manager insists on everything. How do you proceed?"
+      ],
+      "mistakes": [
+        "Starting to build straight away.",
+        "Refusing, without offering anything.",
+        "Not mentioning who gets up at night."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2512.14734",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://dataford.io/questions/choose-online-vs-batch-serving",
+        "https://www.youtube.com/watch?v=pejIjRxvyJI",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/batch-vs-realtime-features"
+      ],
+      "reported": []
+    },
+    {
+      "id": "events-out-of-order",
+      "tier": "often",
+      "question": "Events arrive in an endless stream, each with an identifier, a time and a text. They do not come in order, and some come twice. At any time, you are to say how long the texts of the last 60 seconds are on average. Whatever is older is discarded. Write this.",
+      "tests": "Heap by time + set of ids + running sum; latest event time as clock; late drop; duplicates; evict; complexity n log n; ids memory; future timestamps; checksum.",
+      "answer": "**I need three things: a pile that always gives me the oldest event first, a set of identifiers that I have already seen, and a running sum. The clock is not my watch, but the latest time that I have seen in the events.**\n\n```python\nimport heapq\n\nclass LastMinute:\n    def __init__(self, window=60):\n        self.window, self.latest = window, float(\"-inf\")\n        self.pile, self.seen, self.total = [], set(), 0\n\n    def add(self, id, time, text):\n        if id in self.seen or time < self.latest - self.window:       # twice, or too late\n            return False\n        self.latest = max(self.latest, time)\n        heapq.heappush(self.pile, (time, id, len(text)))\n        self.seen.add(id)\n        self.total += len(text)\n        while self.pile[0][0] < self.latest - self.window:            # what has become too old\n            _, old, size = heapq.heappop(self.pile)\n            self.seen.discard(old)\n            self.total -= size\n        return True\n\n    def average(self):\n        return self.total / len(self.pile) if self.pile else None\n\nw = LastMinute()\nfor id, time, text in ((\"a\", 100, \"four\"), (\"c\", 130, \"sixsix\"), (\"b\", 110, \"ab\"), (\"c\", 130, \"sixsix\"), (\"d\", 165, \"12345678\"), (\"e\", 99, \"late\")):\n    print(id, w.add(id, time, text), round(w.average(), 2))\n# a True 4.0\n# c True 5.0\n# b True 4.0\n# c False 4.0\n# d True 5.33\n# e False 5.33\n```\n\n**Going through it:** \"b\" is late but still counts. The second \"c\" does not. With \"d\", the clock jumps to 165, so \"a\" (100) drops out. \"e\" is older than 105, so it is discarded.\n\n**How much work is it?** Every event goes onto the pile once and off once. So `n log n` in total. Asking takes no time at all, because the sum is kept.\n\n**Why can I forget identifiers?** If \"a\" came again after it has dropped out, its time would be too old anyway. So the set never gets larger than the window. Without this thought, the memory grows for ever. It is the mistake that people make most often here.\n\n**What I would ask or say about it**\n- *An event from the future.* One wrong clock with a time in the year 2090, and *everything* is discarded from then on. So I refuse whatever is more than a few seconds ahead of my own watch.\n- *Exactly 60 seconds old:* does it count? Here, yes. I would ask.\n- *If nothing arrives,* the clock stands still, and the average remains. If this is a problem, my own watch has to push it on.\n- *A checksum for each event* would be checked right at the beginning, before anything else.\n- *If the program crashes,* everything is gone. For real operation, I store the state now and then, and play back what came afterwards.",
+      "followUps": [
+        "How does it change if you need the average for each user?",
+        "There are a million events per second. What now?",
+        "How would you do it if approximately were enough?"
+      ],
+      "mistakes": [
+        "Taking your own watch as the clock.",
+        "Remembering identifiers for ever.",
+        "Adding everything up anew each time."
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=pejIjRxvyJI",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/batch-vs-realtime-features"
+      ],
+      "reported": [
+        {
+          "company": "Box",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-out-of-order-windowed-stream-processor"
+        }
+      ]
+    },
+    {
+      "id": "games-just-played",
+      "tier": "often",
+      "question": "A platform with millions of games wants to suggest something suitable right after each game. Tens of millions of people play. Do not talk about the model, but about: what is calculated when, what is remembered and for how long, and what happens if something fails?",
+      "tests": "Request flow; long-term nightly, session sent/stream; candidate cache; TTL per type; invalidation; availability; numbers; fallbacks; failover; catch-up after lag.",
+      "answer": "**The taste of a person is calculated at night. What they have just played is sent along with the question. The list is put together live from both. And for each part, I decide how long it may be remembered.**\n\n**Who, when, how long**\n\n| What | Calculated | Remembered for |\n|---|---|---|\n| Vectors of the games | At night. New ones at once | Until the next version |\n| Taste of a person | At night, only for people who were there this week | A day |\n| What is popular at the moment, per country | Every 5 minutes | 5 minutes |\n| The last 20 games of this evening | The app sends them along | Not at all |\n| The finished list | Live, after each game | Until the next game |\n| Which friends are playing now | At the moment of the question | A few seconds |\n\n**The last but one row is important.** People open the page, close it, open it again. If something different is there each time, it is annoying. So the list stays until something *happens*. Not until a time has run out.\n\n**The sum:** 30 million people a day, 10 games each. 300 million lists, that is 3,500 a second, and in the evening perhaps 12,000. Taste: 30 million × 1 KB = 30 GB. This fits into memory without trouble. So the stores are not the problem, but the ranking: 12,000 × 300 candidates each.\n\n**One question, 150 ms**\n1. App: \"Person 7, has just played these.\"\n2. At the same time: fetch taste, popular ones, friends (10 ms).\n3. 300 candidates: similar to the last games, similar to the taste, what friends are playing, a few new ones (20 ms).\n4. Remove: just played, not allowed for this age, switched off (2 ms). *This is checked live, never from a remembered copy.* A game that was blocked five minutes ago because of a complaint must not appear.\n5. Sort, mix, done (40 ms).\n\n**If something fails**\n\n| Failed | People see |\n|---|---|\n| Taste | Suggestions from the last games only |\n| The ranking | Candidates, in the order of similarity |\n| Everything | The popular ones in their country, stored in the app |\n\nAn empty page is not on the list. I would switch off each part on purpose once a month, to see whether this is really true.\n\n**If the stream of events was stuck for an hour:** first the fresh ones, then catch up on the rest. Otherwise, everybody waits for events that nobody is interested in any more.",
+      "followUps": [
+        "A new game goes viral within 20 minutes. When does it appear?",
+        "Somebody plays on two devices at once. What happens?",
+        "How do you measure whether the last 20 games bring anything?"
+      ],
+      "mistakes": [
+        "Describing the model, although it was excluded.",
+        "The same time limit for everything.",
+        "Remembering a copy of what is blocked."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2512.14734",
+        "https://arxiv.org/abs/2604.08181",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/batch-vs-realtime-features"
+      ],
+      "reported": [
+        {
+          "company": "Roblox",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-real-time-game-recommendation-system"
+        }
+      ]
+    },
+    {
+      "id": "three-times-a-day",
+      "tier": "often",
+      "question": "An advertiser wants nobody to see their ad more than three times in 24 hours. Not per calendar day, but always in the last 24 hours. Before each ad, you have to know how often it was. How do you build this?",
+      "tests": "Store times or buckets; exact vs approx; read path co-located; write after shown; race; reserve; idempotent; retention; fail policy; memory estimate; multi caps.",
+      "answer": "**For each person and ad, I store the times at which they saw it. Before showing, I count how many are younger than 24 hours. Since three is a small number, I need at most three times. That is tiny, and exact.**\n\n**What is stored?**\n\n| Way | Size | Exact? |\n|---|---|---|\n| All times | At most 3 × 4 bytes, as only the last three matter | Yes |\n| One counter per hour | 24 numbers | Off by up to one hour |\n| One counter per day | 1 number | No. Six at midnight |\n\nWith a limit of three, the first one is best. With \"at most 500 per month\", I would take counters per hour or per day.\n\n**The sum:** 100 million people, 20 ads each with a limit: 2 billion entries of about 30 bytes, so 60 GB. Everything about a person is stored together. Then *one* trip is enough for all the ads that come into question.\n\n**Before showing:** fetch the entry of the person, and leave out everything that has reached its limit. This happens *before* the auction, or the wrong one wins.\n\n**After showing:** the app reports \"seen\". Only then is it counted. Not when it was chosen, because perhaps nobody has scrolled there.\n\n**The difficult part: the gap in between.** Somebody opens a page with four spaces. All four ask at the same time, all see \"two so far\", and all show the same ad. Now there are six.\n- On *one* page: the four spaces are filled together, by one service.\n- On two devices: when choosing, I put down a *reservation* that expires after a minute if no \"seen\" comes.\n- And if it happens anyway? Then it is four. I would ask how bad that is. Usually: not bad. Then I save myself a lock that makes everything slow.\n\n**Double reports.** Phones send again if they get no answer. So every ad shown has a number, and the same number only counts once.\n\n**If the store does not answer?** Two possibilities: show it anyway, and somebody gets to see it a fifth time. Or do not show it, and lose money. For soap, I would show it. If the limit is a legal rule, for gambling for instance, I would not.\n\n**Tidying up:** every entry gets an expiry date of 24 hours after the last view. Then nobody has to clean.\n\n*And for a model?* The same number is a good feature: whoever has seen something twice and not clicked won't do so the third time. But then please the same number, not a second one that somebody calculates a bit differently.",
+      "followUps": [
+        "The limit is now to apply across all of a company's campaigns. What changes?",
+        "The advertiser lowers the limit from three to two. When does this take effect?",
+        "How do you prove to the advertiser that you kept to it?"
+      ],
+      "mistakes": [
+        "Counting per calendar day.",
+        "Counting when choosing instead of when seen.",
+        "Not asking how bad a fourth time would be."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.02259",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/batch-vs-realtime-features"
+      ],
+      "reported": [
+        {
+          "company": "Netflix",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-rolling-window-ad-frequency-capping"
+        }
+      ]
+    },
+    {
+      "id": "when-will-it-arrive",
+      "tier": "often",
+      "question": "A supermarket delivery service wants to say when an order will arrive. It is starting in a new city and has no data there at all yet. Which numbers does the model get at which moment, and how do you begin?",
+      "tests": "Prediction moments; features available at each; cold start rule → other cities → own; hierarchy for new store; freshness of live ones; label & leakage; range; changing ETA.",
+      "answer": "**The forecast is given at several moments, and at each one, other numbers are known. That comes first. In the new city I begin with a simple sum of three parts, and replace one part after the other as soon as there are data.**\n\n**What is known when?**\n\n| Moment | Known | Not yet known |\n|---|---|---|\n| Before ordering | Shop, address, basket, time of day | Who picks, who drives |\n| After ordering | Plus: how many orders are waiting there | Who drives |\n| Picked and packed | Plus: driver, real picking time | Traffic on the way |\n| On the way | Plus: where the car is | Hardly anything |\n\nThe most frequent mistake: somebody trains with *all* the numbers and uses the model before ordering. In the test it is wonderful, because it knew who would drive. So I train for each moment only with what was known *then*. One model with the moment as a number is enough, and whatever is not known yet stays empty.\n\n**How fresh does it have to be?**\n- *At night:* how quickly this shop usually picks, how long it takes to the door in this area.\n- *Every minute:* orders waiting in this shop, pickers on duty. If it is a quarter of an hour old, the forecast is wrong exactly when it matters: in the rush.\n- *Sent along:* basket, address.\n\n**The start, without data**\n\n*Day 1:* arrival = waiting + picking + driving + door.\n- Driving comes from a map service. That works in any city.\n- Picking: 40 seconds per item, plus 5 minutes. Measured by having somebody walk through the shop ten times.\n- And a generous supplement. *Too late annoys people far more than too early.*\n\n*After 2 weeks:* the model from other cities, plus a correction for this one: \"Here everything takes 12% longer.\"\n\n*After 2 months:* its own data count more and more. A shop with 30 orders is still pulled strongly towards the average of the city, one with 3,000 hardly at all.\n\n**What do I show?** A range: \"5:10 to 5:40 pm.\" At the beginning wider, later narrower. I check whether 9 out of 10 really arrive within it.\n\n**And if the forecast changes on the way?** Every minute a different time makes people nervous. So only show a change if it is more than 5 minutes, and rather once properly than five times a little. I measure how often it jumps, not only how far off it is.",
+      "followUps": [
+        "A new shop opens in a city that you already know. What is different?",
+        "What do you train on if an order was cancelled?",
+        "It is snowing for the first time. What does your model do?"
+      ],
+      "mistakes": [
+        "Training with numbers that are only known later.",
+        "Waiting for enough data before starting.",
+        "Giving a single time to the minute."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.02259",
+        "https://docs.feast.dev/getting-started/concepts/point-in-time-joins",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/batch-vs-realtime-features"
+      ],
+      "reported": [
+        {
+          "company": "Instacart",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-delivery-time-prediction-with-a-cold-start-plan"
+        }
+      ]
+    },
+    {
+      "id": "night-plus-today",
+      "tier": "often",
+      "question": "You need the number \"purchases in the last 30 days\", up to the minute. A query calculates it at night. A stream counts today's purchases. You add both. Sometimes the result is too high, sometimes too low. Why?",
+      "tests": "Cut-off boundary; double count & gap; batch lands late; state watermark in the batch value; per-day buckets; window's far edge; code; late events.",
+      "answer": "**Because the two do not agree on where the night ends and today begins. If both count the same hour, it is too high. If neither counts it, too low. The remedy: the nightly number carries with it up to when it counted, and the stream counts exactly from there on.**\n\n```python\nbought = [1, 5, 9, 23.5, 24.5, 26, 31]                    # hours since the start. Now it is hour 32\ndef night(upto): return sum(t < upto for t in bought)     # the query is finished some time after midnight\ndef stream(since): return sum(t >= since for t in bought)\nprint(\"true:\", len(bought))\nprint(\"query took in what came until 1 o'clock, stream starts at midnight:\", night(25) + stream(24))\nprint(\"last night's query failed, so the table is a day older:           \", night(0) + stream(24))\nupto = 25; print(\"the table says: counted until 25                              :\", night(upto) + stream(upto))\nupto = 0; print(\"and it still works if the query has failed                    :\", night(upto) + stream(upto))\n# true: 7\n# query took in what came until 1 o'clock, stream starts at midnight: 8\n# last night's query failed, so the table is a day older:            3\n# the table says: counted until 25                              : 7\n# and it still works if the query has failed                    : 7\n```\n\n**The three classic cases**\n1. **The query starts at midnight and is finished at 3.** Does it contain what was bought at 1 o'clock? It depends on how it was written. It must have a *fixed* end, \"everything before midnight\", no matter when it runs.\n2. **The query is not finished yet.** From midnight to 3, the table is from the day before yesterday. If the stream starts from zero at midnight, a whole day is missing. Every night, for three hours.\n3. **The query fails.** The same, only until somebody notices.\n\nSo the stream must *not* start from zero at midnight. It keeps the last three days, in portions per hour. And when reading, I take: the table, plus all portions from the time stated in the table. The first line of defence is then that nothing has to be on time.\n\n**The other end is forgotten.** \"Last 30 days\" means that something drops *out* at the back too. If the table counts once a night, purchases from 30 days and 10 hours ago are still in it at 10 in the morning. For purchases, I do not care. For a rule like \"at most ten in 30 days\", I do. Then I store one number per day, and subtract the part of the oldest day.\n\n**Late ones:** a purchase from 11.50 pm only arrives at 12.20 am. The stream must sort it by *when it was bought*, not by when it arrived.\n\n**How do I find out that something is wrong?** Once a day, I calculate the number for 1,000 people exactly, from the raw data, for a certain minute, and compare. And also at 1 in the morning. That is where the mistakes are, and nobody is looking.\n\n**Is there a simpler way?** Yes: let the stream do everything, and keep 30 numbers per person, one for each day. With 10 million customers, this is a few gigabytes. Then there is no seam at all. I would ask first whether that is possible.",
+      "followUps": [
+        "Somebody returns a purchase after ten days. What happens to the number?",
+        "How do you get the right value for training, for a moment six months ago?",
+        "The stream was down for five hours. How do you repair it?"
+      ],
+      "mistakes": [
+        "Letting the stream start from zero at midnight.",
+        "Not storing up to when the table counted.",
+        "Only checking at noon."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/why-is-feature-freshness-a-major-constraint-when-computing-streaming-aggregates-for-real-time-inference",
+        "https://prachub.com/interview-questions/point-in-time-rolling-user-aggregates",
+        "https://arxiv.org/abs/2610.02259",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/batch-vs-realtime-features"
+      ],
+      "reported": []
+    },
+    {
+      "id": "a-new-number-without-a-past",
+      "tier": "senior",
+      "question": "You have an idea for a new live number: \"how many people are looking at the same flat right now\". To train with it, you need its values from the past year. But nobody stored them. What do you do?",
+      "tests": "Replay raw events if exist; simulate lag; validate with live overlap; log-and-wait; partial; approximations; feature default; cost; decide value first; watch for definitional changes.",
+      "answer": "**The number was not stored, but perhaps the events from which it is made: every page view with a time. Then I can calculate back what it would have shown. If they do not exist either, there is only one honest way: start storing today, and wait.**\n\n**First: is it worth it?** Before I calculate a year, I take one week. If the model does not get better with the *perfect* number, it won't with a delayed one. An afternoon, and it often saves everything else.\n\n**Way 1: calculate it back.** The events are there. But careful, this is where people cheat without wanting to. I must not calculate what was *true*, but what the counter *would have shown*:\n\n| Live | When calculating back |\n|---|---|\n| Views arrive 5 s late | Only count what had arrived by then |\n| The counter writes every 30 s | Round down to 30 s |\n| Robots are filtered since March | Before March, filter them in the same way |\n| Failed for two hours in June | Leave a gap there, do not fill it |\n\nThe best way: do not write a second query, but let *the same* program run over the old events, only faster. Then there is no second version that could differ.\n\n**Way 2: store it and wait.** The live number runs from today on, and at every question I write down what it showed. In six weeks, I have training data that are exactly right. No imitation, no doubt.\n\n**I do both, and this is the point:** the two overlap. For the first two weeks, I have the stored one *and* the calculated one. I compare them line by line. Do they match in 99 of 100 cases? Then I may trust the calculated year. If not, I find the mistake *now*, and not after three months in the form of \"It was better in the test\".\n\n**And if there are no events?**\n- Six weeks may be enough. A model can learn with a column that is empty for the older rows. But then it may learn \"empty = old\". So hide it in a part of the *new* rows too.\n- Or train a small additional model only on the six weeks, which corrects the large one.\n- Do *not*: fill the past with something similar, such as \"views on that day\". It looks practical. The model then learns something about another number.\n\n**And for the next time:** store the raw events. Storage costs little, and nobody knows today what somebody will want to ask in a year. As far as it is allowed: page views belong to people, so without names, and with an expiry date.",
+      "followUps": [
+        "The two match in only 90 of 100 cases. What do you look at first?",
+        "Calculating back would cost 20,000 dollars. How do you make it cheaper?",
+        "How do you notice later that somebody has changed the definition?"
+      ],
+      "mistakes": [
+        "Calculating what was true instead of what was shown.",
+        "A second program for the past.",
+        "Filling the gap with something similar."
+      ],
+      "sources": [
+        "https://docs.feast.dev/getting-started/concepts/point-in-time-joins",
+        "https://arxiv.org/abs/2610.02259",
+        "https://arxiv.org/abs/2607.11326",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/batch-vs-realtime-features"
+      ],
+      "reported": []
+    },
+    {
+      "id": "nobody-dares-to-remove",
+      "tier": "senior",
+      "question": "A model has 300 inputs, 80 of them from streams. Nobody knows any longer which ones it needs. The team spends half its time repairing streams. How do you tidy up?",
+      "tests": "Cost per feature; value by ablation in groups, not importance; correlated; retrain without; downgrade freshness; remove safely; A/B; robustness; ownership/expiry; FORTE.",
+      "answer": "**I make a list with two columns: what does each number bring, and what does it cost? Then I ask not only \"Can it go?\" but also \"May it be older?\" Most of the 80 streams do not have to disappear. They only have to become a table.**\n\n**What it costs** is easy, and nobody has written it down: how often it broke, hours of repair, machines. Usually, ten of the 80 cause most of the trouble.\n\n**What it brings** is harder. Many people look at the list of \"important inputs\" that the training prints. This misleads: if three numbers say nearly the same, each looks unimportant. Remove all three, and the model collapses.\n\nSo I do it differently, in groups:\n\n1. **Form groups** of numbers that belong together: all about the last hour, all about the shop. Perhaps 25 groups.\n2. **Leave out one group, train again,** measure. 25 times training, overnight.\n3. For those that matter: **use yesterday's value instead of the live one.** Train again, measure.\n4. Take away the least important first, and *measure the rest again*. Because what was dispensable may now be needed.\n\nThe result, roughly as I would expect it:\n\n| Of 80 streams | How many | What happens |\n|---|---|---|\n| Bring nothing | 35 | Gone |\n| Bring something, but not because of the freshness | 33 | Table at night |\n| Have to be live | 12 | Stay, and get looked after properly |\n\nThis is not a fantasy. In a paper from 2026, a large platform removed 43% of one model's inputs, without the results getting worse.\n\n**Removing without an accident**\n- First train the new model without them, then try it with 5% of the people for two weeks. Only then switch off the streams. *Never the other way round.*\n- Before switching off, ask: who else reads this? Then *pretend* it is off for a week, by sending nothing. Whoever calls is somebody I did not know about.\n- Keep the old model and the streams for a month. Then really delete.\n\n**\"But it brings 0.02% after all!\"** This sentence is why there are 300. So I would agree on a price with everybody: a stream costs so and so many days a year. It has to bring at least that. Not to have to argue anew each time.\n\n**So that it does not grow back:** every new number gets an owner, a reason, and a date on which somebody checks whether it is still worth it. And whoever adds a stream shows beforehand what an hourly table would have brought.\n\n*And there is a benefit that is not in any table: 12 streams that somebody understands fail less often than 80 that nobody understands.*",
+      "followUps": [
+        "After removing them, the average is the same, but new customers are worse off. What now?",
+        "The team that built a stream is against it. What do you do?",
+        "How often would you do this?"
+      ],
+      "mistakes": [
+        "Only looking at the list of important inputs.",
+        "Switching off first and looking afterwards.",
+        "Only thinking about \"remove\" and not about \"may be older\"."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.13806",
+        "https://developers.google.com/machine-learning/guides/rules-of-ml",
+        "https://www.youtube.com/watch?v=pejIjRxvyJI",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/batch-vs-realtime-features"
+      ],
+      "reported": []
+    },
+    {
+      "id": "fresher-and-no-better",
+      "tier": "senior",
+      "question": "In the test with old data, a number from a stream made the model clearly better. In four months, you built it. In the experiment with real people: nothing. How do you find out why?",
+      "tests": "Possible causes ranked: offline used truth not lag; leakage; live feature stale/missing; model already compensated; action not changed; metric/power; checks; what you'd do earlier; decision.",
+      "answer": "**Four possible reasons, and I check them in the order in which they are quick to check: the number is not what I think it is live. The test was too good. The decisions do not change. Or the experiment cannot see the difference.**\n\n**1. Is the right number arriving at all?** (one hour) I take 1,000 stored questions from the experiment and look at the number itself:\n- How often is it empty?\n- How old is it? Not \"The stream runs\", but *measured*, per question.\n- Calculate it exactly from the raw data for the same moment. Are they the same?\n\nI would bet on something here: the counter is quick, but the *app* remembers the answer for 10 minutes.\n\n**2. Was the test too good?** (one day) The classic: in the test, the number was exact to the second. Perhaps it even contained the event itself. *\"Clicks on this product in the last minute\"* already contains the click that is to be predicted. I repeat the test, this time with the number **as it really arrived live**, from the stored questions. If the gain has gone, that is the answer.\n\n**3. Does anything change for people?** (one day) I compare the lists with and without the number, for the same questions:\n\n| Finding | Means |\n|---|---|\n| 97% of the lists are the same | Better numbers, same decision |\n| Different, but only from position 8 | Nobody looks there |\n| Clearly different, and no better | The model learned something that does not help people |\n\nIt often is the first. The model is now more certain, but would have sorted it in the same way before.\n\n**4. Could the experiment have seen it?** (one hour) How large would the effect have been, according to the test? How many people would one need for that? If it was 0.3%, and the experiment can only see 1% and more, \"nothing\" does not mean \"no effect\". It means: \"We don't know.\"\n\nAnd: does it only help a few? Fresh numbers count most for people who are doing a lot *right now*. If they are 5%, their gain disappears in the average. I look at them separately, but only because I had written it down beforehand.\n\n**What do I do then?**\n- Reason 1: repair, and test again.\n- Reason 2 or 3: **switch it off.** Even though it took four months. It costs work every month from now on, and the four months will not come back.\n- Reason 4: a longer experiment, with the group that matters.\n\n**And what I would do differently:** find this out in the *first* week. With the stream not yet built, one can have the app send the number along for 1% of the people, in a makeshift way that nobody would want to operate. If it brings nothing even then, one has saved four months.",
+      "followUps": [
+        "The team wants to keep it, \"because we're going to need it anyway\". What do you say?",
+        "How do you store what the model really saw, with 10,000 questions per second?",
+        "Can it also be that it is worse live than the old one? Why?"
+      ],
+      "mistakes": [
+        "Straight away training again.",
+        "Extending the experiment until something comes out.",
+        "Keeping it because it was a lot of work."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2610.02259",
+        "https://arxiv.org/abs/2512.14734",
+        "https://arxiv.org/abs/2607.11326",
+        "https://dataford.io/questions/choose-online-vs-batch-serving",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/batch-vs-realtime-features"
+      ],
+      "reported": []
+    }
+  ]
+}
