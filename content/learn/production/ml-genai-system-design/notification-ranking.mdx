@@ -3,10 +3,244 @@ title: "Notification ranking"
 description: "Design a notification ranking system."
 id: "23-notification-ranking"
 number: "23.19"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 25
+minutes: 30
 difficulty: advanced
 topics: ["Goals and guardrails","Candidate and scoring","Fatigue and volume control","Experimentation"]
 ---
+
+"We're called Gießkanne," says the interviewer. "Watering can. People have an allotment or three pots on the balcony, and our app tells them what to do. *Frost tonight, bring in the tomatoes.* And their neighbour writes that there are courgettes to give away. And we'd like to sell soil." He puts his phone on the table. It buzzes. It buzzes again. "**Please design the system that decides which of these messages we send.**"
+
+Mila looks at the phone. "How many people have switched you off?"
+
+He has to look it up. This takes four minutes, as it is not on any screen in the company.
+
+In German, there is a *watering-can principle*. It means: the same for everybody, without looking. That is how most companies send messages. This is the seventh case study, and for the first time the best answer is often **nothing**. A bad search result is scrolled past. A bad message makes the phone buzz, in the pocket, at dinner. *And it can end the conversation for good.*
+
+By the end of this lesson you will be able to:
+
+- tell a message that works from one that merely takes the credit,
+- put a price on silence, and on being switched off,
+- find out how many messages a person can bear, and not how many "people" can bear,
+- plan a test that does not stop just before the damage appears.
+
+*The building blocks have their own lessons: calculating what an action changes in [23.12](/learn/production/ml-genai-system-design/feed-recommendations) and [23.10](/learn/production/ml-genai-system-design/feedback-loops-biases), lines from costs in [23.11](/learn/production/ml-genai-system-design/calibration-thresholds), tests in [23.9](/learn/production/ml-genai-system-design/online-experimentation). Gießkanne and its numbers are invented, the studies are as of December 2026.*
+
+## Goals and guardrails
+
+### Minute 0 to 9
+
+> **Mila:** "What is a message supposed to achieve?"
+>
+> **Interviewer:** "That people open the app."
+>
+> **Mila:** "Then I'd write: 'Something has happened to your tomatoes.' *Everybody* would open it. For a week."
+
+He laughs, and she has made her point. **Whoever counts taps gets bait.** So they agree on something else: *more gardeners are still gardening with us in three months.* That is hard to measure and slow, so it needs two companions. One that reacts quickly: visits in which somebody actually does something. And a guardrail that must not be broken: **people whom we can no longer reach.**
+
+She draws the second one very large. If somebody switches off the messages, this is not one bad result among many. *It is the last thing we ever learn about this person.* There is hardly ever a way back. The phone does not let us ask again.
+
+### Three kinds of messages, and only one is ours to decide
+
+| | Examples | Who decides? |
+|---|---|---|
+| **Must** | Password changed, order is on its way | Always. No model |
+| **Asked for** | "Remind me at six" | The person has decided |
+| **Our idea** | Frost, courgettes, soil, "We miss you" | *This is what we design for* |
+
+It takes thirty seconds and prevents a real disaster: a system that finds the frost warning interesting, but the changed password boring.
+
+### Who would have come anyway?
+
+> **Interviewer:** "The 'good morning, your garden' message has our best rate. 31% tap on it."
+>
+> **Mila:** "To whom do you send it?"
+>
+> **Interviewer:** "To those who open the app every morning."
+
+A tap only says that somebody came *through* the message. It does not say that they came *because* of it. To know this, one has to leave it out sometimes. So for a few weeks, one in ten messages is not sent, chosen by lot, and one looks at who comes anyway:
+
+```python
+#          sent    tapped  came at all  came without the message
+tests = {"good morning, your garden": (.31, .83, .81), "frost tonight":            (.22, .41, .19),
+         "courgettes next door":      (.14, .30, .21), "soil, 20% off":            (.09, .24, .22)}
+print("                            taps   visits that the message has caused")
+for name, (tap, with_it, without) in tests.items(): print(f"{name:26s} {tap:5.0%} {with_it - without:9.0%}")
+#                             taps   visits that the message has caused
+# good morning, your garden    31%        2%
+# frost tonight                22%       22%
+# courgettes next door         14%        9%
+# soil, 20% off                 9%        2%
+```
+
+The best message by taps is one of the two worst. *It congratulates itself on people who were already at the door.* The frost warning brings eleven times as much, with fewer taps.
+
+There is also a fourth kind of person, and they matter most here. There are those who always come, those who never come, and those who come if one reminds them. **And there are those who leave *because* one has reminded them:**
+
+<VideoEmbed id="A6a1MbH4fFk" title="Sleeping dogs" credit="Danske Bank Lithuania" start={433} end={476} />
+
+## Candidate and scoring
+
+### Minute 9 to 18
+
+> **Interviewer:** "On a Saturday in April, we'd have 14 messages for one person. From four departments."
+
+"Then we need a common currency," says Mila. Otherwise, the four departments will fight about it, and the loudest one wins. For each message, she estimates three things:
+
+1. **What does it change?** How much more probable is a visit with it than without?
+2. **What is the visit worth?** Saved tomatoes are worth more than a quick look at an advertisement. *People decide this, in writing, once a quarter.*
+3. **What does it cost?** The chance that the person switches us off now, times everything that we would lose with them.
+
+The third one is forgotten most often. It is small, and it is multiplied by something large:
+
+```python
+stay = 40                                                                 # what this person is still worth to us in the next year, if they stay reachable
+today = {"frost tonight, 2 degrees": (.22, 1.5, .0005), "Rana has courgettes": (.09, .8, .0010), "soil, 20% off": (.02, 1.0, .0060), "we miss you!": (.03, .3, .0040)}
+for name, (more, worth, off) in today.items():
+    print(f"{name:26s} brings {more * worth:.3f}, risks {off * stay:.3f}: {'send' if more * worth > off * stay else 'do not send'}")
+# frost tonight, 2 degrees   brings 0.330, risks 0.020: send
+# Rana has courgettes        brings 0.072, risks 0.040: send
+# soil, 20% off              brings 0.020, risks 0.240: do not send
+# we miss you!               brings 0.009, risks 0.160: do not send
+```
+
+*Two of four stay in the drawer.* The advertisement would bring something, 2 more visits in 100. But 6 in 1,000 would switch us off, and with them goes everything else, the frost warning included. **Doing nothing is one of the candidates, and it always has the value 0.** Whatever is worth less than nothing is not sent, even if there is room.
+
+### Where do the numbers come from?
+
+The model gets what one would expect: kind of message, how close is the sender, what does this person grow, when do they usually look, what have they done with the last ten messages. Two things are special:
+
+- **It learns from messages *not* sent,** too. That is why the lottery with one in ten does not end after the test. Without it, the model only sees what it has already chosen.
+- **Timing belongs to it.** A frost warning at 11 pm is too late. The courgettes can wait until Saturday morning. So each message has a *best before* time, and within it the system looks for a good moment. Nothing between ten at night and seven in the morning, in the time zone of the person. Except for frost, if they said yes to that.
+
+And novelty wears off. The third "Your tomatoes are thirsty!" in a week is wallpaper. The language app Duolingo has to remind people of the same thing every day, and gave each sentence a pause for recovery:
+
+<VideoEmbed id="mwlD4RYJLmA" title="A sentence needs time to recover" credit="CloudWalk" start={671} end={712} />
+
+## Fatigue and volume control
+
+### Minute 18 to 27
+
+> **Interviewer:** "So we send everything that's worth more than 0?"
+>
+> **Mila:** "Each one by itself is worth it. But the seventh one on the same day annoys more than the first. *They aren't independent.* Somebody doesn't switch off a message. They switch off *us*."
+
+It is the sum that wears people out. Even a tiny risk adds up: with a chance of 2% for each message and ten messages a week, 18% are gone after a single week.
+
+The usual answer is a limit: at most three a day. This is quick to build and much better than nothing. But three for whom?
+
+### Play with it
+
+100,000 people, half a year. How many messages do you send? Begin at 14, and look at the first week.
+
+<WateringCan />
+
+What did you find?
+
+- **Week 1 loves 14 messages.** The most taps of all settings. Whoever tests for a week and then decides chooses this.
+- **After half a year, 6% are left.** In week 26, 14 messages bring fewer taps than *one* would.
+- **If everybody gets the same, about 6 are best** if one counts all the taps of half a year. *But then more than half of the people have already left.* Whoever plans for two years would send fewer.
+- **Own numbers beat every limit:** 7 for the fans, 5 for most people, 2 for those who are easily annoyed. More taps *and* more people left.
+- **From 5 on, the slider stops doing anything** if each one has their own number. The system could send more, and does not want to. *That is how one recognises a good one.*
+
+### How does one find a person's own number?
+
+One cannot test it on the person themselves: when we find out where the limit is, they are gone. So Mila learns it from similar people, begins low, and watches for signs that come *before* switching off. Swiped away without reading. Read later and later. The third "soil" ignored in a row. Then fewer, for this kind, for this person.
+
+And the simplest source of all is forgotten surprisingly often: **asking.** "Only frost and neighbours" is a button. Whoever finds it does not need the big switch.
+
+> **Interviewer:** "The sales department wants its message in there. Every week."
+>
+> **Mila:** "Then they pay for it. Not in euros, in the common currency. If the soil is worth less than nothing for somebody, it doesn't go out. But they may write a better one. *And it's allowed to appear in the app, there it doesn't disturb anybody.*"
+
+This last sentence is worth a lot. A message that does not have to interrupt has other places: a dot on the icon, a list in the app, one summary on Sunday. "Not as a push" does not mean "not at all".
+
+### When do we decide?
+
+| Approach | How | Weakness |
+|---|---|---|
+| Whenever something happens | Courgettes → send or not | Does not know what else is coming today |
+| Once in the evening for tomorrow | Collect, compare, choose | The frost comes at four in the afternoon |
+| **Both** | Urgent at once, the rest in a daily comparison | A little more work |
+
+Large platforms go a step further. The short-video app Douyin described in 2026 a system that decides for each person not only *whether* to send something, but also *when it wants to think about this person again*. It saves four fifths of the computing time, and 1.9% fewer people switched the messages off. At Gießkanne, with 200,000 gardeners, a list and two daily runs are enough.
+
+## Experimentation
+
+### Minute 27 to 38
+
+> **Interviewer:** "How do we test it?"
+>
+> **Mila:** "Slowly. *That's* the difficult part."
+
+A test for two weeks would show: the new system sends less, and there are fewer taps. The boss stops it. What would come in month four, nobody ever sees.
+
+She has a study as a warning, but in the other direction. In an app that helps people to drink less, researchers decided by lot, every evening for a month, whether a message was sent. **In the next hour, 3.5 times as many people opened the app** if it was. A wonderful result. Then they compared whole groups: always, sometimes, never a message. *How long people kept using the app made no measurable difference.* Both numbers are right. The first one measures a nudge, the second one a habit.
+
+So she plans two tests next to each other:
+
+| | What is drawn by lot | How long | Answers |
+|---|---|---|---|
+| **Single message** | Each one: send or not | Runs for ever, one in ten | Does *this* message bring something? |
+| **Whole person** | 10% with the old system, 10% with the new one, 5% *with none at all* | At least three months | Is our way of sending any good? |
+
+The group with none at all is the bravest one. The marketing department will hate it. *It is the only one that can say whether the whole thing is worth the trouble.* (Frost warnings they get as well. One does not experiment with other people's tomatoes.)
+
+### What one looks at
+
+- **The main number:** people who garden with us in week 12.
+- **The guardrail:** switched off or deleted, *per person and not per message*. If one sends less, "per message" even looks worse.
+- **Quickly, for the alarm:** switched off within one day of a certain message. If a new text doubles it, it is stopped on the same evening.
+- **By group:** new people. In the first week, everybody decides whether we are useful or a nuisance.
+
+And a trap in the evaluation: if somebody in the test invites a neighbour to the courgettes, and the neighbour is in the other group, they influence each other. For messages between people, she divides by allotment site, not by person.
+
+> **Interviewer:** "And if the tap rate rises after the change?"
+>
+> **Mila:** "Then I first look at who's missing. *If the annoyed ones leave, the rate goes up by itself.* The best rate of all has a company with one single, very loyal customer."
+
+### Minute 38 to 45: the four follow-up questions
+
+Cover up the right-hand column first:
+
+| Question | Mila's answer in brief |
+|---|---|
+| "Somebody new, no data?" | "Few, and only useful ones: weather for their place. And two questions at the beginning: what are you growing, when may we disturb you?" |
+| "A message goes to everybody by mistake." | "A brake that knows no exceptions: more than 5% of the people within ten minutes needs a second person who says yes." |
+| "Let a language model write the texts?" | "Suggestions, yes. Each one has to be true, and it goes through the same lottery. A text that taps well but makes people switch off has lost." |
+| "What would you build first?" | "The number of people we can still reach, on the big screen. Then the lottery. Then a limit. The model comes fourth." |
+
+The whole board at the end:
+
+> **First** how many have switched us off? · **Goal** still gardening in week 12; guardrail: reachable people · **Must, asked for, our idea** only the third one competes · **Value** what it changes × what it is worth − chance of being switched off × everything · **0** is a candidate · **Limit** each person their own, begin low, ask · **When** urgent at once, the rest compared daily · **Other places** list, dot, Sunday summary · **Test** lottery per message for ever; groups for 12 weeks, one with none at all
+
+**And at Gießkanne?** Mila got the job. In her first week, a second line appears on the big screen in the office, below the taps: *"People we can still reach."* It has been falling for two years. Nobody says anything for a while. In spring, they send a third of the messages of the year before. The taps fall by a fifth, and the phone of the head of sales is quiet for the first time in months, which he finds unsettling. On 14 May, at half past four in the afternoon, the frost comes, three weeks later than ever before. 170,000 phones buzz, once. That evening, people with torches are standing in gardens everywhere, carrying in tomatoes. *The year before, 90,000 of them would have had it switched off.*
+
+## Notebook
+
+In the notebook, you send messages to a small gardening app. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- find the message that takes the credit for visits that would have happened anyway,
+- let a model estimate for each person what a message changes, and compare three ways of choosing,
+- watch a test that points in one direction after two weeks, and in the other after twelve,
+- see a tap rate rise, only because the annoyed ones have left.
+
+<OpenInColab notebook="notebooks/system-design/notification-ranking.ipynb" />
+
+### Common mistakes
+
+- **Counting taps.** Bait taps well.
+- **Not leaving anything out,** and so never knowing what a message does.
+- **Forgetting that 0 is a candidate.** An empty slot does not have to be filled.
+- **Treating important messages like the others.** A changed password does not compete.
+- **One limit for everybody.** That is a watering can.
+- **Looking at messages one by one,** although people switch off the sender.
+- **Testing for two weeks.** The benefit comes at once, the damage later.
+- **Being pleased about a rising rate,** without asking who has left.
+- **Being switched off as one number among many.** It is the only one that cannot be repaired.
+
+## Interview questions
+
+<InterviewQA lesson="23-notification-ranking" />

@@ -3,10 +3,242 @@ title: "Enterprise RAG assistant"
 description: "Design an enterprise RAG assistant with access control."
 id: "23-enterprise-rag-assistant"
 number: "23.20"
-status: planned
+status: published
 hot: false
 lab: false
 minutes: 30
 difficulty: advanced
 topics: ["Ingestion and index","Access control","Quality and evals","Scaling and cost"]
 ---
+
+"We run ferries," says the interviewer. "32 ships, 9,000 people. Whoever wants to know something here asks somebody. In the canteen, on the bridge, in the chat. We call it *Flurfunk*, corridor radio." He pulls up a chair. "It works wonderfully. As long as one knows the right people. New ones don't, and the ones who know everything are retiring. **Please design an assistant that knows what the corridor knows.**"
+
+Anselm has prepared this question. Everybody has. He could draw the boxes in his sleep: cut up documents, vectors, search, answer with sources.
+
+He puts the pen down again. "May I see fifty questions that people have asked each other in the chat last week?"
+
+This is the first of the GenAI case studies. There is a whole module on the technology in this course, and an interviewer hears the standard drawing five times a day. So this lesson does something else. **It looks for the places where the standard drawing is right, and the assistant still fails:** when it knows too much, when it answers in the wrong room, and when it is asked by 9,000 people at the same time and the bill arrives.
+
+By the end of this lesson you will be able to:
+
+- decide which documents should *not* go in,
+- say whose rights count if several people read the answer,
+- build a test from questions that colleagues have already answered,
+- calculate what a question costs, and where the money really goes.
+
+*What is taken for granted here has its own lessons: the basic design in [14.8](/learn/rag/enterprise-rag/rag-case-studies), rights in the search in [14.1](/learn/rag/enterprise-rag/access-control), freshness in [14.3](/learn/rag/enterprise-rag/index-freshness), sources in [14.4](/learn/rag/enterprise-rag/grounding-citations), evaluation in [14.5](/learn/rag/enterprise-rag/evaluating-rag). The ferry company and its numbers are invented, the studies are as of December 2026.*
+
+## Ingestion and index
+
+### Minute 0 to 10
+
+He reads the fifty questions aloud, and sorts them into piles.
+
+> *"Which cabin key is for the new ones on the Möwe?" "Who is standing in for Petra?" "Is the 2019 rule about dogs still valid?" "How do I book a day off in lieu?" "Why is the Möwe in port?"*
+
+> **Anselm:** "A third could be answered from a document. A third from a system: timetable, duty roster, holiday account. For those I don't search in texts, I ask the system. *And the last third isn't written down anywhere.*"
+>
+> **Interviewer:** "What do you do with the last third?"
+>
+> **Anselm:** "Nothing, at first. The assistant says: 'I can't find anything about this. Ask Petra, she's answered similar things four times.' And I keep a list. **The list of questions without an answer is perhaps the most valuable thing we'll build.** Once a week, somebody writes down the top three."
+
+Many candidates talk about the search now. He goes on with something unpopular: *not everything goes in.*
+
+### Too much is worse than too little
+
+"How many files do you have?" Four million. "And how many of these are right?"
+
+If somebody asks about "holiday", there are 30,000 hits, and they want *one*: the current rule. At Glean, a company that builds this kind of search, they know the problem well:
+
+<VideoEmbed id="FpM6UKMWC1U" title="30,000 hits, one is meant" credit="Glean" start={344} end={384} />
+
+And each additional document is another competitor for the right one. This can be calculated. Suppose the right page is a very good hit. Each other page only has a tiny chance of looking even better by accident:
+
+```python
+right = .9999                                                              # the right page beats a random other one in 9,999 out of 10,000 cases
+for pages in (10_000, 100_000, 1_000_000, 4_000_000):
+    better = pages * (1 - right); print(f"{pages:9,d} pages: about {better:5.0f} look even better by accident. In the first 20: {'yes' if better < 20 else 'no'}")
+#    10,000 pages: about     1 look even better by accident. In the first 20: yes
+#   100,000 pages: about    10 look even better by accident. In the first 20: yes
+# 1,000,000 pages: about   100 look even better by accident. In the first 20: no
+# 4,000,000 pages: about   400 look even better by accident. In the first 20: no
+```
+
+*Same search, same page, more rubbish.* A benchmark from 2026, with half a million invented company documents, shows exactly this: the larger the pile, the more rarely is the right one at the top. And something that surprises many: **simple word search beat vector search there clearly,** 69% right answers instead of 51%. Companies talk in abbreviations, ship names and part numbers. The vectors had never heard of them.
+
+So Anselm decides, for each source, before anything is read in:
+
+| Source | In? | Why |
+|---|---|---|
+| Rules, handbooks | Yes, *only the valid version*. With an owner | This is the truth |
+| Answered questions from the chat | Yes, checked and dated | This is the corridor |
+| Minutes, e-mails | Not at first | Opinions, half-sentences, private things |
+| Old project folders | Searchable, but marked and further down | Sometimes the only trace |
+| Duty roster, timetable | **No.** Ask the system | Wrong after an hour |
+
+"Only the valid version" sounds easy. But which of the five files named *dogs_final_new2.pdf* is it? The computer can suggest. A person has to say yes. This is why each important document needs an **owner**, whose name is on the answer. If nobody wants to be the owner, this is a finding, too.
+
+### Every house has its own language
+
+"POC" is a test in one department, and a contact person in the next. On the ferries, "the box" means the ticket machine, and in the workshop, the gearbox. He collects these words: from the chat, from what people type if the first search fails, from a list that anybody may add to. *This dictionary costs two days and brings more than a better model.*
+
+## Access control
+
+### Minute 10 to 21
+
+> **Interviewer:** "Not everybody may read everything."
+>
+> **Anselm:** "Then the search only runs over what the person asking may read. Rights come from the source, are looked up freshly, and if something is missing, the answer is no. The model never decides about this."
+
+This is right, and it is in every textbook. A study from October 2026 confirmed the last sentence once more: language models were to write down who may read a document. In the worst case, only 23% of the lists were right. *They can say what is in it. Not whom it concerns.*
+
+The interviewer nods politely. Then he asks what he asks everybody:
+
+> **Interviewer:** "People here don't ask privately. They ask in the channel. What now?"
+
+### Play with it
+
+Somebody writes in a channel: "What is wrong with the *Möwe*?" The assistant answers, and all of them read it. Choose who asks, where, and whose rights count.
+
+<WhoReadsAlong />
+
+What did you find?
+
+- **With the rights of the person asking, everything is correctly checked, and it is a leak.** Ada may know what the replacement ship costs. *But the answer is not heard by Ada alone.*
+- **If the rights of everybody count, it is safe, and often thin.** In the channel for all, the assistant is only allowed to say what is on the notice board anyway.
+- **The better answer is two:** in the channel, what everybody may know. The rest only to the person asking.
+- **And one word too many is enough for a leak again.** "I've sent Ada the costs privately" tells everybody that there are costs. *So the second message comes silently.*
+
+This is not a side issue. In June 2026, researchers tested assistants in invented group chats. Even the two best models gave away something that was not for everybody in 39% and 49% of cases. Small ones, which companies like to run themselves *for the sake of data protection*, in around 60%. Being strict in the prompt helped, and made the answers worse. **A room is not a person. So the code has to know who is in it,** and not the model.
+
+"And if somebody joins the channel later?" asks the interviewer. A good question. The new person reads the old answers. Anselm thinks for a moment. "Then answers with content that isn't for everybody don't belong in a channel at all. *A channel is a notice board that keeps growing readers.*"
+
+### Two more places where it leaks
+
+**The memory for answers.** 200 people ask the same thing in the morning: "Why is the *Möwe* in port?" So one keeps the answer. But Bo's answer was made from documents that Cem may not read. The cure: with each stored answer, *all its sources* are noted, and before it is given to somebody else, the rights to each one are checked again. In a simulation from December 2026, a memory without this check gave three quarters of its answers to the wrong people when all the documents were sensitive. With it: none, as long as not a single source was forgotten in the note.
+
+**A document that is half allowed.** The head of a kitchen may read the accident report, because of the slippery floor. Two pages further on, there is the diagnosis of the injured person. The document is allowed, *this part* is not meant for the kitchen. In an examination with documents from a clinic, almost a third of the correctly allowed accesses contained something of this kind. For personnel files and medical matters, he therefore does not rely on rights to files. They do not go in at all in the first year.
+
+## Quality and evals
+
+### Minute 21 to 31
+
+> **Interviewer:** "How do you know that it's any good? We have no test."
+>
+> **Anselm:** "You do have one. It's been written for years. *Every day, people here ask something and somebody answers it.*"
+
+This is the nicest idea in this interview. In the chat, there are thousands of questions with a right answer by a colleague who knows it. Take 300 of them, set the assistant back to the state of that day, and let it answer. Then compare. This is also how somebody who has been building such systems since 2019 describes it:
+
+<VideoEmbed id="NY8gftpN8q4" title="The questions have already been answered" credit="Arize AI" start={438} end={486} />
+
+It has three advantages. The questions sound like people, and not like exam papers. The mixture is right: many simple ones, few difficult ones. *And it contains what is not in any document,* so one sees whether the assistant is able to be silent.
+
+### What does one count?
+
+"Right or wrong" is not enough. He looks at four things:
+
+| | Example | How bad? |
+|---|---|---|
+| **Right and complete** | "Yes, on a lead, not in the cabins" | This is the goal |
+| **Right, but something is missing** | "Dogs are allowed." *(Not: only on a lead, not in cabins)* | Often as bad as wrong |
+| **"I can't find it"** | Although it was there | Annoying, costs trust slowly |
+| **Wrong, and sounds certain** | "Dogs are forbidden", from 2019 | Costs trust at once |
+
+The second row is the one that gets lost. A study of the whole way from the file to the answer found in 2026: of what the assistant *claimed*, 86% was right. But on average, it only contained **40% of what belonged in the answer.** Whoever only checks for invented things gives this system a good mark.
+
+And from this follows how strict it should be. If it answers although it is uncertain, there are more right answers, and more wrong ones. What is this worth?
+
+```python
+#              answered  of these right
+strictness = {"answers everything": (1.00, .71), "only if it has a passage": (.78, .84), "only if quite certain": (.45, .95)}
+def worth(share, right, good=3, bad=-20, silent=-1): return share * (right * good + (1 - right) * bad) + (1 - share) * silent       # minutes saved per question
+for name, (share, right) in strictness.items(): print(f"{name:26s} {worth(share, right):+5.1f} minutes per question, wrong answers in 1,000: {1000 * share * (1 - right):3.0f}")
+# answers everything          -3.7 minutes per question, wrong answers in 1,000: 290
+# only if it has a passage    -0.8 minutes per question, wrong answers in 1,000: 125
+# only if quite certain       +0.3 minutes per question, wrong answers in 1,000:  23
+```
+
+A right answer saves three minutes. A wrong one costs twenty, as somebody acts on it. *The assistant that answers everything makes the company slower.* The strictest one is the best, although it is silent more than half of the time. He says this at the beginning, so that nobody is disappointed: "In the first month, it will often say 'I don't know'. That's intentional."
+
+> **Interviewer:** "And afterwards? When it's running?"
+>
+> **Anselm:** "Every week, I read 50 answers. Chosen at random, not only those with a thumbs down. Hardly anybody presses the thumb. And one number: *does somebody ask a colleague the same thing within an hour after the answer?* Then it wasn't an answer."
+
+## Scaling and cost
+
+### Minute 31 to 38
+
+"9,000 people, two questions a day," he calculates, "that's 18,000. In ten hours. One every two seconds, in the morning perhaps five a second. *That's nothing.*"
+
+He is not worried about speed. But about the bill, and he divides it up:
+
+```python
+questions = 18_000 * 30
+def bill(passages, big_share, reuse):                                        # price in euros for a million tokens: read .15 / 3, write .60 / 15 (small / large model)
+    tokens_in, tokens_out = 800 + passages * 400, 300; fresh = questions * (1 - reuse)
+    small, large = tokens_in * .15e-6 + tokens_out * .6e-6, tokens_in * 3e-6 + tokens_out * 15e-6
+    return fresh * ((1 - big_share) * small + big_share * large)
+for name, args in (("large model, 20 passages", (20, 1, 0)), ("large model, 6 passages", (6, 1, 0)), ("small one for 80%", (6, .2, 0)), ("and remember answers", (6, .2, .25))): print(f"{name:26s} {bill(*args):8,.0f} euros a month")
+print(f"reading in all documents once:  {4_000_000 * 3000 * .02e-6:,.0f} euros, once")
+# large model, 20 passages     16,686 euros a month
+# large model, 6 passages       7,614 euros a month
+# small one for 80%             1,808 euros a month
+# and remember answers          1,356 euros a month
+# reading in all documents once:  240 euros, once
+```
+
+Look at the order. The most is saved by the *better search*: six good passages instead of twenty mediocre ones. And the answers get better as well, since there is less to be confused by. Then: simple questions to a small model. Remembering answers comes last. It saves a quarter, *and is the part with the risk*.
+
+The vectors for four million documents cost less than an evening with the team. What is really expensive is not in this table: **the people.** Owners for documents, somebody for the list of gaps, somebody who reads 50 answers. One and a half positions. "If you don't have those," says Anselm, "I'd rather not build it. Then in half a year you'll have an assistant that recites old rules in a friendly tone."
+
+### In what order?
+
+1. *Weeks 1 to 3:* 300 questions from the chat. One area: rules for the crew. 400 documents, each with an owner.
+2. *Weeks 4 to 8:* 60 people, on two ships. Private only, no channels.
+3. *Then:* timetable and duty roster, as questions to the systems.
+4. *Then:* channels, only with what is for everybody.
+5. *Personnel, medicine, contracts:* perhaps never.
+
+### Minute 38 to 45: the four follow-up questions
+
+Cover up the right-hand column first:
+
+| Question | Anselm's answer in brief |
+|---|---|
+| "Two documents contradict each other." | "Show both, with date and owner, and the newer one first. And send a message to both owners. *The contradiction was there before us.*" |
+| "Can it also *do* something? Enter a day off?" | "Later, one thing at a time, with the rights of the person and 'Shall I?'. Reading wrongly is annoying, writing wrongly is expensive." |
+| "The new model reads a million tokens. Why search at all?" | "Because of the bill and the rights. And because somebody still has to decide what is valid." |
+| "No network on the ship." | "The 400 rules on a small computer on board, with word search and the date of the last update. No model is better than none at all." |
+
+The whole board at the end:
+
+> **First** 50 real questions: document, system or nowhere? · **In** only what is valid, with an owner; answered questions; dictionary · **Gaps** list, top three every week · **Rights** in the search, never the model · **Channel** the rights of everybody who reads along; the rest silently and privately · **Memory** note all sources, check again · **Test** 300 questions that colleagues have answered · **Count** complete, silent, wrong; a wrong one costs seven right ones · **Bill** fewer passages, small model, then memory · **People** 1.5 positions, or don't
+
+**And on the ferries?** Anselm got the job. In the first month, the assistant says "I can't find anything about this" so often that it is given a nickname: *the new one*. The list of gaps grows to 400 questions. At the top, asked 61 times: "Where is the second key to the paint store?" Nobody had ever written it down. Petra, who retires in summer, comes by every Thursday with coffee, takes three questions from the list and simply starts talking, and somebody types. In autumn, somebody new on the *Möwe* asks at two in the morning about the paint store. The answer comes in four seconds. Below it, where the owner of the document is named, it says: *Petra (retired). She says: ask me anyway.*
+
+## Notebook
+
+In the notebook, you build the assistant for a small shipping company, without any language model. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- see how a good search gets worse, only because more is thrown in,
+- let a channel read along, and count who learns too much,
+- build a memory for answers that leaks, and repair it,
+- find out from which certainty on an answer is worth more than silence.
+
+<OpenInColab notebook="notebooks/system-design/enterprise-rag-assistant.ipynb" />
+
+### Common mistakes
+
+- **Drawing the standard picture** without having read a single question.
+- **Putting everything in.** Each old file competes with the right one.
+- **Searching texts for things that a system knows.**
+- **Checking the rights of the person asking,** although the whole channel is reading.
+- **"I've sent it to you privately,"** in front of everybody.
+- **Remembering answers without their sources.**
+- **Only looking for invented things,** and not for what is missing.
+- **Making it answer more often** in order to seem useful.
+- **Forgetting the people** who look after documents and gaps.
+
+## Interview questions
+
+<InterviewQA lesson="23-enterprise-rag-assistant" />
