@@ -3,10 +3,267 @@ title: "Content moderation"
 description: "Design spam and abuse moderation."
 id: "23-content-moderation"
 number: "23.16"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 25
+minutes: 30
 difficulty: advanced
 topics: ["Policy to labels","Models and human review","Precision vs recall trade-offs","Adversarial change"]
 ---
+
+"We're Tintenfass," says the interviewer. "Inkwell. Young people from 13 on write stories with us, and others read them, chapter by chapter. Crime stories, fantasy, love, diaries. Two million comments a day. Most of it is wonderful." They turn the laptop round. "And some of it isn't. **Please design a system that finds what doesn't belong here.**"
+
+Leyla reads the first sentence on the screen aloud: "*The inspector bent over the body.*" She looks up. "Does this belong here?"
+
+"Of course. That's a crime story."
+
+"Good. Then I first have to understand your rule."
+
+This is the fifth case study, and it begins in a different place from all the others. With spare parts, there is a right part. With fraud, there is a thief or there isn't one. **Here, there is only a right answer once somebody has written down what is right.** The model comes afterwards. Whoever swaps this round builds something that very reliably decides something that nobody has decided.
+
+By the end of this lesson you will be able to:
+
+- turn a rule such as "no violence" into something that two people understand in the same way,
+- divide the work between a word list, models and people,
+- draw a separate line for each kind of harm, and measure what you miss,
+- plan for the fact that language, people and rules change.
+
+*The building blocks have their own lessons: labels in [23.4](/learn/production/ml-genai-system-design/data-and-labels), language models as judges in [20.2](/learn/production/llm-evaluation-responsible-ai/llm-as-judge), lines from costs in [23.11](/learn/production/ml-genai-system-design/calibration-thresholds). Tintenfass and all its texts are invented, the studies are as of December 2026.*
+
+## Policy to labels
+
+### Minute 0 to 12
+
+> **Leyla:** "What are your rules?"
+>
+> **Interviewer:** "'No violence and no insults.' It's been there since the beginning."
+>
+> **Leyla:** "And who decides?"
+>
+> **Interviewer:** "Eleven people. They're good. But they often don't agree."
+>
+> **Leyla:** "May I see a few examples? I'd like to decide some myself, before I build anything."
+
+**Stop. Do the same.** Here are eight texts. Decide with the short rule first. There is no solution at the beginning. Only after the last one, switch to the long rule.
+
+<HouseRules />
+
+What did you notice?
+
+- **The words are the same, and the answer is different.** "You get a beating" is a threat once, and once a cry for help. A list of words would have deleted both, *and with that the person who is being threatened.*
+- **The worst text contains no bad word at all.**
+- **With the short rule, two readers agree half of the time.** This is hardly more than chance. With the long one, it is 86%. The people are the same, and so are the texts. *Only the rule is different.*
+- **"Remove or leave" is not enough.** For two of the eight texts, the only good answer is a third one.
+
+Leyla says it like this:
+
+> **Leyla:** "If your eleven people don't agree, no model can learn it. It would learn the mixture. So for the first two weeks, I'd build nothing, but improve the rule. Every week, 200 texts, each decided by two people. Where they differ, we sit down together. *Not to find out who's wrong, but which sentence is missing in the rule.*"
+
+And how does one measure this? "They agree on 80%" sounds good. But if 85% of the texts are harmless anyway, people agree often even if they are only guessing:
+
+```python
+def kappa(a, b):
+    n = len(a); same = sum(x == y for x, y in zip(a, b)) / n
+    chance = sum(a.count(c) / n * b.count(c) / n for c in set(a + b)); return same, (same - chance) / (1 - chance)
+one = list("rllrlllllllllllrllll"); two = list("rlllllllrlllllllllrl")                      # 20 texts, r = remove, l = leave
+same, above = kappa(one, two); print(f"they agree on {same:.0%} of the texts. Better than chance by {above:.2f} of 1")
+# they agree on 80% of the texts. Better than chance by 0.22 of 1
+```
+
+This second number is called *Cohen's kappa*. 0.22 means: hardly any common rule. Below 0.6, Leyla would not train any model.
+
+This is not a problem of beginners. Researchers evaluated 4.3 million decisions by experienced moderators on Reddit in 2026. *One in seven cases was disputed among them*, above all where one cannot see what somebody means. And with rules written in detail, not only people but also language models agree more often with each other. This has been measured as well.
+
+### What can happen at all?
+
+"Delete" is only one of many answers. Leyla writes down six:
+
+| Answer | For example |
+|---|---|
+| Nothing | The inspector and the body |
+| Show less, or only from 16 | A story with a lot of blood |
+| Ask before sending | "This sounds hurtful. Send it anyway?" |
+| Hide until a person has looked | An unclear threat |
+| Remove, with a reason and a way to object | An insult |
+| **Offer help** | A sad diary entry |
+
+The third one costs nothing and is often forgotten. Some people simply take the sentence back.
+
+## Models and human review
+
+### Minute 12 to 24
+
+> **Interviewer:** "Two million comments, 300,000 chapters a day. Eleven people."
+>
+> **Leyla:** "One person can look at about 400 things a day, and shouldn't do more, for their own sake. That's 4,400. *So people see one thing in 500.* The most important question of the whole design is: which one?"
+
+She draws a funnel, but one with a purpose that differs from the search funnel. It is not about finding the best things. **It is about everything clear being decided cheaply, so that time is left for what is unclear.**
+
+<Mermaid chart={`flowchart TD
+  A[2.3 million texts] --> B[Already known? Compare]
+  B --> C[Small model: 10 ms]
+  C -->|98% clearly harmless| D[Online]
+  C -->|unclear| E[Language model reads the rule and the context]
+  E -->|clear| F[Decide, with a reason]
+  E -->|unclear or serious| G[Person]`} />
+
+> **Interviewer:** "Why not the language model for everything?"
+>
+> **Leyla:** "It would be possible, and perhaps it soon will be. But 98% are 'I love this chapter!!!'. For that, I don't need anybody who has read the rules. A small model, trained on our own decisions, is enough."
+
+A study from October 2026 agrees with her: with comments, a very cheap model was about as good as nearly all of the 14 large ones, at a tenth to a thousandth of the price.
+
+What does the language model get in the second stage? This is where many save in the wrong place. *Not only the sentence.* It also gets the long rule, the kind of text (crime story or comment?), the three messages before it, and whether the people know each other. "Without context, 'I'll kill you' cannot be decided. For nobody."
+
+### Which one does a person see?
+
+"Those that the model is most certain about," is the usual answer. Leyla shows with five texts what comes of it:
+
+```python
+texts = [("insult in a comment", .97, 40, 2), ("mean story about a classmate", .60, 9000, 6), ("threat against a real person", .45, 300, 50), ("rude review", .90, 120, 1), ("sad diary entry", .50, 60, 100)]      # chance that it breaks a rule, expected readers, how bad
+first = {"how certain": lambda t: t[1], "how many readers": lambda t: t[2], "chance x readers x how bad": lambda t: t[1] * t[2] * t[3]}
+for name, key in first.items(): print(f"{name:27s}", [t[0] for t in sorted(texts, key=key, reverse=True)][:3])
+# how certain                 ['insult in a comment', 'rude review', 'mean story about a classmate']
+# how many readers            ['mean story about a classmate', 'threat against a real person', 'rude review']
+# chance x readers x how bad  ['mean story about a classmate', 'threat against a real person', 'sad diary entry']
+```
+
+With "how certain", the people would check what the machine already knows. They would read rude reviews, and the sad diary entry would be left lying. **People belong where they make a difference: where it is unclear, bad, and about to be read by many.**
+
+The number of readers changes even more than the order. Somebody who used to lead such a team at Meta explains why it even changes the goal:
+
+<VideoEmbed id="9KUC_nHydZg" title="If nobody sees it, does anybody care?" credit="Hello Interview" start={683} end={732} />
+
+There is one exception, and Leyla mentions it at once: *for somebody in distress, the number of readers does not matter.* These go straight to a person, day and night, past every queue.
+
+### The people
+
+> **Leyla:** "One more thing that's never in the drawing. These eleven people read the worst of the day. I'd plan for that like for response times: at most four hours a day, taking turns with other work, pictures in grey and small, and somebody they can talk to. If they're exhausted, they decide badly, and my labels are bad."
+
+The interviewer writes this down. It is a sentence about people *and* about data quality.
+
+What a person can do that a rule cannot is described nicely here by somebody who trained such teams at TikTok:
+
+<VideoEmbed id="SBax5dpHJGk" title="Everybody can read the rule. And then?" credit="WebPurify" start={776} end={815} />
+
+## Precision vs recall trade-offs
+
+### Minute 24 to 34
+
+> **Interviewer:** "How accurate is your system?"
+>
+> **Leyla:** "I can't answer this with one number. Let me show you why."
+
+<VideoEmbed id="ssXWZ5kqDlg" title="99% right, and two thirds of the flags are wrong" credit="Platform Economics" start={22} end={68} />
+
+At Tintenfass: 300,000 chapters a day, 0.5% of them break a rule. A model recognises 99% of the harmless ones as harmless. *Nevertheless, two out of three removed chapters would have been fine.* Behind each one is a 14-year-old who has written for a week, and is told in the morning that their story is forbidden.
+
+So Leyla draws **a separate line for each kind of harm**:
+
+| Kind | Worse is | What happens automatically |
+|---|---|---|
+| Spam, advertising links | A little of both | Remove from 95% certainty |
+| Insult | Wrongly removed | Ask before sending. Remove only from 98% |
+| Violence in stories | Wrongly removed | Only an age limit. A person decides about removing |
+| Threat against a real person | **Missed** | Hide from 30%, a person within an hour |
+| Distress | **Missed** | From 10% on, show help and tell a person |
+
+Look at the last two lines. At 10%, nine out of ten are a false alarm. *And that is right.* Nine people see a friendly note that they do not need. For the tenth, it may be important. With removing, the same 10% would be a disaster. **The line does not belong to the model. It belongs to what happens afterwards.**
+
+### What do we miss?
+
+> **Interviewer:** "And how do you know what you *haven't* found?"
+>
+> **Leyla:** "Not from my own system. It only shows me what it finds. I need a sample that doesn't know anything about the model."
+
+Every day, she takes 1,000 random *views*, not texts. So whatever is read by many is drawn more often. Two people decide. From this comes the one number that she would put on the wall:
+
+> **Of 10,000 times that somebody read something with us, how often did it break a rule?**
+
+It can be compared over years, and nobody can improve it by simply deleting more.
+
+What happens without such a sample can be seen in a study about Bluesky from September 2026. The decisions of the platform were good: in 84% of cases, the researchers agreed with them. But in a random sample, *they found four and a half times as much as the system.* Both are true at the same time. Whoever only knows the first number is satisfied.
+
+> **Interviewer:** "The model says 'remove', our person says 'leave'. Who's right?"
+>
+> **Leyla:** "I'd ask: *which of the two decisions follows from the rule?* Sometimes both do. Then nobody has made a mistake, and the rule has a hole."
+
+This too has been examined. With 193,000 decisions on Reddit, about 80% of what counted as "the model missed it" could very well be justified by the rules. Whoever only compares with old labels punishes good decisions.
+
+And she looks at it *by group*. Is the language of young people from certain areas removed more often, although they mean no harm? Do stories about same-sex love get an age limit more often than others with the same scenes? Averages do not show this. People who are affected by it notice it on the first day.
+
+## Adversarial change
+
+### Minute 34 to 40
+
+> **Interviewer:** "They're inventive. As soon as we block a word, they write it with numbers. And then there's a new one."
+>
+> **Leyla:** "Three things change, and I'd treat them differently."
+
+**1. The spelling.** Numbers instead of letters, dots in between, other alphabets. This is craft: before the check, everything is converted into a normal form. A model that has learned from *letters* and not only from words helps as well.
+
+**2. The meaning.** A harmless word gets a second meaning. A fruit, a number, an emoji. No list can know this beforehand. It becomes visible in the surroundings: *the word suddenly appears under the pictures of a few people, and these people often report it.* So Leyla has a list made every morning: which words have become much more frequent in reported texts since last week? A person reads through the first 20. This takes ten minutes.
+
+**3. The rule itself.** After an incident, something new is forbidden, or something is allowed again. "For the small model, all the old labels are then slightly wrong. For the language model, I change a sentence in the rule, and it applies within the hour." So new things run through the language model first. If they stay, the small one learns it with 500 fresh examples.
+
+Before every change of the rule, she tries it out on yesterday: *what would be removed that was allowed until now? Show me 50 of them.* This has already saved many a rule from being launched.
+
+### The report button
+
+It is the best source, and the easiest to abuse. A group arranges to meet and reports a girl whose story they do not like, two hundred times.
+
+```python
+people = {"3 regulars": [(48, 50)] * 3, "200 new accounts": [(0, 1)] * 200, "40 angry fans": [(2, 30)] * 40}                 # for each person: how many earlier reports were right, out of how many
+for who, group in people.items():
+    trust = [(right + 1) / (number + 10) for right, number in group]                            # nobody known yet: about 1 in 10 is right
+    print(f"{who:17s} {len(group):3d} reports, trust {sum(trust) / len(trust):.0%} each, strongest three together {sum(sorted(trust)[-3:]):.2f}")
+# 3 regulars          3 reports, trust 82% each, strongest three together 2.45
+# 200 new accounts  200 reports, trust 9% each, strongest three together 0.27
+# 40 angry fans      40 reports, trust 8% each, strongest three together 0.22
+```
+
+Only the three most trusted reports count, however many there are. So three regulars weigh more than 200 new accounts. *A report never leads to removal, but only to somebody looking.* And whoever has been the victim of such an attack is protected from it for a while.
+
+### Minute 40 to 45: the four follow-up questions
+
+Cover up the right-hand column first:
+
+| Question | Leyla's answer in brief |
+|---|---|
+| "Somebody objects." | "Another person decides than the first time, within a day. Of these, I count how many were right: that's my best measure for 'wrongly removed'. For larger platforms in the EU, a reason and a way to complain are the law anyway." |
+| "Now with pictures." | "Known forbidden ones by comparison, before anybody sees them. The rest with a model that sees picture *and* text. Together, two harmless things can be mean." |
+| "Private messages." | "I'd be much more careful there. Only what somebody reports, and a warning on the phone itself. I wouldn't let anybody read along." |
+| "You only have two months." | "Rule in weeks 1 and 2. Report button with trust, and the queue in weeks 3 to 5. Language model for what's reported in weeks 6 to 8. The small model later." |
+
+The whole board at the end:
+
+> **Rule** five questions instead of one sentence; two people agree · **Answers** six, not two · **Funnel** known → small → language model with rule and context → person · **People** where it is unclear, bad and read by many; distress at once · **Lines** one for each kind of harm · **Measuring** 1,000 random views a day; objections; by group · **Change** normal form, new words every morning, rule tried out on yesterday · **Reserve** hold back new accounts, let the others through
+
+**And at Tintenfass?** Leyla got the job. For the first two weeks, she sits at a long table with the eleven, and they argue about villains. In the end, the rule has five questions, and room for a sixth. The eleven now agree in 88% of cases. They say that this alone has made their work easier. The word list from the first year is switched off. On the same day, 1,400 crime stories come back that had disappeared because of the word "blood". In autumn, the note appears for the first time under a diary entry at night: "This sounds as if things are hard for you right now. Would you like to talk to somebody?" With a telephone number. Nobody has removed the entry. In the morning, there are eleven comments below it. They are all kind.
+
+## Notebook
+
+In the notebook, you build the moderation for a small story platform. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- let two people decide with a short and a long rule, and measure how much they agree,
+- train a model on unclear labels and on clear ones, and compare them,
+- put a queue in different orders, and count what the readers were spared,
+- estimate from a random sample how much was missed.
+
+<OpenInColab notebook="notebooks/system-design/content-moderation.ipynb" />
+
+### Common mistakes
+
+- **Beginning with a classifier,** although nobody has written down what is forbidden.
+- **A list of words.** It hits the victims and misses the meanest sentences.
+- **Only "remove" or "leave".**
+- **Judging a sentence without its context.**
+- **People check what the model is certain about anyway.**
+- **One line for everything.**
+- **Measuring only what was found,** and not what was missed.
+- **Many reports means bad.** Sometimes it only means: many friends.
+- **Forgetting the people** who look at all this.
+
+## Interview questions
+
+<InterviewQA lesson="23-content-moderation" />

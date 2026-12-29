@@ -159,6 +159,8 @@ import { TwoLines } from '@/components/lesson/TwoLines';
 import { FenceFeed } from '@/components/lesson/FenceFeed';
 import { PartsDesk } from '@/components/lesson/PartsDesk';
 import { AdHouse } from '@/components/lesson/AdHouse';
+import { SmokeAlarm } from '@/components/lesson/SmokeAlarm';
+import { HouseRules } from '@/components/lesson/HouseRules';
 import { SwitchOrStay } from '@/components/lesson/SwitchOrStay';
 import { RepairTheTest } from '@/components/lesson/RepairTheTest';
 import { WhatTheModelReads } from '@/components/lesson/WhatTheModelReads';
@@ -351,6 +353,8 @@ export function getMDXComponents(components?: MDXComponents) {
     FenceFeed,
     PartsDesk,
     AdHouse,
+    SmokeAlarm,
+    HouseRules,
     SwitchOrStay,
     RepairTheTest,
     WhatTheModelReads,

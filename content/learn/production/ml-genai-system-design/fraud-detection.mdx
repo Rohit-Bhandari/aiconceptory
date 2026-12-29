@@ -3,10 +3,284 @@ title: "Fraud detection"
 description: "Design fraud and risk detection for payments."
 id: "23-fraud-detection"
 number: "23.15"
-status: planned
+status: published
 hot: false
 lab: false
-minutes: 20
+minutes: 30
 difficulty: advanced
 topics: ["Labels and delays","Features and graph signals","Imbalance and thresholds","Adversaries and drift"]
 ---
+
+"Our company is called Zugabe," says the interviewer. "Encore. Somebody has a concert ticket and falls ill. With us, they can sell it, and somebody else gets to go. The buyer pays by card, and has the ticket on their phone a second later. That's what people love about us." She pauses. "It's also what thieves love about us. **Please design something that recognises fraud.**"
+
+Tomasz nods. He does not write "XGBoost" on the board. He writes a question: *And when do we find out that it was fraud?*
+
+This is the fourth case study. In the previous ones, the world was indifferent to our model. A dishwasher filter does not care whether we find it. **Here, for the first time, somebody is sitting on the other side who does not want to be found.** They read along, they try things out, and tomorrow they do it differently.
+
+By the end of this lesson you will be able to:
+
+- say which fraud cases your data do not show, and why your dashboard is too optimistic,
+- find groups that look completely harmless one by one,
+- choose between four answers, and not only between yes and no,
+- notice a new trick before the first complaint arrives.
+
+*The building blocks have their own lessons: rare cases in [2.5](/learn/classical-ml/ml-fundamentals/imbalanced-data), lines from costs in [23.11](/learn/production/ml-genai-system-design/calibration-thresholds), fresh numbers in [23.8](/learn/production/ml-genai-system-design/batch-vs-realtime-features), drift in [21.10](/learn/production/mlops/monitoring-drift). Zugabe and its numbers are invented, the studies are as of December 2026.*
+
+## Labels and delays
+
+### Minute 0 to 9
+
+> **Tomasz:** "What does fraud look like here? I'd like to know whether it's one thing or several."
+>
+> **Interviewer:** "Three. Somebody buys with a stolen card. Somebody sells the same ticket five times. And somebody buys, goes to the concert, and then tells the bank: 'That wasn't me.'"
+>
+> **Tomasz:** "Then those are three different tasks. For the second one, I don't need a model at all. *When do you pay the seller?*"
+>
+> **Interviewer:** "Straight away."
+>
+> **Tomasz:** "And if you paid on the day after the concert? If the ticket was no good, the money is still there."
+
+She looks at him, and crosses out a third of the problem.
+
+**Stop. This was the most valuable minute of the interview.** Tomasz was asked for a model, and has found a rule that makes one kind of fraud *worthless*. This is always the first question with fraud: *how can we arrange things so that it is not worth it?* A model catches many. A better procedure takes away the reason. For the rest of the interview, it is about the stolen cards.
+
+> **Interviewer:** "40,000 purchases a day, 90 euros on average. We think that 4 in 1,000 are fraud."
+>
+> **Tomasz:** "That's 160 a day. And how do you know?"
+>
+> **Interviewer:** "The bank writes to us when a customer complains. That takes up to 60 days."
+>
+> **Tomasz:** "So you don't know what happened yesterday. You know what happened two months ago."
+
+### The screen that is always too optimistic
+
+He quickly calculates what the screen in the office shows. On one day, there are 160 frauds. 142 of them are stopped, 18 slip through. The stopped ones are known at once. The others only little by little:
+
+```python
+caught, missed = 142, 18                                               # of the 160 frauds of one day: stopped by us, slipped through
+print("days ago   what the screen shows   the truth")
+for age in (3, 7, 14, 30, 60):
+    known = missed * min(1, age / 60); print(f"{age:8d} {caught / (caught + known):18.0%} {caught / (caught + missed):16.0%}")
+# days ago   what the screen shows   the truth
+#        3                99%              89%
+#        7                99%              89%
+#       14                97%              89%
+#       30                94%              89%
+#       60                89%              89%
+```
+
+Read the first line as a manager would read it on Monday: "99% of last week's fraud caught, great!" Nothing has gone wrong in the calculation. **The bad news is just still in the post.** In this recorded interview, somebody notices this in the middle of a sentence:
+
+<VideoEmbed id="d1kh23henN4" title="That is too good" credit="The Loop" start={1115} end={1200} />
+
+So Tomasz draws the age of the purchases on the axis of every chart, and shows everything under 60 days in grey.
+
+### Where do labels come from at all?
+
+| Source | When | What is wrong with it |
+|---|---|---|
+| Complaint from the bank | Up to 60 days | Late. And sometimes it is a lie |
+| "Was this you?" on the phone | Minutes | Only for those we ask |
+| Somebody from our team checks | Hours | Only the strange ones |
+| **What we refused** | **Never** | We will never know whether it was right |
+
+The last line is the deepest trap. *What we refuse can never turn out to be a mistake.* If the model refuses honest people from a certain country, there will never be a complaint that disproves it. In the next training, these purchases are missing, or, worse, are counted as fraud. The model confirms itself.
+
+<VideoEmbed id="d1kh23henN4" title="Our own action hides the label" credit="The Loop" start={253} end={281} />
+
+> **Interviewer:** "What do you do about it?"
+>
+> **Tomasz:** "I let a few through on purpose. One in a hundred of those we'd refuse, only up to 50 euros. This costs us a sum that I can name beforehand. In return, I find out *whether refusing was right*. And I note for every purchase what we did with it, and with what chance."
+
+A study from 2026 proved how important this is. It calculated how good fraud detection with cards can become *at best*, whatever model one takes. The limit depends on how late, how incomplete and how wrong the reports are. **Better reports can move this limit further than a more complicated model.** This is unusual advice for somebody who is supposed to build a model: first improve the way the truth gets to you.
+
+## Features and graph signals
+
+### Minute 9 to 18
+
+> **Interviewer:** "What do you give the model?"
+
+"Four groups," says Tomasz. "And with each one I ask: *do I already know this in the moment of buying?*"
+
+| About | Examples | How fresh |
+|---|---|---|
+| The purchase | Price, how long until the concert, how quickly was it clicked through | At once |
+| **The last minutes** | How many purchases with this phone, this card, in 10 minutes, in 24 hours | **Seconds** |
+| The past | How long have they been with us, what do they usually buy | Last night |
+| The neighbourhood | What else is this phone connected with? | Minutes |
+
+The second row is the strongest one. Somebody with a stolen card is in a hurry, because the card will be blocked soon. Honest people buy two tickets and are happy. *Five cards in ten minutes on one phone* is something that hardly ever happens by chance.
+
+### Harmless one by one
+
+> **Interviewer:** "They know that. They use a new account for every purchase."
+>
+> **Tomasz:** "Yes. But they don't buy a new phone for every purchase. And not a new card."
+
+He draws dots for people, phones and cards, and a line for each purchase:
+
+```python
+from collections import defaultdict
+bought = [("Ada", "phone 1", "card A"), ("Ben", "phone 2", "card B"), ("kx81", "phone 3", "card C"), ("kx82", "phone 3", "card D"),
+          ("mia.m", "phone 4", "card D"), ("mia.n", "phone 4", "card E"), ("jo_7", "phone 5", "card E"), ("Cleo", "phone 6", "card F")]
+near = defaultdict(set)
+for who, phone, card in bought:
+    for thing in (phone, card): near[who].add(thing); near[thing].add(who)
+def group(start):
+    seen, todo = set(), [start]
+    while todo:
+        x = todo.pop()
+        if x not in seen: seen.add(x); todo += near[x]
+    return sorted(x for x in seen if x in {b[0] for b in bought})
+for who in ("Ada", "jo_7"): print(who, "is connected with", group(who))
+# Ada is connected with ['Ada']
+# jo_7 is connected with ['jo_7', 'kx81', 'kx82', 'mia.m', 'mia.n']
+```
+
+Look at `jo_7` alone: one person, one phone, one card, one purchase. *Perfectly normal.* `jo_7` and `kx81` have nothing in common, neither phone nor card. Only the chain in between connects them. **In a table, this cannot be seen. In a net, it can.** The same works with quite different kinds of fraud. Here, somebody looks at a childcare subsidy:
+
+<VideoEmbed id="MYJ6mYjlo0c" title="The fraud is in the connections" credit="Elder Research" start={311} end={357} />
+
+> **Interviewer:** "Then a neural network for graphs?"
+>
+> **Tomasz:** "Later, perhaps. First, three simple numbers for the trees: *how large is the group, how many days old is it, how many known frauds are in it?*"
+
+He has good reasons. In a study from 2026, such simple numbers found *all* the planted groups, while the model without them missed a quarter. For all the other purchases, they brought nothing. Another one took a closer look at the much-praised networks on a well-known data set. As soon as they could no longer see the future during training, a simple forest was better.
+
+And one trap, which he mentions himself: *a student hall has one wifi for 400 people.* A family shares a tablet. So he connects by phone and card, not by wifi, and cuts off everything that more than 20 people share. Otherwise, half the city is one single gang.
+
+## Imbalance and thresholds
+
+### Minute 18 to 27
+
+> **Interviewer:** "Only 4 in 1,000. How does your model learn anything?"
+>
+> **Tomasz:** "With trees, that's less of a problem than most people believe. I keep all the frauds, and one in ten of the others, and convert the result afterwards. What I don't do is copy frauds or invent new ones. *The rarity isn't the problem. The wrong ruler is.*"
+
+A model that lets everything through is right in 99.6% of cases. So he looks at two numbers: *of the money lost, how much do we stop?* And: *how many honest people do we bother for each fraud?*
+
+### Four answers instead of two
+
+Many candidates now choose *one* line. Above it: refuse. Tomasz has four answers:
+
+- **Let through.** Nobody notices anything.
+- **Ask.** "Please confirm in your bank's app." Honest people do it in ten seconds. A few give up. Most thieves cannot do it.
+- **Deliver later.** The ticket only comes on the evening before the concert. *If the complaint comes before then, nothing is lost.*
+- **Refuse.**
+
+The third one only exists here, because a concert has a date. It costs an honest customer hardly anything, and takes away from the thief what they need most: speed.
+
+And from which chance on? This depends on the price:
+
+```python
+def best(price, p, angry=30, ask_lost=.04, ask_stops=.9):             # expected cost of each possibility, in euros
+    fraud = price + 25                                                 # the ticket, and the fee of the bank
+    cost = {"let through": p * fraud, "ask": p * (1 - ask_stops) * fraud + (1 - p) * ask_lost * (.1 * price + angry), "refuse": (1 - p) * (.1 * price + angry)}
+    return min(cost, key=cost.get)
+print("chance of fraud", *(f"{p:>12.1%}" for p in (.005, .02, .10, .50, .95)))
+for price in (20, 90, 400): print(f"{price:3d} euros      ", *(f"{best(price, p):>12s}" for p in (.005, .02, .10, .50, .95)))
+# chance of fraud         0.5%         2.0%        10.0%        50.0%        95.0%
+#  20 euros        let through  let through          ask          ask       refuse
+#  90 euros        let through          ask          ask          ask       refuse
+# 400 euros        let through          ask          ask          ask       refuse
+```
+
+Look at the column with 50%. *Half of them are thieves, and we still do not refuse.* Asking is so cheap and sorts so well that refusing is only left for the nearly certain ones. In the column with 2%, the price decides: with a cheap ticket, even the question is not worth it.
+
+> **Interviewer:** "You bother honest people."
+>
+> **Tomasz:** "Yes, and I measure it. Of 100 whom we ask, how many confirm and were therefore honest? And I look at this *by group*. If people with foreign cards are asked five times as often but are hardly ever thieves, we have a problem. Not only a legal one."
+
+### Who looks at what?
+
+Six people in the team can check about 300 purchases a day. They do not get the 300 with the highest score (those are refused anyway), but those where *a person makes a difference*: expensive, and unclear.
+
+And if a new model comes along, Tomasz does not only compare its numbers. A study from December 2026 shrank fraud models to make them quicker. The small one decided in the same way in 98.7% of cases. *And yet up to half of the purchases on the checkers' table were different ones.* 98.7% sounds like "the same". For six people, it was another job.
+
+## Adversaries and drift
+
+### Minute 27 to 38
+
+> **Interviewer:** "It's running. On Tuesday, somebody invents a new trick. When do you notice?"
+
+This is where it is decided whether somebody has built something like this before. "When the numbers get worse," most people say. But the numbers come from the complaints, *and those take weeks*.
+
+### Play with it
+
+From day 1 on, there are 30 additional frauds a day with a new trick. What do you watch? And what do you do as soon as something rings?
+
+<SmokeAlarm />
+
+What did you find?
+
+- **Complaints ring on day 10.** By then, it has been running for a week and a half. And if you then "train again", for more than three weeks.
+- **200 random checks a day help almost nothing.** 30 in 40,000 is too rare. You would find one every week. *Looking at the 200 strangest ones finds it on day 3, with the same work.*
+- **"Everything together" never rings.** 30 more among 4,000 new devices: nobody sees that. *The same 30 at one single concert are four times as many as usual.* This is the most important insight for operation: **drift hides in the average. Look at it in pieces.**
+- **Then the other side learns.** They spread out over 30 concerts, and the best alarm falls silent. Only then does it pay off to have a second one that works *differently*.
+- **A rule is quicker than a model.** It is crude, but it stops the loss today. The model may take its time.
+
+### Two speeds
+
+> **Tomasz:** "So I have two things. *Slow:* a model, trained again every week, with purchases that are old enough. *Quick:* rules that somebody from the team can write in an hour. 'More than three purchases for this concert from phones that are less than a day old: ask.' Each rule is tried out on yesterday first. How many honest people would it have hit? And each one has an *expiry date*. After 30 days it's gone, unless somebody extends it."
+
+The expiry date sounds like a detail. Anybody who has seen a system with 800 rules, of which nobody knows any more what they are for, knows better.
+
+> **Interviewer:** "Do you tell people why they were refused?"
+>
+> **Tomasz:** "Honest ones, yes: 'We couldn't confirm this purchase. Here's how you can reach somebody.' But not: 'because your phone is new.' *Whoever gets a precise reason learns from it.* And I let a person look at every objection. Those are free labels."
+
+### In operation
+
+| Step | Time |
+|---|---|
+| Fetch numbers: last minutes, past, neighbourhood | 20 ms |
+| Rules | 2 ms |
+| Model | 10 ms |
+| Decide, and write down everything | 5 ms |
+| **Together** | **under 50 of 300 ms** |
+
+And if it fails? "Not 'refuse everything', then we're closed. And not 'let everything through', they'd notice within an hour. The rules alone, and *deliver later* for everything above 100 euros."
+
+### Minute 38 to 45: the four follow-up questions
+
+Cover up the right-hand column first:
+
+| Question | Tomasz's answer in brief |
+|---|---|
+| "How do you test a new model?" | "First, it runs along silently for a week. Then 5%. I can see at once how many it asks and what they answer. For what slips through, I have to wait 60 days." |
+| "Fraud has halved. Success?" | "Or they have found something that we don't see. I check the sample that we let through on purpose." |
+| "A language model instead?" | "Not for the decision: too slow, and it can't tell probabilities well. But for the team: 'Summarise what's strange about this group.' With sources to check." |
+| "The bank could tell us more quickly." | "That would be worth more than any model. I'd call them this week." |
+
+The whole board at the end:
+
+> **First** pay sellers after the concert · **Goal** money stopped; honest people bothered per fraud · **Labels** bank 60 days, question minutes, team hours; let 1% through on purpose · **Inputs** last minutes, past, neighbourhood · **Model** trees, every week · **Answers** let through, ask, deliver later, refuse; by price · **Alarm** strange ones, by concert, by phone · **Quick** rules with an expiry date · **Reserve** rules and later delivery
+
+**And at Zugabe?** Tomasz got the job. In the first week, he builds nothing at all. He changes two sentences in the terms: sellers get their money on the day after the concert, and some tickets come on the evening before. Fraud falls by more than half. One colleague is a little disappointed, they had been looking forward to a neural network. It comes in the second year, small, and it is good at one single thing: groups. On the screen in the office, everything under 60 days is now grey. Somebody has stuck a note next to it: *"Not finished yet."* In March, an alarm rings at 6:40 in the morning. One concert, 41 new phones. At 7:15, there is a rule. It turns out that it was a school class that had bought tickets together. 34 of them had confirmed in ten seconds. Nobody had been refused.
+
+## Notebook
+
+In the notebook, you protect a small ticket exchange. It needs no key, no GPU and no installation, and takes about 3 minutes. You will:
+
+- see how much the screen flatters you, and correct it,
+- find a gang with a net that a table does not show,
+- compare one line with four answers, in euros,
+- let a new trick begin, and see which alarm rings first.
+
+<OpenInColab notebook="notebooks/system-design/fraud-detection.ipynb" />
+
+### Common mistakes
+
+- **Beginning with the model,** without asking how fraud can be made worthless.
+- **Believing last week's numbers.**
+- **Forgetting that what was refused has no label.**
+- **"It wasn't reported" as "it was honest"** in the training data.
+- **Only yes or no.** Asking and delaying are usually better.
+- **Accuracy.** 99.6% for doing nothing.
+- **Only watching the average,** where 30 cases disappear.
+- **Rules without an expiry date.**
+- **Telling the other side exactly** what gave them away.
+
+## Interview questions
+
+<InterviewQA lesson="23-fraud-detection" />

@@ -1,0 +1,338 @@
+{
+  "lesson": "23-content-moderation",
+  "researched": "2026-12-29",
+  "questions": [
+    {
+      "id": "chatting-and-building",
+      "tier": "must",
+      "question": "On a gaming platform, millions of children chat with each other and build their own worlds. Design the system that keeps them safe. What is different between a chat message and a world that somebody has built?",
+      "tests": "Split by latency; chat pre-delivery 50-100ms; context window conversation-level; UGC pre-publication hold; severity policy; age; actions; human review; labels; multi-language; adversarial; metrics; duty to report; feedback to child.",
+      "answer": "**The time. A chat message has to be there in a tenth of a second, and is read by three people. A world can wait for ten minutes, and is then visited by a million. So the chat needs a quick, small model before sending, and a second look at the whole conversation afterwards. The world is checked thoroughly before it opens.**\n\n| | Chat | World, picture, name |\n|---|---|---|\n| Time | 100 ms | Minutes |\n| How many see it | A few | Up to millions |\n| What is needed | The last 20 messages | Pictures, texts, sounds, *what one can do there* |\n| When unclear | Hold back this one word, warn | Do not open yet, a person looks |\n| Mistake \"wrongly blocked\" | Annoying, conversation breaks off | Somebody has worked on it for three weeks |\n\n**Chat, three stages**\n1. *Before sending (20 ms):* normal form (spaces, numbers instead of letters), small model, two lines. Clearly bad: not sent, and the child is told why in one sentence. That works better than silence.\n2. *Alongside:* every few minutes, a larger model reads **the conversation, and not only the sentence**. The most dangerous thing in a chat for children consists of harmless sentences: \"How old are you?\", \"Are your parents at home?\", \"Do you have another app where we can write?\" Each one by itself is normal. The order, and a large difference in age, are not.\n3. *A person*, straight away, if stage 2 rings. And a direct line to the authorities, where the law requires it.\n\n**Which rules first?** Not all at the same time. I sort by how bad it is, and begin with adults who make contact with children, then threats, then distress, then insults. For the first three, I accept many false alarms. For insults, few.\n\n**Age counts.** Between two 17-year-olds, something else is normal than between a 9-year-old and a stranger. So the same model gets different lines for different ages.\n\n**Labels:** reports by children are valuable, but late. So also: random conversations (without names) judged by trained people, and difficult ones by two. In every large language separately. *A model that is good in English lets through more in Polish, and nobody notices.*\n\n**Evasion:** children invent new words every day. Every morning a list of words that suddenly appear next to blocked messages.\n\n**What do I measure?** Not \"blocked messages\". But: out of 10,000 messages *read*, how many broke a rule (random sample)? How long does it take from the first message of a stranger until somebody steps in? And: how many children come back after they have been blocked wrongly?\n\n**If the quick model fails:** for children under 13, only ready-made sentences until it is back. For the others, the word list. *Not simply let everything through.*",
+      "followUps": [
+        "A child writes something sad. What happens?",
+        "A world is harmless until 50 players build something forbidden together. How do you notice?",
+        "How do you test a change without protecting one group of children worse?"
+      ],
+      "mistakes": [
+        "Only looking at single sentences.",
+        "The same line for all ages.",
+        "Counting \"blocked\" as a success."
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=9KUC_nHydZg",
+        "https://arxiv.org/abs/2612.00616",
+        "https://arxiv.org/abs/2610.33258",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/content-moderation"
+      ],
+      "reported": [
+        {
+          "company": "Roblox",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-an-ml-system-for-safety-moderation-of-chat-and-user-generated-content"
+        }
+      ]
+    },
+    {
+      "id": "how-much-is-really-seen",
+      "tier": "must",
+      "question": "Your team is to report every week how much harmful content there is on the platform, and how bad it is. Which numbers do you choose, and how do you measure what your own model does not find?",
+      "tests": "View prevalence; severity weights; sampling views; stratified w/ inverse prob weighting; CI; not removed count; late labels; user-level exposure; goodhart; two regimes; code.",
+      "answer": "**Not \"how much have we removed\". This number rises if we work better, and also if everything gets worse. I count what people really see: out of 10,000 views, how many fell on something that breaks a rule? In addition, weighted by how bad it is. And I measure it with a random sample that knows nothing about the model.**\n\n| Number | Answers | Trap |\n|---|---|---|\n| Removed posts | How busy are we? | Rises with work *and* with harm |\n| Share of bad *posts* | How much is uploaded? | Most of it is seen by nobody |\n| **Share of bad *views*** | What do people experience? | Hides a few people who see a great deal |\n| People with 3 or more bad views a week | Who gets a lot of it? | Needs its own sample |\n\nThe last two together make a good pair.\n\n**How bad?** One threat is not one advertising link. So points: spam 1, insult 3, hatred 20, threat 50. These points are not calculated, they are *decided*, in writing, together with the people who write the rules. I always show the number with and without points.\n\n**The sample.** Purely by chance is honest, but expensive: with 0.1%, one finds 5 cases in 5,000 views. So I draw more often where the model is suspicious, and count these *less*:\n\n```python\nimport random\nr = random.Random(9); views = [(s, r.random() < bad) for s, n, bad in ((\"harmless\", 960_000, .0004), (\"unclear\", 35_000, .012), (\"suspicious\", 5_000, .30)) for _ in range(n)]\nprint(f\"truth: {sum(b for _, b in views) / len(views):.3%}\")\ndef simple(n): return sum(b for _, b in r.sample(views, n)) / n\ngroups = {g: [b for s, b in views if s == g] for g in (\"harmless\", \"unclear\", \"suspicious\")}\ndef divided(plan): return sum(len(groups[g]) / len(views) * sum(r.sample(groups[g], k)) / k for g, k in plan.items())\ndef wobble(f, times=300): x = [f() for _ in range(times)]; m = sum(x) / times; return m, (sum((v - m) ** 2 for v in x) / times) ** .5\nfor name, f in ((\"5,000 at random\", lambda: simple(5000)), (\"5,000, divided\", lambda: divided({\"harmless\": 2500, \"unclear\": 1500, \"suspicious\": 1000}))): m, w = wobble(f); print(f\"{name:16s} on average {m:.3%}, wobbles by {w:.3%}\")\n# truth: 0.229%\n# 5,000 at random  on average 0.227%, wobbles by 0.065%\n# 5,000, divided   on average 0.226%, wobbles by 0.038%\n```\n\nBoth are right on average. The divided sample wobbles clearly less, with the same work. *Important: the \"harmless\" part must not be left out.* That is where everything is that the model does not know.\n\n**When is a number finished?** Some things only turn out to be bad days later, or are allowed after an objection. So I write two dates: \"as of today\" and \"after 14 days\". I only compare weeks of the same age.\n\n**What the number is not good for:** making a single team responsible for it. Whoever is paid for a low share of bad views will soon find reasons to describe the rule more narrowly. So the sample is judged by people who do not belong to the team.\n\n**The report:** \"Of 10,000 views, 21 broke a rule, give or take 4, last month it was 24. *That is not a proven difference.* With points, it has fallen clearly, since there were fewer threats. 0.3% of the people saw three or more.\"",
+      "followUps": [
+        "The share falls because people watch many more harmless videos. Is that an improvement?",
+        "How do you compare two countries?",
+        "Two people judge the sample differently. What do you do?"
+      ],
+      "mistakes": [
+        "Reporting the number of removed posts.",
+        "Only drawing from what the model has flagged.",
+        "No range."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2602.15809",
+        "https://arxiv.org/abs/2609.11373",
+        "https://prachub.com/interview-questions/design-metrics-for-violating-content-exposure",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/content-moderation"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-metrics-to-measure-inappropriate-content-severity-and-prevalence"
+        }
+      ]
+    },
+    {
+      "id": "not-every-gun-is-a-gun",
+      "tier": "must",
+      "question": "On your marketplace, selling weapons is forbidden. Your model recognises such offers with 99% accuracy. Is that good? How do you test it, and what do you do with \"water gun\" and \"glue gun\"?",
+      "tests": "Base rate; PPV; accuracy; hard negatives; test set built from random + hard; cost asymmetry; two stage; actions; images+text; adversarial misspelling; slices; not list words; appeals.",
+      "answer": "**99% says nothing as long as I do not know how rare weapons are. With 1 in 10,000 offers, a program that always says \"no weapon\" would even be right in 99.99% of cases. And of what a 99% model reports, nearly everything would be a false alarm, probably glue guns.**\n\n```python\noffers, share = 2_000_000, 1 / 10_000; weapons = offers * share\nfor found, harmless in ((.99, .99), (.90, .9995)):\n    right, wrong = weapons * found, (offers - weapons) * (1 - harmless)\n    print(f\"finds {found:.0%}, recognises {harmless:.2%} of the harmless ones: {right:4.0f} weapons and {wrong:6,.0f} false alarms, {right / (right + wrong):5.1%} are right\")\n# finds 99%, recognises 99.00% of the harmless ones:  198 weapons and 19,998 false alarms,  1.0% are right\n# finds 90%, recognises 99.95% of the harmless ones:  180 weapons and  1,000 false alarms, 15.3% are right\n```\n\nThe second model finds fewer weapons, and is nevertheless the more useful one: a person can look through 1,200 cases a day, but not 20,000.\n\n**How do I test it?** With *two* test sets, as one alone is misleading:\n\n1. **As in reality:** 50,000 random offers. This shows how many false alarms there are per day. It contains perhaps 5 weapons, so it says nothing about finding them.\n2. **The difficult ones:** 500 real cases from the past, plus 2,000 that look like it. Water gun, glue gun, nail gun, toy, film poster, \"gun metal grey\", museum catalogue. This shows whether it has *understood* the matter.\n\n**The mistakes read one by one** are worth more than any number. After 50, one sees patterns: it only reacts to the word. So picture *and* text *and* category: a \"gun\" for 12 euros in the category \"crafts\", with a picture of a glue stick.\n\n**Two stages**\n- A quick model over everything, set so that it misses hardly anything. Leaves perhaps 1%.\n- A larger one that sees the picture and text together, and knows the written rule: what about antique ones? Parts? Holsters? *The rule has to answer that, not the model.*\n- What remains: a person, before the offer goes online. For the seller, that is a wait of an hour.\n\n**What happens in case of a hit?** Clear: do not publish, with a reason. Unclear: \"Please add a photo of the label.\" Honest sellers do it in a minute.\n\n**The other side adapts:** no word, only a picture. Or \"you know what\", with a price that does not fit. I look for this from the other end: which sellers often have offers removed? Which offers get many messages, although they seem boring?\n\n**The final measure:** every week, 1,000 random *published* offers, seen by people. How many weapons are among them? If it is 0 of 1,000, I only know: fewer than about 3 in 1,000. *That is not good enough for \"there are none\".* So I put another 500 where I would look if I were a buyer: the search terms.",
+      "followUps": [
+        "How do you get examples if there are hardly any?",
+        "A seller of toys is blocked for the third time. What do you do?",
+        "The same system is to recognise medicines as well. What can you take over?"
+      ],
+      "mistakes": [
+        "Being impressed by 99%.",
+        "Testing only with a balanced test set.",
+        "Working with a list of words."
+      ],
+      "sources": [
+        "https://prachub.com/interview-questions/evaluate-moderation-for-prohibited-firearm-listings",
+        "https://www.youtube.com/watch?v=ssXWZ5kqDlg",
+        "https://www.tensortonic.com/guides/ml-system-design-interview-questions",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/content-moderation"
+      ],
+      "reported": []
+    },
+    {
+      "id": "a-third-of-the-time-they-disagree",
+      "tier": "must",
+      "question": "Two reviewers judge the same posts and come to different results in 35% of cases. A colleague says: \"Then we take a third one and let the majority decide.\" What do you think of this?",
+      "tests": "Sources: error, ambiguity, value plurality, impossible; kappa; look at disagreements; fix rule; majority hides; keep votes as soft labels; escalate; who reviewers are; calibrate; model ceiling.",
+      "answer": "**The majority gives me one label for each post, but it does not tell me why they disagree. And that is the interesting part. Perhaps somebody was careless, perhaps the rule has a hole, perhaps it is a matter on which reasonable people think differently. For these three, three different things help, and a third vote only helps with the first.**\n\n**First I look.** 100 of the disputed cases, one afternoon, with both reviewers at the table. Then I sort:\n\n| Reason | How I recognise it | What helps |\n|---|---|---|\n| Careless | \"Oh, I overlooked that\" | A break, a better screen, a third vote |\n| **The rule is unclear** | Both can justify it with the rule | Add a sentence to the rule |\n| Different values | Both know the rule and stick to it | Decide on it *once*, and write it down |\n| Cannot be decided | Context is missing | Show more: messages before it, kind of text |\n\nIn my example, usually more than half are in the second row.\n\n**What the majority hides:**\n\n```python\nfrom math import comb\ndef right(p, voters=3): return sum(comb(voters, k) * p ** k * (1 - p) ** (voters - k) for k in range(voters // 2 + 1, voters + 1))\nfor name, p in ((\"careless, each one right in 85%\", .85), (\"rule unclear, 50 to 50\", .50), (\"rule misleads, each one right in 40%\", .40)): print(f\"{name:38s} one person {p:.0%}, majority of three {right(p):.0%}, of nine {right(p, 9):.0%}\")\n# careless, each one right in 85%        one person 85%, majority of three 94%, of nine 99%\n# rule unclear, 50 to 50                 one person 50%, majority of three 50%, of nine 50%\n# rule misleads, each one right in 40%   one person 40%, majority of three 35%, of nine 27%\n```\n\nWith carelessness, more votes help. With an unclear rule, they do not help *at all*. And if the rule misleads people, the majority is even more certainly wrong. Yet the label looks just as clean in all three cases.\n\n**What I do with the votes:** I keep them all. \"2 to 1\" is a different piece of information from \"3 to 0\". The model learns from the share (0.67 instead of 1). Then it says \"unclear\" itself where people do not agree either, and such cases go to an experienced person.\n\n**A measurement before and after.** Not 35% disagreement, but calculated against chance, because with many harmless posts, people often agree anyway. And once a week, everybody gets the same 50 posts. That shows whether somebody has slowly got into a habit of their own.\n\n**How good can the model become?** If two people agree in 65% of cases, a model that agrees with one of them in 70% is not bad, but *already at the limit*. Whoever does not know this has the model improved for months, although the rule is the problem.\n\n**One more question, which is uncomfortable:** who are these people? If all of them are 25 and from the same city, they perhaps agree wonderfully, and still judge a joke from another group wrongly. In a study with 16,000 people in 2026, those were better protected who resembled the reviewers.\n\n**What I tell the colleague:** \"A third vote, yes, for the careless cases. But first let's spend an afternoon with 100 of them. My bet is that after that, five new sentences in the rule bring more than a third person for everything.\"",
+      "followUps": [
+        "How many of the cases do you have judged twice in the long run?",
+        "The rule becomes ten pages long. Is that better?",
+        "A language model agrees with itself in 99% of cases. Is that good?"
+      ],
+      "mistakes": [
+        "Taking the majority and going on.",
+        "Looking for the culprit among the reviewers.",
+        "Throwing away the individual votes."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2601.01620",
+        "https://arxiv.org/abs/2608.07297",
+        "https://arxiv.org/abs/2609.01625",
+        "https://arxiv.org/abs/2605.24247",
+        "https://arxiv.org/abs/2612.34692",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/content-moderation"
+      ],
+      "reported": []
+    },
+    {
+      "id": "a-million-videos-a-day",
+      "tier": "often",
+      "question": "Design the moderation for a platform with short videos: picture, sound, text in the picture, comments. What do you check before publication, and what afterwards?",
+      "tests": "Pipeline: hash match; sample frames; ASR; OCR; multimodal; risk-based gate; tiered by predicted reach; re-check at view thresholds; async; review; appeals; regional rules; cost; failures; audit.",
+      "answer": "**Before publication, I check cheaply and quickly what is very bad or already known. Everything else goes online, but at first only to a few people. The more somebody sees it, the more thoroughly I look. This way, the expensive work follows the reach and not the number of uploads.**\n\n**Why not everything thoroughly beforehand?**\n\n```python\nvideos = 1_000_000; steps = {\"compare with known ones\": .00001, \"8 pictures, text and sound, small model\": .0004, \"large model sees everything\": .02, \"a person\": .50}\nplan = {\"compare with known ones\": 1.0, \"8 pictures, text and sound, small model\": 1.0, \"large model sees everything\": .04, \"a person\": .002}\nprint(f\"large model for every video: {videos * steps['large model sees everything']:,.0f} a day\")\nfor k in steps: print(f\"  {k:42s} {videos * plan[k]:9,.0f} videos {videos * plan[k] * steps[k]:7,.0f}\")\nprint(f\"in stages: {sum(videos * plan[k] * steps[k] for k in steps):,.0f} a day\")\n# large model for every video: 20,000 a day\n#   compare with known ones                    1,000,000 videos      10\n#   8 pictures, text and sound, small model    1,000,000 videos     400\n#   large model sees everything                   40,000 videos     800\n#   a person                                       2,000 videos   1,000\n# in stages: 2,210 a day\n```\n\n**The way of a video**\n\n1. **Known? (before)** Fingerprints of pictures and sound against lists of things already forbidden. A hit: never online, and for certain kinds a report to the authorities.\n2. **Small model (before, 10 seconds).** Eight pictures from the video, the spoken words as text, the writing in the picture, the title. *Together*, not one by one: a harmless picture with a harmless sentence can be mean together.\n3. **Three ways:** clearly bad: held back. Unclear: only visible to followers until somebody has looked. The rest: online.\n4. **Look again at 1,000, 20,000 and 500,000 views.** Each time more thoroughly, *with what is known by now*: reports, comments, does a large part close it at once? At 500,000, a person has seen it, always.\n5. **Later on:** if the rule changes or a new forbidden video appears, similar old ones are looked for.\n\nMost videos never reach 1,000 views. So the expensive part only concerns a few percent.\n\n**Decisions are not in the model.** It provides numbers for each kind (violence 0.7, advertising 0.1). A separate layer with rules makes an answer out of it: by country, age and kind. In country A something is forbidden, in B it is not. *Nobody should have to train a model for this.*\n\n**People** see the most important sequence straight away, with a time mark, and not the whole video. In grey and without sound at the beginning. After an objection, *another* person decides.\n\n**Every decision is stored:** version of the model and the rule, numbers, person, reason. This is needed for objections, for the authorities, and for finding out which version caused something.\n\n**What if it jams?** On New Year's Eve, there are five times as many. Then the order is: known ones always, small model always. The large one only from 5,000 views on. *And unclear ones wait, they do not go online unchecked.*\n\n**What do I measure?** Bad views per 10,000 (random sample), how many views something bad had before it was gone (median and the worst 5%), videos held back wrongly, waiting time for creators.",
+      "followUps": [
+        "A live stream cannot be checked beforehand. What do you do?",
+        "Somebody uploads the same video, slightly mirrored. How do you recognise it?",
+        "The small model misses a new kind of harm. How do you notice?"
+      ],
+      "mistakes": [
+        "Everything with the largest model before publication.",
+        "Looking at picture, sound and text separately.",
+        "Checking only once, on upload."
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=9KUC_nHydZg",
+        "https://arxiv.org/abs/2608.24040",
+        "https://arxiv.org/abs/2609.11373",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/content-moderation"
+      ],
+      "reported": [
+        {
+          "company": "ByteDance",
+          "year": 2026,
+          "source": "https://prachub.com/interview-questions/design-a-content-moderation-platform"
+        }
+      ]
+    },
+    {
+      "id": "before-it-is-there",
+      "tier": "often",
+      "question": "How would you prevent bad content from being uploaded to a social platform at all, instead of deleting it afterwards?",
+      "tests": "Who & why: impulsive, ignorant, determined; before/during/after; nudges; friction for new accounts; clear rules; warnings; limits; known hashes; incentives in ranking; cost to honest users; experiments; displacement.",
+      "answer": "**I divide by the people behind it, not by the content. Most of it comes from people who are angry at that moment, or who do not know the rule. A question before sending is enough for them. A small part comes from people who do it on purpose. For them, it has to become laborious. And the platform should ask itself whether it rewards such things.**\n\n| Who | How many (estimate) | What helps |\n|---|---|---|\n| Angry for a moment | Many | A pause: \"This sounds hurtful. Send it anyway?\" |\n| Does not know the rule | Many | Say it at the right moment, not on page 14 |\n| Wants attention | Some | It must not be worth it |\n| On purpose, professionally | Few, but much content | Limits, confirmations, recognition |\n\n**Before the upload**\n- *New accounts begin small.* On the first day three posts, no links, no messages to strangers. Honest people hardly notice it. For somebody who needs 1,000 accounts, it is ruinous.\n- *Rules where one needs them.* Whoever uploads a picture of other people sees one sentence about it.\n\n**During the upload**\n- A small model looks along. With \"probably hurtful\", it asks. **It does not forbid anything.** This is the point: at this moment, a mistake costs two seconds, not a deleted post. So the line may be low.\n- Known forbidden things are compared and never appear.\n\n**Afterwards**\n- Unclear things first go to a few people.\n- Whoever has something removed is told exactly which sentence and which rule. *Many do not repeat it.*\n\n**And the honest question:** does our ranking reward excitement? If a mean comment brings the most answers and therefore gets to the top, we are teaching people to be mean. Taking \"many angry answers\" out of the ranking may achieve more than all the rest together.\n\n**How do I test the question before sending?**\n\n```python\ndef result(shown, taken_back, rewritten, honest_share, gives_up): return shown * (1 - honest_share) * (taken_back + rewritten), shown * honest_share * gives_up\nfor name, shown, honest in ((\"only very certain\", 20_000, .10), (\"careful\", 60_000, .35), (\"nearly everything\", 400_000, .85)):\n    good, bad = result(shown, .11, .22, honest, .04); print(f\"{name:18s} {good:7,.0f} hurtful ones fewer or milder, {bad:7,.0f} honest ones not sent\")\n# only very certain    5,940 hurtful ones fewer or milder,      80 honest ones not sent\n# careful             12,870 hurtful ones fewer or milder,     840 honest ones not sent\n# nearly everything   19,800 hurtful ones fewer or milder,  13,600 honest ones not sent\n```\n\nI would take the middle one. With the last one, the number of honest posts lost rises faster than the benefit, *and people get used to clicking it away*.\n\nI test it on people for four weeks: hurtful comments that others *see*, comments overall, people who come back. And with those who were asked: do they write less hurtful things later on, even without the question? Then it has taught them something.\n\n**What it does not solve:** whoever means it seriously clicks on \"Send anyway\". The recognition afterwards stays necessary, but it now has fewer cases and the difficult ones.",
+      "followUps": [
+        "The question annoys people. How do you find out from when on?",
+        "A group shares instructions on how to get past the limits. What do you do?",
+        "The growth team is against limits for new accounts. How do you argue?"
+      ],
+      "mistakes": [
+        "Only thinking of a better filter.",
+        "Forbidding where a question is enough.",
+        "Not examining the platform's own ranking."
+      ],
+      "sources": [
+        "https://www.youtube.com/watch?v=9KUC_nHydZg",
+        "https://arxiv.org/abs/2610.33258",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/content-moderation"
+      ],
+      "reported": [
+        {
+          "company": "Google",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/designing-layered-safeguards-that-stop-harmful-uploads-on-a-social-platform"
+        }
+      ]
+    },
+    {
+      "id": "reported-out-of-spite",
+      "tier": "often",
+      "question": "The report button is being abused: some people report whatever they do not like, others arrange to do it together. Calculate how good the reports of each person are, and recognise groups. How do you use this?",
+      "tests": "Per-reporter precision with shrinkage; share of reported users w/ ≥1 valid; coordination: same targets/time; code; use as weight not block; don't silence victims; feedback; target protection; sql.",
+      "answer": "**For each person, I calculate what share of their earlier reports was right, pulled to the average for people with few reports. For groups, I look at who reports the same accounts within a short time. Both only change how much a report weighs, and never lead to somebody not being allowed to report any more.**\n\n```python\nfrom collections import defaultdict\nfrom itertools import combinations\nreports = [(\"ana\", \"t1\", 1, True), (\"ana\", \"t2\", 2, True), (\"ana\", \"t5\", 9, True), (\"bo\", \"t3\", 3, False)] + [(w, t, d, False) for d, t in ((5, \"mia\"), (6, \"lea\"), (7, \"zoe\")) for w in (\"x1\", \"x2\", \"x3\")] + [(\"cem\", \"mia\", 20, True), (\"x1\", \"t9\", 30, True)]      # who, against whom, hour, was it right?\ndef trust(rows, usual=.3, weight=5):\n    n, ok = defaultdict(int), defaultdict(int)\n    for who, _, _, right in rows: n[who] += 1; ok[who] += right\n    return {w: (ok[w] + weight * usual) / (n[w] + weight) for w in n}\ndef together(rows, hours=2, targets=3):                                      # pairs who repeatedly report the same accounts at nearly the same time\n    by, pairs = defaultdict(list), defaultdict(set)\n    for who, whom, hour, _ in rows: by[whom].append((who, hour))\n    for whom, r in by.items():\n        for (a, ha), (b, hb) in combinations(sorted(r), 2):\n            if a != b and abs(ha - hb) <= hours: pairs[a, b].add(whom)\n    return sorted(p for p, t in pairs.items() if len(t) >= targets)\nprint({w: round(t, 2) for w, t in trust(reports).items()}); print(\"always together:\", together(reports))\nhit = defaultdict(bool)\nfor _, whom, _, right in reports: hit[whom] |= right\nprint(f\"accounts with at least one justified report: {sum(hit.values())} of {len(hit)}\")\n# {'ana': 0.56, 'bo': 0.25, 'x1': 0.28, 'x2': 0.19, 'x3': 0.19, 'cem': 0.42}\n# always together: [('x1', 'x2'), ('x1', 'x3'), ('x2', 'x3')]\n# accounts with at least one justified report: 5 of 8\n```\n\n**Reading it:** bo has been wrong *once* and is at 0.25, hardly below the usual 0.30. One mistake is not a pattern. x1, x2 and x3 have reported three accounts together within two hours. This is one. *And mia is among those with a justified report, from cem*: whoever is attacked by a group can nevertheless have broken a rule. So the group does not decide about mia.\n\n**How do I use it?**\n\n| Situation | What I do |\n|---|---|\n| Report by somebody reliable | Further up in the queue |\n| Many reports, all from one group | Count as *one* report |\n| Somebody is wrong again and again | Weight goes down. Politely explain what the rule is |\n| Somebody has been reported by a group | For 30 days: nothing automatic against this person |\n\n**What I would never do:** take the button away from somebody. Perhaps the person who reports a great deal wrongly is being harassed and does not know the rules. The one time it is right, it has to arrive. That is why serious kinds (threat, distress) are always looked at, *regardless of the trust*.\n\n**What can go wrong with the calculation?**\n- **\"Was it right?\" is decided by us.** If our people do not understand jokes in a certain language, those who report correctly look unreliable. So I look at the average trust per language.\n- **Something happens in the world.** After an incident, a thousand strangers report the same video within one hour, rightly. So not \"same target, same time\", but *repeatedly* the same people against *several* targets.\n\n**How often do I calculate it?** Trust every night. Groups every hour, since an attack lasts an evening.\n\n**How do I know that it works?** Justified reports get looked at more quickly (hours until a decision), and fewer people are blocked wrongly after a wave of reports.",
+      "followUps": [
+        "Write the first number in SQL.",
+        "How does this work with 50 million reports a day?",
+        "Somebody builds up trust for a year and then uses it. What do you do?"
+      ],
+      "mistakes": [
+        "The number of reports as a proof.",
+        "Blocking people who report wrongly.",
+        "Calling somebody unreliable after one mistake."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2601.01620",
+        "https://arxiv.org/abs/2610.35335",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/content-moderation"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/analyzing-abuse-in-the-contentreporting-system"
+        }
+      ]
+    },
+    {
+      "id": "a-friend-request-too-many",
+      "tier": "often",
+      "question": "What is a \"spammy friend request\", and how do you recognise it? You have no labels. What do you do with those you have recognised?",
+      "tests": "Operational definition from recipient's view; proxies: ignored, declined, reported; acceptance rate; mutual friends; velocity; weak labels; features; actions: limit, lower, ask; experiments networks; new honest users; metric.",
+      "answer": "**I define it from the point of view of the person who receives it: a request that hardly anybody wants. That can be measured, without anybody having to label anything. How many of a person's requests are accepted, ignored, refused, reported? With this, I build a first model, and use mild means: fewer requests a day, not blocking.**\n\n**The definition**, with numbers: *somebody has sent more than 20 requests in seven days, fewer than 15% were accepted, and at least one was reported or refused with \"I don't know this person\".*\n\nThree signs together, because each one alone is misleading. Few accepted? Perhaps somebody is new in a town. Many sent? Perhaps a class reunion.\n\n**The inputs**\n\n| About | Examples |\n|---|---|\n| The sender | Age of the account, requests per hour, how evenly timed, picture used elsewhere? |\n| **Both together** | Friends in common, same school or town, have they ever been in the same group? |\n| The recipients | Do they know each other? *Or are they a random mixture?* |\n\nThe last one is strong. If somebody really sends requests to acquaintances, these often know each other. A program sends to strangers who have nothing to do with each other.\n\n```python\nfriends = {(\"a\", \"b\"), (\"b\", \"c\"), (\"a\", \"c\"), (\"c\", \"d\"), (\"p\", \"q\")}\ndef know_each_other(people):\n    pairs = [(x, y) for i, x in enumerate(people) for y in people[i + 1:]]; return sum((x, y) in friends or (y, x) in friends for x, y in pairs) / len(pairs)\ndef pulled(accepted, sent, usual=.45, weight=8): return (accepted + usual * weight) / (sent + weight)\nfor name, to, accepted, sent in ((\"new in town\", \"abcd\", 9, 25), (\"program\", \"apxz\", 3, 60), (\"first day\", \"ab\", 0, 2)): print(f\"{name:12s} recipients know each other: {know_each_other(list(to)):4.0%}, accepted (pulled to the usual): {pulled(accepted, sent):.0%}\")\n# new in town  recipients know each other:  67%, accepted (pulled to the usual): 38%\n# program      recipients know each other:   0%, accepted (pulled to the usual): 10%\n# first day    recipients know each other: 100%, accepted (pulled to the usual): 36%\n```\n\n\"First day\" has had 0 of 2 accepted. If one simply divided, that would be 0%, worse than the program. Pulled to the usual, it stays harmless.\n\n**The model:** trees, with the definition as a *weak* label, trained on accounts older than four weeks. Then people check 500 cases: 250 from the top, 250 at random. That is how I know whether my definition is any good.\n\n**What do I do?** From mild to strict:\n1. Show the request further down in the list, without a notification.\n2. Limit: 5 a day, which grows with accepted requests.\n3. Ask the sender: \"Do you know this person?\"\n4. Only if it is clearly a program: confirm the account, then block.\n\nStep 2 is the best. An honest person hardly notices it, for a program it is the end.\n\n**The test.** Not simply dividing senders! If the new group sends fewer, the *recipients* in the old group gain as well. So I divide by areas or groups of friends. Main number: *requests received that were ignored or refused, per person and week*. Must not get worse: new friendships per person, above all with new people in their first two weeks. **Whoever finds no friends in the first week leaves.** This is where such a system does the most damage, without anybody noticing.\n\n**After three months**, the programs will send more slowly and use real pictures. So the definition is re-examined every quarter, and 1% of the senders have no limit, so that I can see what would be going on without us.",
+      "followUps": [
+        "How do you find out whether the limit deters honest new people?",
+        "Somebody sells \"friends\". How do you recognise the accounts of the buyers?",
+        "Would you tell the sender that they have been limited?"
+      ],
+      "mistakes": [
+        "Defining it only by how many are sent.",
+        "Blocking straight away.",
+        "Dividing by senders in the test."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2607.19266",
+        "https://prachub.com/interview-questions/design-measurement-to-detect-fake-accounts",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/content-moderation"
+      ],
+      "reported": [
+        {
+          "company": "Meta",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/detect-and-reduce-spammy-friend-requests-effectively"
+        }
+      ]
+    },
+    {
+      "id": "deleted-by-mistake",
+      "tier": "often",
+      "question": "A young artist writes: \"You've deleted my drawing. It took me 40 hours. Why?\" It was a mistake by the model. How do you design what happens next, and what do you learn from it?",
+      "tests": "Appeal flow; reversible (hide not delete); different reviewer; time; reason; restore reach; similar cases sweep; metric: overturn rate caveat (who appeals); random audit of removals; label use; thresholds by history; apology; legal.",
+      "answer": "**First of all: it must not have been deleted, but only hidden. Then a mistake can be undone with one click. Another person looks at it within a day, the drawing comes back with its old reach, and everything that was removed for the same reason at the same time is checked as well. This one message is my best test case.**\n\n**What the artist experiences**\n\n| When | What |\n|---|---|\n| At once | \"Your drawing is not visible at the moment. Reason: rule 4, violence. *This was decided by a program.*\" |\n| One click | \"I don't agree\", with one sentence, no form |\n| Within 24 hours | A person who does not see the first decision |\n| If it was wrong | \"We were wrong. It's back.\" Comments and likes are still there, and it is shown to people again as if it were new |\n\nThe last point is always forgotten. After three days, no ranking shows an old drawing any more. *Restored but invisible is not restored.*\n\n**What I do on the same day**\n- Look for similar ones: which removals had the same reason, similar pictures, the same week? If 40 of 60 were wrong, *all of them* come back, even those who have not complained.\n- For this kind: the model no longer removes on its own, but asks a person.\n\n**What do I learn from objections in general?** The usual number is \"38% of the objections were right\". It is useful, but misleading:\n\n```python\ngroups = {\"adults, long there\": (6000, .04, .50), \"new, young\": (3000, .15, .08), \"other language\": (1000, .30, .05)}      # removed, share wrongly (unknown to us!), share of the wrongly affected who object\nobjected = {g: n * w * o for g, (n, w, o) in groups.items()}; total = sum(objected.values())\nprint(f\"{'':20s} share of justified objections   share of all mistakes\"); wrong = sum(n * w for n, w, _ in groups.values())\nfor g, (n, w, o) in groups.items(): print(f\"{g:20s} {objected[g] / total:14.0%} {n * w / wrong:26.0%}\")\n# share of justified objections   share of all mistakes\n# adults, long there              70%                        24%\n# new, young                      21%                        45%\n# other language                   9%                        30%\n```\n\nThose who are affected most complain least. They do not know that they may, or do not believe that it helps. *Whoever only looks at objections improves the system for those who can complain well.* So in addition: every week, 500 random removals, checked by people, divided by language and age of the account.\n\n**For training:** a justified objection is a valuable example, a \"harmless one that looks bad\". Such examples are what the model needs most. But I give them their true weight, otherwise it learns that drawings with red are always harmless.\n\n**And the line?** For accounts with 200 harmless posts in two years, a removal should need more certainty than for one that was created yesterday. A free ticket it is not: accounts get taken over.\n\n**Which number do I put on the wall?** *Hours until a mistake is corrected*, and *how many of those affected still upload something in the next month*. The second number shows what a mistake really costs. For somebody who worked for 40 hours, an apology is not politeness, but the only chance that they stay.",
+      "followUps": [
+        "1,000 objections a day, four people. In what order?",
+        "Somebody objects every time, always without reason. What do you do?",
+        "How do you explain a decision if the model itself cannot give a reason?"
+      ],
+      "mistakes": [
+        "Really deleting.",
+        "The same person decides again.",
+        "Taking the objections as a picture of all mistakes."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2604.20972",
+        "https://prachub.com/interview-questions/meta-ad-reporting-success-metrics-report-precision-missed-violations-wrongful-removals",
+        "https://www.youtube.com/watch?v=SBax5dpHJGk",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/content-moderation"
+      ],
+      "reported": []
+    },
+    {
+      "id": "a-new-rule-by-tomorrow",
+      "tier": "senior",
+      "question": "It is 5 pm. The management has decided: from tomorrow on, something is forbidden that was allowed until now. Your classifier has been trained on two years of old decisions. What do you do tonight, this week, and in the long run?",
+      "tests": "Rule → precise text; examples; LLM w/ policy prompt; replay on yesterday; shadow; limited actions; old content; old labels: relabel/policy version; train; eval golden set new; communicate; rollback; conflict old model; versioning.",
+      "answer": "**Tonight, I make a testable rule out of the decision, and let a language model apply it to yesterday's posts. This way I see before midnight what would be affected. Tomorrow, it is only applied where the case is clear, unclear ones go to people. The classifier learns it over the next weeks, with new labels. The old ones are no longer right for this rule.**\n\n**Tonight (five hours)**\n\n1. *5 to 6 pm:* with whoever decided it. \"Forbidden is ...\" is never enough. I bring ten borderline cases: joke, news report, criticism, quote, history lesson. Yes or no? From this come five sentences.\n2. *6 to 8 pm:* 100 examples, two people, by the new rule. If they agree in fewer than 85% of cases, back to 1.\n3. *8 to 10 pm:* the language model gets the text of the rule, and runs over 20,000 posts from yesterday. How many does it hit?\n\n```python\nposts, hit = 3_000_000, .004; checked = {\"clear\": (.55, .96), \"unclear\": (.45, .48)}                # share of the hits, how many of them people confirmed\nprint(f\"would be affected: {posts * hit:,.0f} a day\")\nfor k, (share, right) in checked.items(): n = posts * hit * share; print(f\"  {k:8s} {n:6,.0f}, of these wrong: {n * (1 - right):6,.0f}\")\npeople = 40 * 300; print(f\"40 people can manage {people:,} a day: {'enough' if posts * hit * checked['unclear'][0] < people else 'not enough'} for the unclear ones\")\n# would be affected: 12,000 a day\n#   clear     6,600, of these wrong:    264\n#   unclear   5,400, of these wrong:  2,808\n# 40 people can manage 12,000 a day: enough for the unclear ones\n```\n\n4. *10 pm:* this page goes to the management. \"It affects 12,000 posts a day, among them 40 newspapers. Here are 30 examples. Still like this?\" *Surprisingly often, the rule is changed once more at this point.*\n\n**Tomorrow**\n- Clear ones: hide, not delete, with a reason and the date of the new rule.\n- Unclear ones: a person.\n- **Old posts:** nobody is punished for something that was allowed yesterday. It is hidden if somebody looks at it, without a warning for the person.\n- A switch that turns everything off within a minute.\n\n**This week**\n- The people get the five sentences, and talk for 15 minutes a day about yesterday's difficult cases. The rule gets a version number: 7.1, 7.2.\n- *Every* decision from now on stores the version of the rule.\n\n**In the long run: the classifier.** The two-year-old labels are not wrong, they belong to *another rule*. So:\n\n| Old labels | What I do |\n|---|---|\n| Not touched by the new rule (95%) | Keep |\n| \"Allowed\", but close to the new topic | Have them judged again. The language model suggests, people check a part |\n| \"Forbidden\" | Usually stay so |\n\nAfter about 2,000 new examples, the small model learns it. Until then, it runs alongside the language model. *I only hand over when it is as good on 500 cases judged by the new rule.* The old test set has to be corrected as well! Otherwise the better model looks worse.\n\n**What I build so that the next time is easier:** decisions are not in the classifier, but in a layer above. The classifier says *what* it is (\"shows weapon\", \"is a news report\"). The rule says what follows. Then many changes to the rules are one line, without any training.",
+      "followUps": [
+        "The rule is taken back after three days. What happens to the hidden posts?",
+        "In one country, the new rule contradicts the law. What do you do?",
+        "How do you prevent the language model from interpreting the rule more strictly than intended?"
+      ],
+      "mistakes": [
+        "Lowering the line of the old classifier.",
+        "Applying it without having looked at yesterday.",
+        "Training on with the old labels."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2605.24247",
+        "https://arxiv.org/abs/2612.34692",
+        "https://arxiv.org/abs/2604.20972",
+        "https://arxiv.org/abs/2602.15809",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/content-moderation"
+      ],
+      "reported": []
+    },
+    {
+      "id": "without-the-five-hundred",
+      "tier": "senior",
+      "question": "Your company employs 500 people who check content. The management wants to replace them with a language model. \"It agrees with them in 92% of cases.\" What do you advise?",
+      "tests": "92% on easy majority; where are the 8%; agreement vs correctness; cost of errors; volume by difficulty; who labels tomorrow; correlated errors; drift; adversarial; accountability; law; staged plan; people's welfare benefit; sample.",
+      "answer": "**I would neither say \"that won't work\" nor \"do it\". The 92% come mostly from cases that anybody would decide in the same way. What matters is what the other 8% look like. My advice: the model takes over the clear mass, which protects people from the worst and the most boring. The people do the difficult part, the check and the rule. That may be 150 instead of 500, but not zero.**\n\n**Taking the 92% apart**\n\n```python\ncases = {\"obvious\": (.80, .985), \"needs context\": (.15, .74), \"serious or new\": (.05, .42)}      # share, agreement\nprint(f\"agreement altogether {sum(s * a for s, a in cases.values()):.0%}\")\nday = 200_000\nfor k, (s, a) in cases.items(): print(f\"{k:15s} {day * s:8,.0f} a day, disagreements {day * s * (1 - a):6,.0f}\")\nrest = day * (cases[\"needs context\"][0] + cases[\"serious or new\"][0]); check = day * .80 * .02\nprint(f\"if people only do the last two and 2% of the first: {rest + check:,.0f} cases, {(rest + check) / 400:.0f} people\")\n# agreement altogether 92%\n# obvious          160,000 a day, disagreements  2,400\n# needs context     30,000 a day, disagreements  7,800\n# serious or new    10,000 a day, disagreements  5,800\n# if people only do the last two and 2% of the first: 43,200 cases, 108 people\n```\n\n92%, and in the serious cases, it is less than half. *These are the cases for which one needs people.*\n\nAnd 92% agreement does not mean 92% right. When they disagree, the person is not always the one who is right. In a large evaluation of decisions on Reddit, about four out of five apparent misses by the model could be justified by the rules. So I have 1,000 disagreements judged anew by experienced people who do not know who said what. Only then do I know who is better where.\n\n**What nobody has on the bill**\n\n| Point | Why it matters |\n|---|---|\n| Who teaches the model tomorrow's rule? | Language changes. Without people, there are no new labels |\n| **Everybody makes the same mistake** | 500 people make different mistakes. One model makes the same one 10,000 times, on the same day |\n| Who answers for it? | Objections, authorities, courts. Some laws demand a person |\n| Somebody tricks it | If a trick works, it works everywhere at once |\n\nThe second row is the one I would explain in detail. With people, mistakes are scattered. With a model, they pile up on *one* group, for example on everybody who writes in a certain dialect.\n\n**What speaks for the change, and should be said just as clearly:** people who look at terrible things for eight hours fall ill. If the model takes over the obviously horrible pictures, this is a real gain. And at three in the morning, it is just as awake as at noon.\n\n**My plan, over a year**\n1. *Two months:* the model decides alongside, nobody sees it. We learn where it is good.\n2. *Then:* obvious cases of the harmless kinds (spam, advertising) on its own. 2% go to people anyway.\n3. *Then:* for difficult ones, it writes a suggestion with the passage from the rule. The person first decides *without* seeing it. Otherwise, after a week they only nod.\n4. *Every quarter:* one kind more, if in the 2% sample it is at least as good as people, *in every language*.\n\n**For the people:** nobody finds out about it from the newspaper. A good part moves to new tasks: difficult cases, objections, writing rules, checking samples. This is more demanding work, and should be paid accordingly. It only works if they know it early, because *I need their help to teach the model.*\n\n**My sentence for the management:** \"In a year, we can manage with about a third of the people for the queue. With zero, we would not notice when it goes wrong.\"",
+      "followUps": [
+        "A competitor has replaced everybody. How do you respond?",
+        "How do you notice that people only nod at the suggestions?",
+        "The model provider changes the version. What happens?"
+      ],
+      "mistakes": [
+        "Taking 92% as a proof.",
+        "Only calculating the wages.",
+        "Assuming that the person is always right."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2604.20972",
+        "https://arxiv.org/abs/2601.01620",
+        "https://arxiv.org/abs/2610.33258",
+        "https://www.youtube.com/watch?v=SBax5dpHJGk",
+        "https://arxiv.org/abs/2608.24040",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/content-moderation"
+      ],
+      "reported": []
+    },
+    {
+      "id": "thirty-languages",
+      "tier": "senior",
+      "question": "Your system for recognising harmful content is good in English. Now it has to cover 30 languages, texts and pictures, with labels in only four of them. How do you do this, and how do you know where it fails?",
+      "tests": "Shared multilingual encoder; transfer; taxonomy culture-specific; LLM labeling w/ native check; per-language eval min; thresholds per language calibrate; code-switching, dialect, script; review staffing; sample size; fallback; priority by risk not users; pictures shared; report honest.",
+      "answer": "**A shared multilingual model brings me most of the way, but unequally far in each language. The most important thing is therefore not the model, but a small, honest test set for each language, judged by people who live there. Where I have none, I do not claim to protect anybody, and rely on reports and people.**\n\n**What is the same everywhere, and what is not?**\n\n| Can be taken over | Has to be done anew |\n|---|---|\n| Pictures, known forbidden ones | Insults (what is harmless literally hurts there) |\n| Spam, links, programs | Politics, history, minorities: *who* is being attacked |\n| The rule in its basic lines | Examples for the rule |\n| Behaviour: speed, networks | Distress: how do people talk about it? |\n\nSo translating is not enough. The worst insults often consist of ordinary words whose meaning only somebody from there knows.\n\n**The way**\n1. **One model for all**, which has learned from many languages. Trained with the labels from four, it can do something in the others at once.\n2. **For each new language, 1,500 examples:** 500 random ones, 500 that it finds suspicious, 500 from reports. Two people from there. That is about two weeks per language.\n3. A large language model suggests labels for 20,000 more, and the people check 5% of them. *If they agree in fewer than 85% of cases, these labels are not used.*\n4. **Own lines for each language.** The same number does not mean the same:\n\n```python\nfrom statistics import NormalDist\nN = NormalDist(); shift = {\"English\": (0, 2.6), \"Portuguese\": (.1, 2.3), \"Amharic\": (-.5, 1.4)}                # where harmless texts lie, distance to the harmful ones\nline = N.inv_cdf(1 - .01)\nfor lang, (start, gap) in shift.items():\n    own = start + N.inv_cdf(1 - .01); print(f\"{lang:11s} English line: finds {1 - N.cdf(line - start - gap):4.0%}, {1 - N.cdf(line - start):5.2%} false alarms.   own line: finds {1 - N.cdf(own - start - gap):4.0%}, 1.00%\")\n# English     English line: finds  61%, 1.00% false alarms.   own line: finds  61%, 1.00%\n# Portuguese  English line: finds  53%, 1.30% false alarms.   own line: finds  49%, 1.00%\n# Amharic     English line: finds   8%, 0.24% false alarms.   own line: finds  18%, 1.00%\n```\n\nWith the English line, almost nothing is found in Amharic. *And nobody sees it, since there are also hardly any false alarms, and so no complaints.* An own line helps, but does not make the model better. That needs data.\n\n**Which language first?** Not simply by the number of users. I multiply: how many people × how tense is the situation there × how poorly are we protecting them today. A small language in a country before an election can come before a large one in which everything works.\n\n**How many test examples?** To know whether the model finds 70% or 80%, I need about 300 *harmful* ones for each language. By chance, one finds 3 in 1,000. That is why the mixture above, converted with weights.\n\n**What is difficult in reality**\n- Mixed languages in one sentence, other alphabets, dialects. In the test set, there should be exactly what people write, not newspaper language.\n- *Quoted hatred:* somebody shows what was done to them. This gets removed in all languages, more often in small ones, because there is less context.\n- Pictures with writing: read the text, then as above.\n\n**And as long as a language is not good enough?** Then I say so. The model there may only push something up in the queue, not remove anything. People from there read what is reported, at least two for each language, *also at night*.\n\n**The table that the management sees** has 30 rows and three columns: finds, false alarms, \"how certain are we of these numbers\". Empty fields stay empty. **An average over all the languages would say 88%, and hide six in which we are blind.**",
+      "followUps": [
+        "You cannot find two people for a language. What do you do?",
+        "A word is an insult in one country and a greeting in the neighbouring one. Same language. What now?",
+        "How do you notice that the situation in a country is coming to a head?"
+      ],
+      "mistakes": [
+        "Translating everything into English.",
+        "The same line for all languages.",
+        "Only showing the average."
+      ],
+      "sources": [
+        "https://arxiv.org/abs/2612.00616",
+        "https://arxiv.org/abs/2609.01625",
+        "https://www.youtube.com/watch?v=9KUC_nHydZg",
+        "https://aiconceptory.vercel.app/learn/production/ml-genai-system-design/content-moderation"
+      ],
+      "reported": [
+        {
+          "company": "Snapchat",
+          "year": 2025,
+          "source": "https://prachub.com/interview-questions/design-a-harmful-content-detection-system"
+        }
+      ]
+    }
+  ]
+}
