@@ -13,7 +13,7 @@ const QUESTIONS: { q: string; a: string }[] = [
   },
   {
     q: 'How are the interview questions researched?',
-    a: 'Each lesson gets its own fresh search of interview reports that candidates and companies have shared in public. Questions that keep coming up are kept, marked must know, often asked or senior level, and listed with where and when they were reported.',
+    a: 'Each lesson gets its own fresh search of interview reports that candidates and companies have shared in public. Questions that keep coming up are kept and marked must know, often asked or senior level. If a company was reported, you see its name, the year and the source. The others are practice questions on topics that are likely to come up.',
   },
 ];
 

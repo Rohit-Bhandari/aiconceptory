@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { curriculum } from '@/scripts/curriculum';
 import { allLessonIds } from '@/lib/course-index';
 import { gitConfig } from '@/lib/shared';
+import { practiceIndex } from '@/lib/qa-data';
 import { SiteFooter } from '@/components/home/SiteFooter';
 
 export const metadata: Metadata = {
@@ -21,6 +22,7 @@ const h2 = 'm-0 mt-12 text-2xl font-semibold tracking-tight';
 const p = 'm-0 mt-4 leading-relaxed text-fd-foreground/85';
 
 export default function AboutPage() {
+  const { questions } = practiceIndex(), reported = questions.filter((q) => q.asked.length).length;
   const repo = `https://github.com/${gitConfig.user}/${gitConfig.repo}`;
   return (
     <div className="mx-auto w-full max-w-6xl px-5 sm:px-8">
@@ -34,7 +36,11 @@ export default function AboutPage() {
         </p>
         <p className={p}>
           There is no account and no paywall. Your progress is saved in your own browser, so nothing about you is
-          stored on a server.
+          stored on a server. You can save it as a file at the end of the{' '}
+          <Link href="/map" className={linkClass}>
+            course map
+          </Link>
+          , for example to take it to another computer.
         </p>
 
         <h2 className={h2}>Who it is for</h2>
@@ -47,8 +53,8 @@ export default function AboutPage() {
         <h2 className={h2}>How the course is built</h2>
         <p className={p}>
           The course has {moduleCount} modules and {allLessonIds.length} lessons, in eight parts plus an interview
-          prep section that sits alongside them. Each lesson has the same parts: the explanation, short videos, something to
-          try out, a notebook and interview questions. See the{' '}
+          prep section that sits alongside them. Each lesson has the same parts: the explanation, something to try out, a
+          notebook and interview questions, and nearly always short videos. See the{' '}
           <Link href="/map" className={linkClass}>
             course map
           </Link>{' '}
@@ -62,8 +68,13 @@ export default function AboutPage() {
         <h2 className={h2}>How interview questions are researched</h2>
         <p className={p}>
           Each lesson gets its own fresh search of interview reports that candidates and companies have shared in
-          public. Questions that keep coming up are kept, marked must know, often asked or senior level, and listed
-          with where and when they were reported.
+          public. Questions that keep coming up are kept and marked must know, often asked or senior level.
+        </p>
+        <p className={p}>
+          Of the {questions.length.toLocaleString('en-GB')} questions, {reported.toLocaleString('en-GB')} are listed with the company
+          and year of a report. These reports come from candidates and prep sites, and the companies haven&rsquo;t confirmed them.
+          The others are practice questions on topics that are likely to come up. The people and most of the companies in
+          the lessons&rsquo; stories are invented.
         </p>
         <p className={p}>
           Sources are linked, so you can read them yourself. Answers are written fresh rather than copied from anyone.
@@ -73,12 +84,15 @@ export default function AboutPage() {
 
         <h2 className={h2}>Credits</h2>
         <p className={p}>
-          Videos made by other creators, such as 3Blue1Brown, are embedded from YouTube with credit to the people who
-          made them. They stay theirs. The course is inspired by Dave Ebbelaar&rsquo;s{' '}
-          <a href="https://python.datalumina.com" className={linkClass} rel="noopener noreferrer">
-            Python for AI course
-          </a>
-          , whose clear, practical style set the bar for the structure here.
+          The videos were made by other people, among them AI Engineer, IBM Technology, StatQuest, Andrej Karpathy and
+          3Blue1Brown. They are embedded from YouTube, with the name of the creator below each one, and they stay theirs.
+        </p>
+        <p className={p}>
+          The small pictures of clothes in some lessons are from{' '}
+          <a href="https://github.com/zalandoresearch/fashion-mnist" className={linkClass} rel="noopener noreferrer">
+            Fashion-MNIST
+          </a>{' '}
+          by Zalando Research (MIT licence). The site is built with Next.js and Fumadocs.
         </p>
 
         <h2 className={h2}>Who made it</h2>

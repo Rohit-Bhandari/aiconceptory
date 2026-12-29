@@ -54,5 +54,5 @@ npm run seed      # create missing lesson stubs from the curriculum
 
 ## Credits
 
-- The gradient descent video in the sample lesson is by 3Blue1Brown, embedded from YouTube.
-- Inspired by Dave Ebbelaar's Python for AI: https://python.datalumina.com
+- The videos belong to their creators. They are embedded from YouTube, with the creator's name below each one.
+- The small clothing pictures are from Fashion-MNIST by Zalando Research (MIT licence): https://github.com/zalandoresearch/fashion-mnist
